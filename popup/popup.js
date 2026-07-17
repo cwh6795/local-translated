@@ -278,13 +278,20 @@ function parseJsonTranslations(response, expectedCount) {
     }
   }
 
+  console.log(`[LM Translate Popup] parseJsonTranslations: expected ${expectedCount}, got JSON string length ${jsonStr.length}`);
+  console.log(`[LM Translate Popup] parseJsonTranslations raw JSON:`);
+  console.log(jsonStr);
+
   try {
     const arr = JSON.parse(jsonStr);
+    console.log(`[LM Translate Popup] parseJsonTranslations: JSON OK — ${arr.length} items`);
     if (!Array.isArray(arr)) {
       console.warn('[LM Translate Popup] parseJsonTranslations: not an array, falling back to separator');
       return parseTranslations(response, expectedCount);
     }
-    return arr.map((s) => (typeof s === 'string' ? s : String(s)));
+    const result = arr.map((s) => (typeof s === 'string' ? s : String(s)));
+    console.log(`[LM Translate Popup] parseJsonTranslations result:`, JSON.stringify(result.slice(0, 3)));
+    return result;
   } catch (err) {
     console.warn(`[LM Translate Popup] parseJsonTranslations: JSON parse failed (${err.message}), falling back to separator`);
     return parseTranslations(response, expectedCount);
@@ -348,8 +355,13 @@ btnTranslate.addEventListener('click', async () => {
         progressText.textContent = 'Full mode — 번역 중...';
 
         const allTexts = nodes.map((n) => n.text);
-        const translations = await callLmStudioApi(allTexts, effectiveLang, settings, 'json');
-        const parsed = parseJsonTranslations(translations, nodes.length);
+        const rawResponse = await callLmStudioApi(allTexts, effectiveLang, settings, 'json');
+        console.log('══════════════════════════════════════════════════');
+        console.log('[LM Translate Popup] 📋 Full mode RAW LLM RESPONSE:');
+        console.log(rawResponse);
+        console.log('══════════════════════════════════════════════════');
+        const parsed = parseJsonTranslations(rawResponse, nodes.length);
+        console.log(`[LM Translate Popup] Parsed ${parsed.length} items:`, JSON.stringify(parsed.slice(0, 3)));
 
         nodes.forEach((node, i) => {
           allTranslations.push({
