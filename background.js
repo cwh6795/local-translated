@@ -254,6 +254,10 @@ Return exactly the same number of lines as input strings. Do NOT skip any index.
     max_tokens: maxTokens,
   };
 
+  // ── 요청 덤프 ────────────────────────────────────────
+  console.log(`[LM Translate Background] ── REQUEST ──`);
+  console.log(JSON.stringify(body, null, 2));
+
   let lastError;
 
   for (let attempt = 0; attempt <= CONFIG.API_RETRIES; attempt++) {
@@ -279,6 +283,11 @@ Return exactly the same number of lines as input strings. Do NOT skip any index.
       }
 
       const data = await response.json();
+
+      // ── 응답 덤프 ────────────────────────────────────────
+      const responseText = data.choices?.[0]?.message?.content || '(no content)';
+      console.log(`[LM Translate Background] ── RESPONSE (${responseText.length} chars) ──`);
+      console.log(responseText);
 
       if (data.choices && data.choices[0] && data.choices[0].message) {
         return data.choices[0].message.content;
@@ -306,6 +315,10 @@ Return exactly the same number of lines as input strings. Do NOT skip any index.
 // ── 라인 기반 번역 파서 ──────────────────────────────────
 
 function parseLineTranslations(response, expectedCount) {
+  // ── raw 응답 덤프 ────────────────────────────────────
+  console.log(`[LM Translate Background] ── RAW LLM RESPONSE (${response.length} chars) ──`);
+  console.log(response);
+
   // markdown 코드 블록 감지 → 추출
   let text = response.trim();
   const fenceStart = text.indexOf('```');
