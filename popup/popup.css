@@ -75,6 +75,26 @@ body {
   cursor: not-allowed;
 }
 
+/* Cancel Button */
+.btn-cancel {
+  display: block;
+  width: 80%;
+  margin: 0 auto 12px;
+  padding: 8px 16px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #dc2626;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.btn-cancel:hover {
+  background: #fee2e2;
+}
+
 /* Progress Bar */
 .progress-container {
   display: none;

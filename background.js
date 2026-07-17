@@ -27,6 +27,17 @@ let settings = {
   reasoningEffort: 'none',
 };
 
+// ── 취소 처리 (AbortController) ──────────────────────────
+
+let abortController = null;
+
+function cancelCurrentTranslation() {
+  if (abortController) {
+    abortController.abort();
+    abortController = null;
+  }
+}
+
 // ── 초기화 ───────────────────────────────────────────────
 
 loadSettings();
@@ -61,8 +72,14 @@ function setupMessageListener() {
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.action === 'start-translate') {
       console.log('[LM Translate Background] start-translate received, settings:', JSON.stringify(message.settings));
+      abortController = new AbortController(); // 취소용
       handleStartTranslate(message.tabId, message.settings);
       return true; // sendResponse 채널 열림 유지
+    }
+    if (message.action === 'cancel-translate') {
+      console.log('[LM Translate Background] cancel-translate received');
+      cancelCurrentTranslation();
+      return false;
     }
   });
 }
@@ -110,7 +127,7 @@ async function handleStartTranslate(tabId, incomingSettings) {
     if (mergedSettings.translationMode === 'full') {
       // Full mode: 전체 텍스트를 한 번에 요청
       const allTexts = nodes.map((n) => n.text);
-      const rawResponse = await callLMStudioApi(allTexts, effectiveLang, mergedSettings);
+      const rawResponse = await callLMStudioApi(allTexts, effectiveLang, mergedSettings, abortController?.signal);
 
       const { results, missing } = parseLineTranslations(rawResponse, nodes.length);
 
@@ -118,7 +135,7 @@ async function handleStartTranslate(tabId, incomingSettings) {
         // 누락 감지 → Batch mode로 폴백
         console.log(`[LM Translate Background] Full mode: ${missing.length} missing — falling back to batch mode`);
         const batchSettings = { ...mergedSettings, translationMode: 'batch' };
-        const batchTranslations = await translateInBatches(nodes, batchSettings, effectiveLang);
+        const batchTranslations = await translateInBatches(nodes, batchSettings, effectiveLang, abortController?.signal, tabId);
         allTranslations.push(...batchTranslations);
       } else {
         nodes.forEach((node, i) => {
@@ -130,7 +147,7 @@ async function handleStartTranslate(tabId, incomingSettings) {
       }
     } else {
       // Batch mode
-      const batchTranslations = await translateInBatches(nodes, mergedSettings, effectiveLang);
+      const batchTranslations = await translateInBatches(nodes, mergedSettings, effectiveLang, abortController?.signal, tabId);
       allTranslations.push(...batchTranslations);
     }
 
@@ -154,20 +171,29 @@ async function handleStartTranslate(tabId, incomingSettings) {
     });
 
   } catch (err) {
+    const isUserCancel = err.name === 'AbortError' && abortController === null;
     await chrome.storage.local.remove('translationInProgress');
     await chrome.storage.local.remove('translationDone');
     chrome.tabs.sendMessage(tabId, { action: 'hideProgress' }).catch(() => {});
-    console.error(`[LM Translate Background] Translation failed, sending error to popup: ${err.message}`);
-    chrome.runtime.sendMessage({
-      action: 'error',
-      message: `번역 실패: ${err.message}`,
-    });
+    if (isUserCancel) {
+      console.log('[LM Translate Background] Translation cancelled by user');
+      chrome.runtime.sendMessage({
+        action: 'error',
+        message: '번역이 취소되었습니다.',
+      });
+    } else {
+      console.error(`[LM Translate Background] Translation failed, sending error to popup: ${err.message}`);
+      chrome.runtime.sendMessage({
+        action: 'error',
+        message: `번역 실패: ${err.message}`,
+      });
+    }
   }
 }
 
 // ── 배치 번역 ────────────────────────────────────────────
 
-async function translateInBatches(nodes, settings, effectiveLang) {
+async function translateInBatches(nodes, settings, effectiveLang, signal, tabId) {
   const allTranslations = [];
   const batches = [];
 
@@ -179,7 +205,7 @@ async function translateInBatches(nodes, settings, effectiveLang) {
     const batch = batches[i];
     const batchTexts = batch.map((n) => n.text);
 
-    const rawResponse = await callLMStudioApi(batchTexts, effectiveLang, settings);
+    const rawResponse = await callLMStudioApi(batchTexts, effectiveLang, settings, signal);
     const { results, missing } = parseLineTranslations(rawResponse, batch.length);
 
     batch.forEach((node, j) => {
@@ -212,7 +238,7 @@ async function translateInBatches(nodes, settings, effectiveLang) {
 
 // ── LM Studio API 호출 ──────────────────────────────────
 
-async function callLMStudioApi(texts, sourceLang, settings) {
+async function callLMStudioApi(texts, sourceLang, settings, userSignal) {
   const url = settings.lmStudioUrl.replace(/\/$/, '');
   const apiUrl = `${url}/v1/chat/completions`;
 
@@ -278,11 +304,16 @@ Return exactly the same number of lines as input strings. Do NOT skip any index.
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeout);
 
+      // 타임아웃 + 사용자 취소 신호 결합
+      const combinedSignal = userSignal
+        ? AbortSignal.any([controller.signal, userSignal])
+        : controller.signal;
+
       const response = await fetch(apiUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
-        signal: controller.signal,
+        signal: combinedSignal,
       });
 
       clearTimeout(timer);
@@ -309,9 +340,12 @@ Return exactly the same number of lines as input strings. Do NOT skip any index.
 
     } catch (err) {
       const isAbort = err.name === 'AbortError';
+      const isUserCancel = isAbort && userSignal?.aborted;
+      const isTimeout = isAbort && !isUserCancel;
       const isCORS = err.message.includes('CORS') || err.message.includes('NetworkError') ||
                      err.message.includes('Load failed') || err.message.includes('blocked');
-      const hint = isAbort ? ' (타임아웃 — LM Studio 응답이 너무 느림)' :
+      const hint = isUserCancel ? ' (사용자 취소)' :
+                   isTimeout ? ' (타임아웃 — LM Studio 응답이 너무 느림)' :
                    isCORS ? ' (CORS — LM Studio 설정에서 "Allow all origins" 체크)' : '';
       console.error(`[LM Translate Background] attempt ${attempt} FAILED:${hint}`, err.name, err.message);
       lastError = err;

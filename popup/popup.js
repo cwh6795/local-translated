@@ -27,6 +27,7 @@ const $ = (sel) => document.querySelector(sel);
 
 const btnTranslate = $('#btnTranslate');
 const btnUndo = $('#btnUndo');
+const btnCancel = $('#btnCancel');
 const progressContainer = $('#progressContainer');
 const progressFill = $('#progressFill');
 const progressText = $('#progressText');
@@ -75,14 +76,12 @@ function checkTranslationProgress() {
     if (data.translationInProgress) {
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         if (tabs[0] && tabs[0].id === data.translationInProgress.tabId) {
-          // 번역 진행 중 — 팝업 상태를 진행 중으로
           btnTranslate.style.display = 'none';
           btnUndo.style.display = 'none';
+          btnCancel.style.display = '';
           progressContainer.classList.add('visible');
           progressFill.style.width = '0%';
           progressText.textContent = '번역 중...';
-          btnTranslate.disabled = true;
-          btnTranslate.textContent = 'Translating...';
         }
       });
     }
@@ -180,9 +179,9 @@ btnTranslate.addEventListener('click', () => {
 
   settings.sourceLang = sourceLang.value;
 
-  btnTranslate.disabled = true;
-  btnTranslate.textContent = 'Translating...';
+  btnTranslate.style.display = 'none';
   btnUndo.style.display = 'none';
+  btnCancel.style.display = '';
   progressContainer.classList.add('visible');
   progressFill.style.width = '0%';
   progressText.textContent = '0%';
@@ -190,9 +189,7 @@ btnTranslate.addEventListener('click', () => {
 
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     if (!tabs[0]) {
-      btnTranslate.disabled = false;
-      btnTranslate.textContent = 'Translate to Korean';
-      progressContainer.classList.remove('visible');
+      resetToIdle();
       showError('활성 탭을 찾을 수 없습니다.');
       return;
     }
@@ -222,8 +219,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       break;
 
     case 'done':
-      btnTranslate.disabled = false;
-      btnTranslate.textContent = 'Translate to Korean';
+      resetToIdle();
       btnUndo.style.display = '';
       progressContainer.classList.remove('visible');
       // translationDone은 background가 이미 storage에 설정함
@@ -233,8 +229,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       break;
 
     case 'error':
-      btnTranslate.disabled = false;
-      btnTranslate.textContent = 'Translate to Korean';
+      resetToIdle();
       btnUndo.style.display = 'none';
       progressContainer.classList.remove('visible');
       chrome.storage.local.remove('translationInProgress');
@@ -243,10 +238,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       break;
 
     case 'undone':
-      btnTranslate.disabled = false;
-      btnTranslate.textContent = 'Translate to Korean';
+      resetToIdle();
       btnUndo.style.display = 'none';
-      btnTranslate.style.display = '';
       progressContainer.classList.remove('visible');
       chrome.storage.local.remove('translationDone');
       chrome.storage.local.remove('translationInProgress');
@@ -262,6 +255,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 // ── UI 헬퍼 ─────────────────────────────────────────────
+
+function resetToIdle() {
+  btnTranslate.style.display = '';
+  btnTranslate.disabled = false;
+  btnTranslate.textContent = 'Translate to Korean';
+  btnCancel.style.display = 'none';
+}
 
 function updateProgress(current, total, segment) {
   const pct = total > 0 ? Math.round((current / total) * 100) : 0;
@@ -279,6 +279,10 @@ function hideError() {
 }
 
 // ── 이벤트 리스너 ───────────────────────────────────────
+
+btnCancel.addEventListener('click', () => {
+  chrome.runtime.sendMessage({ action: 'cancel-translate' });
+});
 
 btnUndo.addEventListener('click', () => {
   if (btnUndo.disabled) return;
