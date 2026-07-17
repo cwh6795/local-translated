@@ -14,6 +14,8 @@ const DEFAULT_SETTINGS = {
   batchSize: 3,
   sourceLang: 'auto',
   translationMode: 'batch',  // 'batch' | 'full'
+  maxTokens: 0,              // 0 = auto-calculate
+  apiTimeout: 0,             // 0 = auto-calculate
 };
 
 const CONFIG = {
@@ -21,6 +23,45 @@ const CONFIG = {
   API_RETRIES: 1,
   SEPARATOR: '\n---\n',
 };
+
+// ── Full mode 라인 기반 파서 ──────────────────────────────
+// 입력: "0: 안녕하세요\n1: 세계\n..."
+// 누락 인덱스 감지 → 누락된 인덱스 배열 반환
+
+function parseLineTranslations(response, expectedCount) {
+  // markdown 코드 블록 감지 → 추출
+  let text = response.trim();
+  const fenceStart = text.indexOf('```');
+  if (fenceStart !== -1) {
+    const fenceEnd = text.indexOf('```', fenceStart + 3);
+    if (fenceEnd !== -1) {
+      text = text.slice(fenceStart + 3, fenceEnd).trim();
+    }
+  }
+
+  const results = new Array(expectedCount); // undefined로 초기화 = 누락
+  const missing = [];
+
+  for (const line of text.split('\n')) {
+    const m = line.match(/^(\d+)\s*:\s*(.*)/);
+    if (!m) continue; // 인덱스 없는 줄 무시 (설명문 등)
+    const idx = parseInt(m[1], 10);
+    if (idx >= 0 && idx < expectedCount) {
+      results[idx] = m[2].trim();
+    }
+  }
+
+  // 누락 인덱스 수집
+  for (let i = 0; i < expectedCount; i++) {
+    if (results[i] === undefined) {
+      missing.push(i);
+    }
+  }
+
+  console.log(`[LM Translate Popup] parseLineTranslations: expected ${expectedCount}, got ${expectedCount - missing.length} translations, missing: [${missing.join(', ')}]`);
+
+  return { results, missing };
+}
 
 // DOM 요소
 const $ = (sel) => document.querySelector(sel);
@@ -39,6 +80,8 @@ const settingsPanel = $('#settingsPanel');
 const lmStudioUrl = $('#lmStudioUrl');
 const model = $('#model');
 const batchSize = $('#batchSize');
+const maxTokens = $('#maxTokens');
+const apiTimeout = $('#apiTimeout');
 const btnSave = $('#btnSave');
 const errorMsg = $('#errorMsg');
 
@@ -60,8 +103,11 @@ function loadSettings() {
     lmStudioUrl.value = settings.lmStudioUrl;
     model.value = settings.model;
     batchSize.value = settings.batchSize;
+    maxTokens.value = settings.maxTokens ?? 0;
+    apiTimeout.value = settings.apiTimeout ?? 0;
     sourceLang.value = settings.sourceLang || 'auto';
     translationMode.value = settings.translationMode || 'batch';
+    updateBatchSizeState();
   });
 }
 
@@ -71,6 +117,8 @@ function saveSettings() {
   settings.batchSize = Math.max(1, Math.min(10, parseInt(batchSize.value) || 3));
   settings.sourceLang = sourceLang.value;
   settings.translationMode = translationMode.value;
+  settings.maxTokens = parseInt(maxTokens.value) || 0;
+  settings.apiTimeout = parseInt(apiTimeout.value) || 0;
 
   console.log('[LM Translate Popup] saveSettings:', JSON.stringify(settings));
 
@@ -159,6 +207,16 @@ async function callLmStudioApi(texts, sourceLang, settings, format = 'separator'
     sourceLang === 'auto' ? '(auto-detect)' : ` (from ${sourceLang})`;
 
   const isJson = format === 'json';
+  const isLine = format === 'line';
+
+  // reasoning 모델 대응: reasoning 토큰(2-5x) + 번역 토큰 여유 + 대기 시간
+  const totalChars = texts.reduce((sum, t) => sum + t.length, 0);
+  const autoMaxTokens = Math.max(2048, 1024 + Math.ceil(totalChars * 20)); // 약 5x
+  const autoTimeout = Math.min(600000, 20000 + totalChars * 500); // 최대 10분
+
+  // 사용자 설정: 0 또는 음수 → 자동, 양수 → 사용자 값 우선
+  const maxTokens = settings.maxTokens > 0 ? settings.maxTokens : autoMaxTokens;
+  const timeout = settings.apiTimeout > 0 ? settings.apiTimeout : autoTimeout;
 
   const body = {
     model: settings.model,
@@ -167,15 +225,31 @@ async function callLmStudioApi(texts, sourceLang, settings, format = 'separator'
         role: 'system',
         content: isJson
           ? `You are a professional translator. Translate the following array of text strings to Korean${sourceLangLabel}. Preserve HTML tags inside strings. Return ONLY a JSON array of translated strings — no explanations, no markdown, no code fences. Example: ["안녕하세요", "세계여보세요"]`
+          : isLine
+          ? `You are a professional translator. Translate the following numbered text strings to Korean${sourceLangLabel}. Preserve HTML tags inside strings. Return the translations in the EXACT same format: one line per input string, with the same index and colon prefix. If a string cannot be translated, repeat the original text. Do NOT skip any index numbers.
+
+Format:
+0: <translation of input 0>
+1: <translation of input 1>
+2: <translation of input 2>
+
+Example:
+0: 안녕하세요
+1: 세계
+2: 안녕하세요
+
+Return exactly the same number of lines as input strings. Do NOT skip any index.`
           : `You are a professional translator. Translate the following text to Korean${sourceLangLabel}. Preserve HTML tags and formatting exactly. Output ONLY the translated text — do not add any explanations, notes, or prefixes. If the text contains HTML tags like <b>, <i>, <a>, preserve them in the translation.`,
       },
       {
         role: 'user',
-        content: isJson ? JSON.stringify(texts) : texts.join(CONFIG.SEPARATOR),
+        content: isJson ? JSON.stringify(texts) :
+                 isLine ? texts.map((t, i) => `${i}: ${t}`).join('\n') :
+                 texts.join(CONFIG.SEPARATOR),
       },
     ],
     temperature: 0.3,
-    max_tokens: 2048,
+    max_tokens: maxTokens,
   };
 
   console.log('══════════════════════════════════════════════════');
@@ -183,6 +257,7 @@ async function callLmStudioApi(texts, sourceLang, settings, format = 'separator'
   console.log(`[LM Translate Popup] URL: ${apiUrl}`);
   console.log(`[LM Translate Popup] 모델: ${settings.model}`);
   console.log(`[LM Translate Popup] 텍스트 수: ${texts.length}개, 언어: ${sourceLang}`);
+  console.log(`[LM Translate Popup] 총 문자 수: ${totalChars}, max_tokens: ${maxTokens}, timeout: ${timeout}ms`);
   console.log(`[LM Translate Popup] 전체 요청 크기: ${JSON.stringify(body).length} bytes`);
   console.log('[LM Translate Popup] ── 요청 본문 ──');
   console.log(JSON.stringify(body, null, 2));
@@ -196,7 +271,7 @@ async function callLmStudioApi(texts, sourceLang, settings, format = 'separator'
     }
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), CONFIG.API_TIMEOUT);
+      const timer = setTimeout(() => controller.abort(), timeout);
 
       console.log(`[LM Translate Popup] attempt ${attempt} fetch POST ${apiUrl}`);
       const response = await fetch(apiUrl, {
@@ -290,9 +365,19 @@ function parseJsonTranslations(response, expectedCount) {
       return parseTranslations(response, expectedCount);
     }
     const result = arr.map((s) => (typeof s === 'string' ? s : String(s)));
+
+    // ── 개수 불일치 체크 ──
+    if (result.length !== expectedCount) {
+      console.error(`[LM Translate Popup] parseJsonTranslations: COUNT MISMATCH — expected ${expectedCount}, got ${result.length}`);
+      throw new Error(`Count mismatch: expected ${expectedCount}, got ${result.length}`);
+    }
+
     console.log(`[LM Translate Popup] parseJsonTranslations result:`, JSON.stringify(result.slice(0, 3)));
     return result;
   } catch (err) {
+    if (err.message && err.message.includes('Count mismatch')) {
+      throw err; // Full mode fallback용
+    }
     console.warn(`[LM Translate Popup] parseJsonTranslations: JSON parse failed (${err.message}), falling back to separator`);
     return parseTranslations(response, expectedCount);
   }
@@ -350,25 +435,35 @@ btnTranslate.addEventListener('click', async () => {
       const allTranslations = [];
 
       if (settings.translationMode === 'full') {
-        // ── Full 모드: 전체 텍스트를 JSON 배열로 한 번에 요청 (문맥 유지) ──
-        console.log(`[LM Translate Popup] Full mode (JSON): all ${nodes.length} texts in one request`);
+        // ── Full 모드: 전체 텍스트를 라인 기반으로 한 번에 요청 (문맥 유지) ──
+        console.log(`[LM Translate Popup] Full mode (line): all ${nodes.length} texts in one request`);
         progressText.textContent = 'Full mode — 번역 중...';
 
         const allTexts = nodes.map((n) => n.text);
-        const rawResponse = await callLmStudioApi(allTexts, effectiveLang, settings, 'json');
+        const rawResponse = await callLmStudioApi(allTexts, effectiveLang, settings, 'line');
         console.log('[LM Translate Popup] Full mode RAW LLM RESPONSE:', rawResponse);
-        const parsed = parseJsonTranslations(rawResponse, nodes.length);
-        console.log(`[LM Translate Popup] Parsed ${parsed.length} items:`, JSON.stringify(parsed.slice(0, 3)));
+        const { results, missing } = parseLineTranslations(rawResponse, nodes.length);
 
-        nodes.forEach((node, i) => {
-          allTranslations.push({
-            id: node.id,
-            translation: parsed[i] || node.text,
+        if (missing.length > 0) {
+          console.warn(`[LM Translate Popup] Full mode: ${missing.length} missing translations [${missing.join(', ')}] — falling back to batch mode`);
+          progressText.textContent = 'Full mode 누락 감지 → Batch mode로 전환';
+          settings.translationMode = 'batch';
+          // allTranslations 비우고 nodes를 그대로 사용해서 아래 배치 로직이 실행되도록
+        } else {
+          // 누락 없음 — 그대로 진행
+          console.log(`[LM Translate Popup] Full mode: all ${nodes.length} translations OK`);
+
+          nodes.forEach((node, i) => {
+            allTranslations.push({
+              id: node.id,
+              translation: results[i] || node.text,
+            });
           });
-        });
 
-        progressFill.style.width = '100%';
-        progressText.textContent = '100% — 전체 번역 완료';
+          progressFill.style.width = '100%';
+          progressText.textContent = '100% — 전체 번역 완료';
+        }
+        // else: settings.translationMode === 'batch'로 변경됨 → 아래 else 블록 실행
 
       } else {
         // ── Batch 모드: 배치 단위로 분할 (빠르지만 배치 간 문맥 끊김) ──
@@ -578,4 +673,11 @@ sourceLang.addEventListener('change', () => {
 translationMode.addEventListener('change', () => {
   settings.translationMode = translationMode.value;
   chrome.storage.local.set({ settings });
+  updateBatchSizeState();
 });
+
+function updateBatchSizeState() {
+  const disabled = settings.translationMode === 'full';
+  batchSize.disabled = disabled;
+  batchSize.parentElement.style.opacity = disabled ? '0.4' : '1';
+}
