@@ -234,6 +234,13 @@ body {
   box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.1);
 }
 
+.setting-hint {
+  display: block;
+  font-size: 11px;
+  color: #9ca3af;
+  margin-top: 2px;
+}
+
 .btn-save {
   width: 100%;
   padding: 8px;

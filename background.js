@@ -1,0 +1,355 @@
+/**
+ * background.js — 번역 오케스트레이션 (persistent background page)
+ *
+ * - popup에서 'start-translate' 수신 → 번역 파이프라인 실행
+ * - 오케스트레이션: extract-nodes → callLMStudioApi → parseLineTranslations → inject-translations
+ * - progress/done/error 메시지를 popup으로 전송
+ * - activeTranslation 상태 저장 → Undo 버튼 영속성 지원
+ */
+
+// ── 상수 ─────────────────────────────────────────────────
+
+const CONFIG = {
+  API_TIMEOUT: 120000, // 120초 (대형 모델 대응)
+  API_RETRIES: 1,
+  MAX_BATCH_SIZE: 15,
+};
+
+// ── 상태 ─────────────────────────────────────────────────
+
+let settings = {
+  lmStudioUrl: 'http://localhost:1234',
+  model: 'qwen3:8b',
+  batchSize: 3,
+  sourceLang: 'auto',
+  translationMode: 'batch',
+  maxTokens: 0,
+  apiTimeout: 0,
+};
+
+// ── 초기화 ───────────────────────────────────────────────
+
+loadSettings();
+setupMessageListener();
+
+// ── 설정 ─────────────────────────────────────────────────
+
+function loadSettings() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get('settings', (data) => {
+      if (data.settings) {
+        settings = {
+          lmStudioUrl: 'http://localhost:1234',
+          model: 'qwen3:8b',
+          batchSize: 3,
+          sourceLang: 'auto',
+          translationMode: 'batch',
+          maxTokens: 0,
+          apiTimeout: 0,
+          ...data.settings,
+        };
+      }
+      resolve();
+    });
+  });
+}
+
+// ── 메시지 리스너 ────────────────────────────────────────
+
+function setupMessageListener() {
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message.action === 'start-translate') {
+      handleStartTranslate(message.tabId, message.settings);
+      return true; // sendResponse 채널 열림 유지
+    }
+  });
+}
+
+// ── 메인 핸들러 ──────────────────────────────────────────
+
+async function handleStartTranslate(tabId, incomingSettings) {
+  // 설정 병합 (incoming은 부분 설정일 수 있음)
+  const mergedSettings = { ...settings, ...incomingSettings };
+
+  // 활성 번역 상태 저장 (Undo 영속성용)
+  await chrome.storage.local.set({
+    activeTranslation: { tabId },
+  });
+
+  try {
+    // 1. content script에서 텍스트 노드 추출
+    const nodes = await chrome.tabs.sendMessage(tabId, { action: 'extract-nodes' });
+
+    if (!nodes || nodes.length === 0) {
+      await chrome.storage.local.remove('activeTranslation');
+      chrome.runtime.sendMessage({
+        action: 'error',
+        message: '번역할 텍스트가 없습니다.',
+      });
+      return;
+    }
+
+    // 2. 언어 감지
+    const detectedLang = detectLanguage(nodes[0].text);
+    const effectiveLang = mergedSettings.sourceLang === 'auto' ? detectedLang : mergedSettings.sourceLang;
+
+    // 3. 번역 모드별 처리
+    const allTranslations = [];
+
+    if (mergedSettings.translationMode === 'full') {
+      // Full mode: 전체 텍스트를 한 번에 요청
+      const allTexts = nodes.map((n) => n.text);
+      const rawResponse = await callLMStudioApi(allTexts, effectiveLang, mergedSettings);
+
+      const { results, missing } = parseLineTranslations(rawResponse, nodes.length);
+
+      if (missing.length > 0) {
+        // 누락 감지 → Batch mode로 폴백
+        console.log(`[LM Translate Background] Full mode: ${missing.length} missing — falling back to batch mode`);
+        const batchSettings = { ...mergedSettings, translationMode: 'batch' };
+        const batchTranslations = await translateInBatches(nodes, batchSettings, effectiveLang);
+        allTranslations.push(...batchTranslations);
+      } else {
+        nodes.forEach((node, i) => {
+          allTranslations.push({
+            id: node.id,
+            translation: results[i] || node.text,
+          });
+        });
+      }
+    } else {
+      // Batch mode
+      const batchTranslations = await translateInBatches(nodes, mergedSettings, effectiveLang);
+      allTranslations.push(...batchTranslations);
+    }
+
+    // 4. 번역 결과 주입
+    await chrome.tabs.sendMessage(tabId, {
+      action: 'inject-translations',
+      translations: allTranslations,
+    });
+
+    // 5. 완료 — activeTranslation 제거
+    await chrome.storage.local.remove('activeTranslation');
+    chrome.runtime.sendMessage({
+      action: 'done',
+      segments: allTranslations.length,
+    });
+
+  } catch (err) {
+    await chrome.storage.local.remove('activeTranslation');
+    chrome.runtime.sendMessage({
+      action: 'error',
+      message: `번역 실패: ${err.message}`,
+    });
+  }
+}
+
+// ── 배치 번역 ────────────────────────────────────────────
+
+async function translateInBatches(nodes, settings, effectiveLang) {
+  const allTranslations = [];
+  const batches = [];
+
+  for (let i = 0; i < nodes.length; i += settings.batchSize) {
+    batches.push(nodes.slice(i, i + settings.batchSize));
+  }
+
+  for (let i = 0; i < batches.length; i++) {
+    const batch = batches[i];
+    const batchTexts = batch.map((n) => n.text);
+
+    const rawResponse = await callLMStudioApi(batchTexts, effectiveLang, settings);
+    const { results, missing } = parseLineTranslations(rawResponse, batch.length);
+
+    batch.forEach((node, j) => {
+      allTranslations.push({
+        id: node.id,
+        translation: results[j] || node.text, // 누락 시 원문 유지
+      });
+    });
+
+    // 진행률 보고 (popup이 열려있을 때만 수신)
+    const completed = Math.min((i + 1) * settings.batchSize, nodes.length);
+    const pct = Math.round((completed / nodes.length) * 100);
+    chrome.runtime.sendMessage({
+      action: 'progress',
+      current: completed,
+      total: nodes.length,
+      segment: `${i + 1}/${batches.length} 배치 완료`,
+    });
+  }
+
+  return allTranslations;
+}
+
+// ── LM Studio API 호출 ──────────────────────────────────
+
+async function callLMStudioApi(texts, sourceLang, settings) {
+  const url = settings.lmStudioUrl.replace(/\/$/, '');
+  const apiUrl = `${url}/v1/chat/completions`;
+
+  const sourceLangLabel =
+    sourceLang === 'auto' ? '(auto-detect)' : ` (from ${sourceLang})`;
+
+  // reasoning 모델 대응: reasoning 토큰(2-5x) + 번역 토큰 여유 + 대기 시간
+  const totalChars = texts.reduce((sum, t) => sum + t.length, 0);
+  const autoMaxTokens = Math.max(2048, 1024 + Math.ceil(totalChars * 20)); // 약 5x
+  const autoTimeout = Math.min(600000, 20000 + totalChars * 500); // 최대 10분
+
+  // 사용자 설정: 0 또는 음수 → 자동, 양수 → 사용자 값 우선
+  const maxTokens = settings.maxTokens > 0 ? settings.maxTokens : autoMaxTokens;
+  const timeout = settings.apiTimeout > 0 ? settings.apiTimeout : autoTimeout;
+
+  const body = {
+    model: settings.model,
+    messages: [
+      {
+        role: 'system',
+        content: `You are a professional translator. Translate the following numbered text strings to Korean${sourceLangLabel}. Preserve HTML tags inside strings. Return the translations in the EXACT same format: one line per input string, with the same index and colon prefix. If a string cannot be translated, repeat the original text. Do NOT skip any index numbers.
+
+Format:
+0: <translation of input 0>
+1: <translation of input 1>
+2: <translation of input 2>
+
+Example:
+0: 안녕하세요
+1: 세계
+2: 안녕하세요
+
+Return exactly the same number of lines as input strings. Do NOT skip any index.`,
+      },
+      {
+        role: 'user',
+        content: texts.map((t, i) => `${i}: ${t}`).join('\n'),
+      },
+    ],
+    temperature: 0.3,
+    max_tokens: maxTokens,
+  };
+
+  let lastError;
+
+  for (let attempt = 0; attempt <= CONFIG.API_RETRIES; attempt++) {
+    if (attempt > 0) {
+      console.log(`[LM Translate Background] retry attempt ${attempt}`);
+    }
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeout);
+
+      const response = await fetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+
+      clearTimeout(timer);
+
+      if (!response.ok) {
+        const errorBody = await response.text();
+        throw new Error(`HTTP ${response.status}: ${response.statusText} (에러 본문: ${errorBody.slice(0, 200)})`);
+      }
+
+      const data = await response.json();
+
+      if (data.choices && data.choices[0] && data.choices[0].message) {
+        return data.choices[0].message.content;
+      }
+
+      throw new Error('예상과 다른 API 응답 형식 — choices[0].message 없음');
+
+    } catch (err) {
+      const isAbort = err.name === 'AbortError';
+      const isCORS = err.message.includes('CORS') || err.message.includes('NetworkError') ||
+                     err.message.includes('Load failed') || err.message.includes('blocked');
+      const hint = isAbort ? ' (타임아웃 — LM Studio 응답이 너무 느림)' :
+                   isCORS ? ' (CORS — LM Studio 설정에서 "Allow all origins" 체크)' : '';
+      console.error(`[LM Translate Background] attempt ${attempt} FAILED:${hint}`, err.name, err.message);
+      lastError = err;
+      if (attempt < CONFIG.API_RETRIES) {
+        await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+      }
+    }
+  }
+
+  throw lastError;
+}
+
+// ── 라인 기반 번역 파서 ──────────────────────────────────
+
+function parseLineTranslations(response, expectedCount) {
+  // markdown 코드 블록 감지 → 추출
+  let text = response.trim();
+  const fenceStart = text.indexOf('```');
+  if (fenceStart !== -1) {
+    const fenceEnd = text.indexOf('```', fenceStart + 3);
+    if (fenceEnd !== -1) {
+      text = text.slice(fenceStart + 3, fenceEnd).trim();
+    }
+  }
+
+  const results = new Array(expectedCount); // undefined로 초기화 = 누락
+  const missing = [];
+
+  for (const line of text.split('\n')) {
+    const m = line.match(/^(\d+)\s*:\s*(.*)/);
+    if (!m) continue; // 인덱스 없는 줄 무시
+    const idx = parseInt(m[1], 10);
+    if (idx >= 0 && idx < expectedCount) {
+      results[idx] = m[2].trim();
+    }
+  }
+
+  // 누락 인덱스 수집
+  for (let i = 0; i < expectedCount; i++) {
+    if (results[i] === undefined) {
+      missing.push(i);
+    }
+  }
+
+  console.log(`[LM Translate Background] parseLineTranslations: expected ${expectedCount}, got ${expectedCount - missing.length}, missing: [${missing.join(', ')}]`);
+
+  return { results, missing };
+}
+
+// ── 언어 감지 ────────────────────────────────────────────
+
+function detectLanguage(text) {
+  if (!text || text.length < 10) return 'en';
+
+  const koRatio = countUnicodeRange(text, 0xAC00, 0xD7A3) / text.length;
+  const jaKanaRatio = (countUnicodeRange(text, 0x3040, 0x309F) +
+                       countUnicodeRange(text, 0x30A0, 0x30FF)) / text.length;
+  const cjkRatio = (countUnicodeRange(text, 0x4E00, 0x9FFF) +
+                    countUnicodeRange(text, 0x3400, 0x4DBF)) / text.length;
+  const cyrillicRatio = countUnicodeRange(text, 0x0400, 0x04FF) / text.length;
+  const latinRatio = countLatinLetters(text) / countAllLetters(text);
+
+  if (koRatio > 0.15) return 'ko';
+  if (jaKanaRatio > 0.1) return 'ja';
+  if (cjkRatio > 0.2 && jaKanaRatio < 0.05) return 'zh';
+  if (cyrillicRatio > 0.1) return 'ru';
+  if (latinRatio > 0.5) return 'en';
+
+  return 'en';
+}
+
+function countUnicodeRange(text, start, end) {
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= start && code <= end) count++;
+  }
+  return count;
+}
+
+function countLatinLetters(text) {
+  return (text.match(/[a-zA-Z]/g) || []).length;
+}
+
+function countAllLetters(text) {
+  return (text.match(/[a-zA-ZÀ-ſЀ-ӿ぀-ヿ一-鿿가-힣]/g) || []).length;
+}
