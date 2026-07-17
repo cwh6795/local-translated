@@ -74,7 +74,13 @@
       <input type="number" id="apiTimeout" min="0" value="0" placeholder="0=자동 계산">
     </div>
     <div class="setting-group">
-      <label class="checkbox-label"><input type="checkbox" id="enableReasoning"> Enable Reasoning (o1/o3/DeepSeek)</label>
+      <label for="reasoningEffort">Reasoning Effort</label>
+      <select id="reasoningEffort">
+        <option value="none">Off</option>
+        <option value="low">Low</option>
+        <option value="medium">Medium</option>
+        <option value="high">High</option>
+      </select>
     </div>
     <button class="btn-save" id="btnSave">Save Settings</button>
   </div>

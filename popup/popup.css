@@ -220,14 +220,6 @@ body {
   margin-bottom: 4px;
 }
 
-.checkbox-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  color: #4b5563;
-}
-
 .setting-group input {
   width: 100%;
   padding: 6px 10px;

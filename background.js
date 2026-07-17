@@ -24,7 +24,7 @@ let settings = {
   translationMode: 'batch',
   maxTokens: 0,
   apiTimeout: 0,
-  enableReasoning: false,
+  reasoningEffort: 'none',
 };
 
 // ── 초기화 ───────────────────────────────────────────────
@@ -46,7 +46,7 @@ function loadSettings() {
           translationMode: 'batch',
           maxTokens: 0,
           apiTimeout: 0,
-          enableReasoning: false,
+          reasoningEffort: 'none',
           ...data.settings,
         };
       }
@@ -228,12 +228,12 @@ async function callLMStudioApi(texts, sourceLang, settings) {
   const maxTokens = settings.maxTokens > 0 ? settings.maxTokens : autoMaxTokens;
   const timeout = settings.apiTimeout > 0 ? settings.apiTimeout : autoTimeout;
 
-  // reasoning 모델별 파라미터: DeepSeek-R1 계열은 "reasoning", o1/o3 계열은 "reasoning_effort"
-  const reasoningParams = settings.enableReasoning
-    ? (settings.model.toLowerCase().includes('deepseek')
-        ? { reasoning: 'medium' }
-        : { reasoning_effort: 'medium' })
-    : {};
+  // reasoning_effort: vLLM/Ollama OpenAI 호환 엔드포인트 표준 필드
+  // LM Studio는 아직 공식 지원 안 함 (미래 배선)
+  const reasoningParams =
+    settings.reasoningEffort && settings.reasoningEffort !== 'none'
+      ? { reasoning_effort: settings.reasoningEffort }
+      : {};
 
   const body = {
     model: settings.model,

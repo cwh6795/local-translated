@@ -19,7 +19,7 @@ const DEFAULT_SETTINGS = {
   translationMode: 'batch',  // 'batch' | 'full'
   maxTokens: 0,              // 0 = auto-calculate
   apiTimeout: 0,             // 0 = auto-calculate
-  enableReasoning: false,    // true = send reasoning parameter to LLM
+  reasoningEffort: 'none',   // 'none' | 'low' | 'medium' | 'high'
 };
 
 // DOM 요소
@@ -41,7 +41,7 @@ const model = $('#model');
 const batchSize = $('#batchSize');
 const maxTokens = $('#maxTokens');
 const apiTimeout = $('#apiTimeout');
-const enableReasoning = $('#enableReasoning');
+const reasoningEffort = $('#reasoningEffort');
 const btnSave = $('#btnSave');
 const errorMsg = $('#errorMsg');
 
@@ -103,7 +103,7 @@ function loadSettings() {
     apiTimeout.value = settings.apiTimeout ?? 0;
     sourceLang.value = settings.sourceLang || 'auto';
     translationMode.value = settings.translationMode || 'batch';
-    enableReasoning.checked = !!settings.enableReasoning;
+    reasoningEffort.value = settings.reasoningEffort || 'none';
     updateBatchSizeState();
   });
 }
@@ -116,7 +116,7 @@ function saveSettings() {
   settings.translationMode = translationMode.value;
   settings.maxTokens = parseInt(maxTokens.value) || 0;
   settings.apiTimeout = parseInt(apiTimeout.value) || 0;
-  settings.enableReasoning = enableReasoning.checked;
+  settings.reasoningEffort = reasoningEffort.value || 'none';
 
   chrome.storage.local.set({ settings }, () => {
     if (chrome.runtime.lastError) {
