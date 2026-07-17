@@ -151,23 +151,27 @@ function hideStatus() {
 
 // ── LM Studio API 호출 (popup 컨텍스트에서 직접 fetch) ──
 
-async function callLmStudioApi(texts, sourceLang, settings) {
+async function callLmStudioApi(texts, sourceLang, settings, format = 'separator') {
   const url = settings.lmStudioUrl.replace(/\/$/, '');
   const apiUrl = `${url}/v1/chat/completions`;
 
   const sourceLangLabel =
     sourceLang === 'auto' ? '(auto-detect)' : ` (from ${sourceLang})`;
 
+  const isJson = format === 'json';
+
   const body = {
     model: settings.model,
     messages: [
       {
         role: 'system',
-        content: `You are a professional translator. Translate the following text to Korean${sourceLangLabel}. Preserve HTML tags and formatting exactly. Output ONLY the translated text — do not add any explanations, notes, or prefixes. If the text contains HTML tags like <b>, <i>, <a>, preserve them in the translation.`,
+        content: isJson
+          ? `You are a professional translator. Translate the following array of text strings to Korean${sourceLangLabel}. Preserve HTML tags inside strings. Return ONLY a JSON array of translated strings — no explanations, no markdown, no code fences. Example: ["안녕하세요", "세계여보세요"]`
+          : `You are a professional translator. Translate the following text to Korean${sourceLangLabel}. Preserve HTML tags and formatting exactly. Output ONLY the translated text — do not add any explanations, notes, or prefixes. If the text contains HTML tags like <b>, <i>, <a>, preserve them in the translation.`,
       },
       {
         role: 'user',
-        content: texts.join(CONFIG.SEPARATOR),
+        content: isJson ? JSON.stringify(texts) : texts.join(CONFIG.SEPARATOR),
       },
     ],
     temperature: 0.3,
@@ -263,6 +267,30 @@ function parseTranslations(response, expectedCount) {
   });
 }
 
+function parseJsonTranslations(response, expectedCount) {
+  // markdown 코드 블록 감지 → 추출
+  let jsonStr = response.trim();
+  const fenceStart = jsonStr.indexOf('```');
+  if (fenceStart !== -1) {
+    const fenceEnd = jsonStr.indexOf('```', fenceStart + 3);
+    if (fenceEnd !== -1) {
+      jsonStr = jsonStr.slice(fenceStart + 3, fenceEnd).trim();
+    }
+  }
+
+  try {
+    const arr = JSON.parse(jsonStr);
+    if (!Array.isArray(arr)) {
+      console.warn('[LM Translate Popup] parseJsonTranslations: not an array, falling back to separator');
+      return parseTranslations(response, expectedCount);
+    }
+    return arr.map((s) => (typeof s === 'string' ? s : String(s)));
+  } catch (err) {
+    console.warn(`[LM Translate Popup] parseJsonTranslations: JSON parse failed (${err.message}), falling back to separator`);
+    return parseTranslations(response, expectedCount);
+  }
+}
+
 // ── 번역 ────────────────────────────────────────────────
 
 btnTranslate.addEventListener('click', async () => {
@@ -315,13 +343,13 @@ btnTranslate.addEventListener('click', async () => {
       const allTranslations = [];
 
       if (settings.translationMode === 'full') {
-        // ── Full 모드: 전체 텍스트를 한 번에 요청 (문맥 유지) ──
-        console.log(`[LM Translate Popup] Full mode: all ${nodes.length} texts in one request`);
+        // ── Full 모드: 전체 텍스트를 JSON 배열로 한 번에 요청 (문맥 유지) ──
+        console.log(`[LM Translate Popup] Full mode (JSON): all ${nodes.length} texts in one request`);
         progressText.textContent = 'Full mode — 번역 중...';
 
         const allTexts = nodes.map((n) => n.text);
-        const translations = await callLmStudioApi(allTexts, effectiveLang, settings);
-        const parsed = parseTranslations(translations, nodes.length);
+        const translations = await callLmStudioApi(allTexts, effectiveLang, settings, 'json');
+        const parsed = parseJsonTranslations(translations, nodes.length);
 
         nodes.forEach((node, i) => {
           allTranslations.push({
