@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="header">
+    <h1>🌐 Local Translate</h1>
+  </div>
+
+  <button class="btn-translate" id="btnTranslate">Translate to Korean</button>
+
+  <button class="btn-undo" id="btnUndo" style="display:none">↩ Undo Translation</button>
+
+  <div class="progress-container" id="progressContainer">
+    <div class="progress-bar-bg">
+      <div class="progress-bar-fill" id="progressFill"></div>
+    </div>
+    <div class="progress-text" id="progressText">0%</div>
+  </div>
+
+  <div class="status" id="status">
+    <span class="status-dot" id="statusDot"></span>
+    <span class="status-text" id="statusText">LM Studio 확인 중...</span>
+  </div>
+
+  <hr class="divider">
+
+  <div class="lang-row">
+    <label for="sourceLang">Source Language</label>
+    <select id="sourceLang">
+      <option value="auto">Auto Detect</option>
+      <option value="en">English</option>
+      <option value="ja">Japanese</option>
+      <option value="zh">Chinese</option>
+      <option value="de">German</option>
+      <option value="fr">French</option>
+      <option value="es">Spanish</option>
+    </select>
+  </div>
+
+  <button class="btn-settings" id="btnSettings">⚙ Settings</button>
+
+  <div class="settings-panel" id="settingsPanel">
+    <h3>Settings</h3>
+    <div class="setting-group">
+      <label for="lmStudioUrl">LM Studio URL</label>
+      <input type="text" id="lmStudioUrl" placeholder="http://localhost:1234">
+    </div>
+    <div class="setting-group">
+      <label for="model">Model Name</label>
+      <input type="text" id="model" placeholder="qwen3:8b">
+    </div>
+    <div class="setting-group">
+      <label for="batchSize">Batch Size (1-10)</label>
+      <input type="number" id="batchSize" min="1" max="10" value="3">
+    </div>
+    <button class="btn-save" id="btnSave">Save Settings</button>
+  </div>
+
+  <div class="error-msg" id="errorMsg"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

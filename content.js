@@ -1,0 +1,397 @@
+/**
+ * content.js — 핵심 번역 로직
+ *
+ * - DOM 탐색: script/style/input/pre/code 등 제외, 가시 텍스트만 추출
+ * - 텍스트 배치 결합 → popup이 LM Studio API 호출
+ * - DOM 주입: textNode.textContent 교체 + data-original 플래그
+ * - Undo: 원문 복원
+ * - MutationObserver: SPA/무한스크롤 대응
+ * - 메시지 처리: popup ↔ 양방향 통신
+ *
+ * 메시지 흐름:
+ *   popup ──chrome.tabs.sendMessage──▶ content script
+ *   popup ◀──chrome.runtime.sendMessage── content script
+ */
+
+// ── 상수 ─────────────────────────────────────────────────
+
+const CONFIG = {
+  OBSERVER_DEBOUNCE: 500, // MutationObserver 디바운스 (ms)
+  MAX_TEXT_LENGTH: 1500,  // 세그먼트당 최대 글자 수
+};
+
+// 제외할 태그 목록
+const EXCLUDED_TAGS = new Set([
+  'SCRIPT', 'STYLE', 'NOSCRIPT', 'PRE', 'CODE',
+  'TEXTAREA', 'INPUT', 'BUTTON', 'SELECT', 'IFRAME',
+]);
+
+// ── 상태 ─────────────────────────────────────────────────
+
+let settings = {
+  lmStudioUrl: 'http://localhost:1234',
+  model: 'qwen3:8b',
+  batchSize: 3,
+  sourceLang: 'auto',
+};
+
+let originalMap = new Map();  // id → { node, originalText }
+let translationId = 0;        // 고유 ID 접두사
+let observer = null;          // MutationObserver
+let debounceTimer = null;     // 디바운스 타이머
+
+// ── 초기화 ───────────────────────────────────────────────
+
+init();
+
+async function init() {
+  await loadSettings();
+  setupMessageHandler();
+  observeMutations();
+  createProgressBar();
+}
+
+function createProgressBar() {
+  const bar = document.createElement('div');
+  bar.id = 'lm-translate-progress';
+  bar.innerHTML = '<div class="bar"></div>';
+  document.body.appendChild(bar);
+}
+
+function hideProgressBar() {
+  const bar = document.getElementById('lm-translate-progress');
+  if (bar) bar.classList.remove('visible');
+}
+
+// ── 설정 ─────────────────────────────────────────────────
+
+function loadSettings() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get('settings', (data) => {
+      if (data.settings) {
+        settings = { ...settings, ...data.settings };
+      }
+      resolve();
+    });
+  });
+}
+
+// ── 언어 감지 ────────────────────────────────────────────
+
+function detectLanguage(text) {
+  // 1. <html lang=""> 체크
+  const htmlLang = document.documentElement.getAttribute('lang');
+  if (htmlLang && htmlLang !== 'auto') {
+    return htmlLang.toLowerCase().split('-')[0];
+  }
+
+  // 2. <meta http-equiv="Content-Language"> 체크
+  const metaLang = document.querySelector('meta[http-equiv="Content-Language"]');
+  if (metaLang) {
+    return (metaLang.getAttribute('content') || '').toLowerCase().split('-')[0];
+  }
+
+  // 3. 휴리스틱: 텍스트 분석
+  if (!text || text.length < 10) return 'en';
+
+  const koRatio = countUnicodeRange(text, 0xAC00, 0xD7A3) / text.length;
+  const jaKanaRatio = (countUnicodeRange(text, 0x3040, 0x309F) +
+                       countUnicodeRange(text, 0x30A0, 0x30FF)) / text.length;
+  const cjkRatio = (countUnicodeRange(text, 0x4E00, 0x9FFF) +
+                    countUnicodeRange(text, 0x3400, 0x4DBF)) / text.length;
+  const cyrillicRatio = countUnicodeRange(text, 0x0400, 0x04FF) / text.length;
+  const latinRatio = countLatinLetters(text) / countAllLetters(text);
+
+  if (koRatio > 0.15) return 'ko';
+  if (jaKanaRatio > 0.1) return 'ja';
+  if (cjkRatio > 0.2 && jaKanaRatio < 0.05) return 'zh';
+  if (cyrillicRatio > 0.1) return 'ru';
+
+  if (latinRatio > 0.5) return 'en';
+
+  return 'en';
+}
+
+function countUnicodeRange(text, start, end) {
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= start && code <= end) count++;
+  }
+  return count;
+}
+
+function countLatinLetters(text) {
+  return (text.match(/[a-zA-Z]/g) || []).length;
+}
+
+function countAllLetters(text) {
+  return (text.match(/[a-zA-ZÀ-ſЀ-ӿ぀-ヿ一-鿿가-힣]/g) || []).length;
+}
+
+// ── DOM 탐색 / 텍스트 추출 ───────────────────────────────
+
+function extractTextNodes() {
+  const nodes = [];
+  const walker = document.createTreeWalker(
+    document.body,
+    NodeFilter.SHOW_TEXT,
+    {
+      acceptNode: (node) => {
+        const parent = node.parentElement;
+        if (!parent) {
+          console.log(`[LM Translate] REJECT: no parent — "${node.textContent.trim().slice(0, 50)}"`);
+          return NodeFilter.FILTER_REJECT;
+        }
+
+        // 제외 태그
+        if (EXCLUDED_TAGS.has(parent.tagName)) {
+          console.log(`[LM Translate] REJECT: excluded tag <${parent.tagName}> — "${node.textContent.trim().slice(0, 50)}"`);
+          return NodeFilter.FILTER_REJECT;
+        }
+
+        // 이미 번역된 노드 스킵
+        if (node.dataset && node.dataset.translated === 'true') {
+          console.log(`[LM Translate] REJECT: already translated — "${node.textContent.trim().slice(0, 50)}"`);
+          return NodeFilter.FILTER_REJECT;
+        }
+
+        // translate="no" 속성
+        const el = parent.closest('[translate="no"]');
+        if (el) {
+          console.log(`[LM Translate] REJECT: parent has translate="no" — "${node.textContent.trim().slice(0, 50)}"`);
+          return NodeFilter.FILTER_REJECT;
+        }
+
+        // 가시성 체크
+        const style = window.getComputedStyle(parent);
+        if (style.display === 'none' ||
+            style.visibility === 'hidden' ||
+            style.opacity === '0') {
+          console.log(`[LM Translate] REJECT: invisible (display=${style.display}, vis=${style.visibility}, op=${style.opacity}) — "${node.textContent.trim().slice(0, 50)}"`);
+          return NodeFilter.FILTER_REJECT;
+        }
+
+        // 텍스트가 공백만 아니면 추가
+        const text = node.textContent.trim();
+        if (text.length > 0) {
+          console.log(`[LM Translate] ACCEPT: "${text.slice(0, 60)}"`);
+          return NodeFilter.FILTER_ACCEPT;
+        }
+        console.log(`[LM Translate] REJECT: empty/whitespace only — "${node.textContent.trim().slice(0, 30)}"`);
+        return NodeFilter.FILTER_REJECT;
+      }
+    }
+  );
+
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    const text = node.textContent.trim();
+
+    // 너무 긴 텍스트는 잘라서 배치
+    if (text.length > CONFIG.MAX_TEXT_LENGTH) {
+      const parts = splitLongText(text);
+      parts.forEach((part) => {
+        nodes.push({
+          id: `trans_${translationId}_${Math.random().toString(36).slice(2, 8)}`,
+          text: part,
+          node: node,
+        });
+      });
+    } else {
+      nodes.push({
+        id: `trans_${translationId}_${Math.random().toString(36).slice(2, 8)}`,
+        text: text,
+        node: node,
+      });
+    }
+  }
+
+  // 원본 저장
+  nodes.forEach(({ id, text, node }) => {
+    originalMap.set(id, { node, originalText: text });
+  });
+
+  return nodes;
+}
+
+function splitLongText(text) {
+  const parts = [];
+  const maxLen = CONFIG.MAX_TEXT_LENGTH;
+  const paragraphs = text.split(/(\n+)/);
+  let current = '';
+
+  for (const p of paragraphs) {
+    if (/^\n+$/.test(p)) {
+      if (current) {
+        parts.push(current);
+        current = '';
+      }
+      parts.push(p);
+    } else if (current.length + p.length <= maxLen) {
+      current += p;
+    } else {
+      if (current) parts.push(current);
+      current = p;
+      while (current.length > maxLen) {
+        let cut = current.lastIndexOf(' ', maxLen);
+        if (cut === -1) cut = maxLen;
+        parts.push(current.slice(0, cut));
+        current = current.slice(cut).trimStart();
+      }
+    }
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+
+// ── DOM 주입 ─────────────────────────────────────────────
+
+function injectTranslations(translations) {
+  console.log(`[LM Translate] injectTranslations START: ${translations.length} translations, originalMap has ${originalMap.size} entries`);
+  console.log('---');
+
+  let injected = 0, notFound = 0, disconnected = 0;
+
+  translations.forEach(({ id, translation }) => {
+    const entry = originalMap.get(id);
+    if (!entry) {
+      notFound++;
+      console.warn(`[LM Translate] NOT FOUND — ${id}`);
+      return;
+    }
+
+    const { node } = entry;
+
+    // textNode가 아직 DOM에 있는지 확인 (SPA에서 제거될 수 있음)
+    if (!node.isConnected) {
+      disconnected++;
+      console.warn(`[LM Translate] DISCONNECTED — ${id}, type=${node.nodeType}`);
+      return;
+    }
+
+    try {
+      node.textContent = translation;
+      // text node는 dataset이 없음 — parent element에 플래그 설정
+      if (node.nodeType === Node.TEXT_NODE && node.parentElement) {
+        node.parentElement.dataset.originalId = id;
+        node.parentElement.dataset.translated = 'true';
+      } else {
+        node.dataset.translated = 'true';
+        node.dataset.originalId = id;
+      }
+      injected++;
+    } catch (err) {
+      console.error(`[LM Translate] INJECT FAILED — ${id}, nodeType=${node.nodeType}, text="${(node.textContent||'').slice(0,30)}", error=${err.message}`);
+    }
+  });
+
+  console.log(`[LM Translate] injectTranslations END: ${injected} injected, ${notFound} notFound, ${disconnected} disconnected`);
+  console.log('---');
+}
+
+// ── Undo ─────────────────────────────────────────────────
+
+function undoTranslation() {
+  let count = 0;
+
+  originalMap.forEach((entry, id) => {
+    const { node, originalText } = entry;
+
+    if (node && node.isConnected) {
+      node.textContent = originalText;
+    }
+
+    if (node && node.dataset) {
+      delete node.dataset.translated;
+      delete node.dataset.originalId;
+    }
+    count++;
+  });
+
+  originalMap.clear();
+  chrome.storage.local.remove(['originalMap']);
+
+  sendMessageToPopup({ action: 'undone' });
+}
+
+// ── MutationObserver (SPA / 무한스크롤 대응) ─────────────
+
+function observeMutations() {
+  if (observer) return;
+
+  observer = new MutationObserver((mutations) => {
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      // 새로운 텍스트 노드가 추가되었을 수 있음
+      // (번역은 수동으로 트리거되므로 observer는 상태 유지용)
+    }, CONFIG.OBSERVER_DEBOUNCE);
+  });
+
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  });
+
+  // SPA 라우트 변경 감지
+  window.addEventListener('popstate', () => {
+    originalMap.clear();
+    chrome.storage.local.remove('originalMap');
+  });
+}
+
+// ── 메시지 처리 (popup ↔ content script) ─────────────────
+
+function setupMessageHandler() {
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    console.log(`[LM Translate] onMessage received:`, JSON.stringify(message));
+    console.log(`[LM Translate] sender:`, sender ? JSON.stringify(sender) : 'null');
+
+    switch (message.action) {
+      case 'extract-nodes':
+        // popup이 텍스트 노드 목록 요청
+        console.log('[LM Translate] extract-nodes requested');
+        const nodes = extractTextNodes();
+        console.log(`[LM Translate] extracted ${nodes.length} text nodes`);
+        sendResponse(nodes);
+        return false;
+
+      case 'inject-translations':
+        // popup이 번역 결과를 보냄 → DOM에 주입
+        console.log(`[LM Translate] inject-translations: ${message.translations.length} translations`);
+        injectTranslations(message.translations);
+        hideProgressBar();
+        sendMessageToPopup({ action: 'done', segments: message.translations.length });
+        sendResponse({ ok: true });
+        return false;
+
+      case 'undo':
+        console.log('[LM Translate] undo requested');
+        undoTranslation();
+        sendResponse({ ok: true });
+        return false;
+
+      default:
+        sendResponse({ error: 'Unknown action' });
+        return false;
+    }
+  });
+}
+
+// ── 헬퍼 ─────────────────────────────────────────────────
+
+function sendMessageToPopup(message) {
+  try {
+    console.log(`[LM Translate] sendMessageToPopup:`, JSON.stringify(message));
+    chrome.runtime.sendMessage(message, (response) => {
+      if (chrome.runtime.lastError) {
+        console.error(`[LM Translate] sendMessageToPopup error:`, chrome.runtime.lastError.message);
+      } else {
+        console.log(`[LM Translate] sendMessageToPopup response:`, JSON.stringify(response));
+      }
+    });
+  } catch (err) {
+    console.error(`[LM Translate] sendMessageToPopup FAILED:`, err.message);
+  }
+}
