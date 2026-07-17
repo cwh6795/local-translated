@@ -372,17 +372,6 @@ function setupMessageHandler() {
         sendResponse({ ok: true });
         return false;
 
-      case 'log-full-response':
-        // popup이 Full mode raw 응답을 보내면 페이지 console에 덤프
-        console.log('══════════════════════════════════════════════════');
-        console.log('[LM Translate] 📋 FULL MODE RAW LLM RESPONSE:');
-        console.log(message.raw);
-        console.log('[LM Translate] ── parsed preview ──');
-        console.log(JSON.stringify(message.preview));
-        console.log('══════════════════════════════════════════════════');
-        sendResponse({ ok: true });
-        return false;
-
       default:
         sendResponse({ error: 'Unknown action' });
         return false;

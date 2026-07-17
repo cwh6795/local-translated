@@ -360,13 +360,6 @@ btnTranslate.addEventListener('click', async () => {
         const parsed = parseJsonTranslations(rawResponse, nodes.length);
         console.log(`[LM Translate Popup] Parsed ${parsed.length} items:`, JSON.stringify(parsed.slice(0, 3)));
 
-        // content script console에도 덤프 (페이지에서 바로 볼 수 있게)
-        chrome.tabs.sendMessage(tabs[0].id, {
-          action: 'log-full-response',
-          raw: rawResponse,
-          preview: parsed.slice(0, 5),
-        });
-
         nodes.forEach((node, i) => {
           allTranslations.push({
             id: node.id,
