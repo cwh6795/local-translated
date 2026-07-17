@@ -19,6 +19,7 @@ const DEFAULT_SETTINGS = {
   translationMode: 'batch',  // 'batch' | 'full'
   maxTokens: 0,              // 0 = auto-calculate
   apiTimeout: 0,             // 0 = auto-calculate
+  enableReasoning: false,    // true = send reasoning parameter to LLM
 };
 
 // DOM 요소
@@ -40,6 +41,7 @@ const model = $('#model');
 const batchSize = $('#batchSize');
 const maxTokens = $('#maxTokens');
 const apiTimeout = $('#apiTimeout');
+const enableReasoning = $('#enableReasoning');
 const btnSave = $('#btnSave');
 const errorMsg = $('#errorMsg');
 
@@ -101,6 +103,7 @@ function loadSettings() {
     apiTimeout.value = settings.apiTimeout ?? 0;
     sourceLang.value = settings.sourceLang || 'auto';
     translationMode.value = settings.translationMode || 'batch';
+    enableReasoning.checked = !!settings.enableReasoning;
     updateBatchSizeState();
   });
 }
@@ -113,6 +116,7 @@ function saveSettings() {
   settings.translationMode = translationMode.value;
   settings.maxTokens = parseInt(maxTokens.value) || 0;
   settings.apiTimeout = parseInt(apiTimeout.value) || 0;
+  settings.enableReasoning = enableReasoning.checked;
 
   chrome.storage.local.set({ settings }, () => {
     if (chrome.runtime.lastError) {
