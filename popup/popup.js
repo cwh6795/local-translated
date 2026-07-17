@@ -13,6 +13,7 @@ const DEFAULT_SETTINGS = {
   model: 'qwen3:8b',
   batchSize: 3,
   sourceLang: 'auto',
+  translationMode: 'batch',  // 'batch' | 'full'
 };
 
 const CONFIG = {
@@ -32,6 +33,7 @@ const progressText = $('#progressText');
 const statusDot = $('#statusDot');
 const statusText = $('#statusText');
 const sourceLang = $('#sourceLang');
+const translationMode = $('#translationMode');
 const btnSettings = $('#btnSettings');
 const settingsPanel = $('#settingsPanel');
 const lmStudioUrl = $('#lmStudioUrl');
@@ -59,6 +61,7 @@ function loadSettings() {
     model.value = settings.model;
     batchSize.value = settings.batchSize;
     sourceLang.value = settings.sourceLang || 'auto';
+    translationMode.value = settings.translationMode || 'batch';
   });
 }
 
@@ -67,6 +70,7 @@ function saveSettings() {
   settings.model = model.value.trim() || DEFAULT_SETTINGS.model;
   settings.batchSize = Math.max(1, Math.min(10, parseInt(batchSize.value) || 3));
   settings.sourceLang = sourceLang.value;
+  settings.translationMode = translationMode.value;
 
   console.log('[LM Translate Popup] saveSettings:', JSON.stringify(settings));
 
@@ -305,47 +309,70 @@ btnTranslate.addEventListener('click', async () => {
       // 2. 언어 감지
       const detectedLang = detectLanguage(nodes[0].text);
       const effectiveLang = settings.sourceLang === 'auto' ? detectedLang : settings.sourceLang;
-      console.log(`[LM Translate Popup] detected lang: ${detectedLang}, using: ${sourceLang}`);
+      console.log(`[LM Translate Popup] detected lang: ${detectedLang}, using: ${effectiveLang}, mode: ${settings.translationMode}`);
 
-      // 3. 배치 단위로 분할
-      const batches = [];
-      for (let i = 0; i < nodes.length; i += settings.batchSize) {
-        batches.push(nodes.slice(i, i + settings.batchSize));
-      }
-
-      // 4. 각 배치 번역
+      // 3. 번역 모드별 분기
       const allTranslations = [];
 
-      for (let i = 0; i < batches.length; i++) {
-        const batch = batches[i];
-        const batchTexts = batch.map((n) => n.text);
+      if (settings.translationMode === 'full') {
+        // ── Full 모드: 전체 텍스트를 한 번에 요청 (문맥 유지) ──
+        console.log(`[LM Translate Popup] Full mode: all ${nodes.length} texts in one request`);
+        progressText.textContent = 'Full mode — 번역 중...';
 
-        console.log(`[LM Translate Popup] translating batch ${i+1}/${batches.length}: ${batchTexts.length} texts`);
+        const allTexts = nodes.map((n) => n.text);
+        const translations = await callLmStudioApi(allTexts, effectiveLang, settings);
+        const parsed = parseTranslations(translations, nodes.length);
 
-        const translations = await callLmStudioApi(batchTexts, effectiveLang, settings);
-        const parsed = parseTranslations(translations, batch.length);
-
-        console.log(`[LM Translate Popup] batch ${i+1} result:`, translations);
-
-        batch.forEach((node, j) => {
+        nodes.forEach((node, i) => {
           allTranslations.push({
             id: node.id,
-            translation: parsed[j] || node.text,
+            translation: parsed[i] || node.text,
           });
         });
 
-        // 진행률 보고
-        const completed = Math.min((i + 1) * settings.batchSize, nodes.length);
-        const pct = Math.round((completed / nodes.length) * 100);
-        progressFill.style.width = `${pct}%`;
-        progressText.textContent = `${pct}% — ${i+1}/${batches.length} 배치 완료`;
+        progressFill.style.width = '100%';
+        progressText.textContent = '100% — 전체 번역 완료';
 
-        chrome.tabs.sendMessage(tabs[0].id, {
-          action: 'progress',
-          current: completed,
-          total: nodes.length,
-          segment: `${i+1}/${batches.length} 배치 완료`,
-        });
+      } else {
+        // ── Batch 모드: 배치 단위로 분할 (빠르지만 배치 간 문맥 끊김) ──
+        const batches = [];
+        for (let i = 0; i < nodes.length; i += settings.batchSize) {
+          batches.push(nodes.slice(i, i + settings.batchSize));
+        }
+
+        console.log(`[LM Translate Popup] Batch mode: ${batches.length} batches (size=${settings.batchSize})`);
+
+        for (let i = 0; i < batches.length; i++) {
+          const batch = batches[i];
+          const batchTexts = batch.map((n) => n.text);
+
+          console.log(`[LM Translate Popup] translating batch ${i+1}/${batches.length}: ${batchTexts.length} texts`);
+
+          const translations = await callLmStudioApi(batchTexts, effectiveLang, settings);
+          const parsed = parseTranslations(translations, batch.length);
+
+          console.log(`[LM Translate Popup] batch ${i+1} result:`, translations);
+
+          batch.forEach((node, j) => {
+            allTranslations.push({
+              id: node.id,
+              translation: parsed[j] || node.text,
+            });
+          });
+
+          // 진행률 보고
+          const completed = Math.min((i + 1) * settings.batchSize, nodes.length);
+          const pct = Math.round((completed / nodes.length) * 100);
+          progressFill.style.width = `${pct}%`;
+          progressText.textContent = `${pct}% — ${i+1}/${batches.length} 배치 완료`;
+
+          chrome.tabs.sendMessage(tabs[0].id, {
+            action: 'progress',
+            current: completed,
+            total: nodes.length,
+            segment: `${i+1}/${batches.length} 배치 완료`,
+          });
+        }
       }
 
       // 5. 번역 결과 주입
@@ -508,5 +535,10 @@ btnSave.addEventListener('click', saveSettings);
 
 sourceLang.addEventListener('change', () => {
   settings.sourceLang = sourceLang.value;
+  chrome.storage.local.set({ settings });
+});
+
+translationMode.addEventListener('change', () => {
+  settings.translationMode = translationMode.value;
   chrome.storage.local.set({ settings });
 });
