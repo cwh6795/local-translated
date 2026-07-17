@@ -296,7 +296,9 @@ Return exactly the same number of lines as input strings. Do NOT skip any index.
 
       // ── 응답 덤프 ────────────────────────────────────────
       const responseText = data.choices?.[0]?.message?.content || '(no content)';
-      console.log(`[LM Translate Background] ── RESPONSE (${responseText.length} chars) ──`);
+      console.log(`[LM Translate Background] ── RESPONSE JSON ──`);
+      console.log(JSON.stringify(data, null, 2));
+      console.log(`[LM Translate Background] ── RESPONSE TEXT (${responseText.length} chars) ──`);
       console.log(responseText);
 
       if (data.choices && data.choices[0] && data.choices[0].message) {
