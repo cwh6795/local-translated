@@ -367,5 +367,16 @@ function countLatinLetters(text) {
 }
 
 function countAllLetters(text) {
-  return (text.match(/[a-zA-ZÀ-ſЀ-ӿ぀-ヿ一-鿿가-힣]/g) || []).length;
+  // Safari: regex character class에서 CJK/Hangul 범위가 Invalid regular expression를 뱉음
+  // countUnicodeRange로 script별 글자 수 합산
+  const ascii = (text.match(/[a-zA-Z]/g) || []).length;
+  const ko = countUnicodeRange(text, 0xAC00, 0xD7A3) +
+             countUnicodeRange(text, 0x1100, 0x11FF) +
+             countUnicodeRange(text, 0x3130, 0x318F);
+  const ja = countUnicodeRange(text, 0x3040, 0x309F) +
+             countUnicodeRange(text, 0x30A0, 0x30FF);
+  const zh = countUnicodeRange(text, 0x4E00, 0x9FFF) +
+             countUnicodeRange(text, 0x3400, 0x4DBF);
+  const ru = countUnicodeRange(text, 0x0400, 0x04FF);
+  return ascii + ko + ja + zh + ru;
 }

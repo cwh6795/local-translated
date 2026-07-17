@@ -140,7 +140,18 @@ function countLatinLetters(text) {
 }
 
 function countAllLetters(text) {
-  return (text.match(/[a-zA-ZÀ-ſЀ-ӿ぀-ヿ一-鿿가-힣]/g) || []).length;
+  // ASCII + Latin-1 + Cyrillic + CJK + Hangul → countUnicodeRange로 정확히 계산
+  // regex에서 CJK/Hangul 범위를 쓰면 Safari가 Invalid regular expression를 뱉음
+  const ascii = (text.match(/[a-zA-Z]/g) || []).length;
+  const ko = countUnicodeRange(text, 0xAC00, 0xD7A3) +
+             countUnicodeRange(text, 0x1100, 0x11FF) +  // 초성/중성/종성
+             countUnicodeRange(text, 0x3130, 0x318F);  // 호환 자모
+  const ja = countUnicodeRange(text, 0x3040, 0x309F) +  // 히라가나
+             countUnicodeRange(text, 0x30A0, 0x30FF);  // 가타가나
+  const zh = countUnicodeRange(text, 0x4E00, 0x9FFF) +
+             countUnicodeRange(text, 0x3400, 0x4DBF);  // 확장 A
+  const ru = countUnicodeRange(text, 0x0400, 0x04FF);  // 시릴리크
+  return ascii + ko + ja + zh + ru;
 }
 
 // ── DOM 탐색 / 텍스트 추출 ───────────────────────────────
