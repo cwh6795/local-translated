@@ -4,7 +4,7 @@
  * - popup에서 'start-translate' 수신 → 번역 파이프라인 실행
  * - 오케스트레이션: extract-nodes → callLMStudioApi → parseLineTranslations → inject-translations
  * - progress/done/error 메시지를 popup으로 전송
- * - activeTranslation 상태 저장 → Undo 버튼 영속성 지원
+ * - translationInProgress / translationDone 상태 저장 → Undo 버튼 영속성 지원
  */
 
 // ── 상수 ─────────────────────────────────────────────────
@@ -12,7 +12,6 @@
 const CONFIG = {
   API_TIMEOUT: 120000, // 120초 (대형 모델 대응)
   API_RETRIES: 1,
-  MAX_BATCH_SIZE: 15,
 };
 
 // ── 상태 ─────────────────────────────────────────────────
@@ -71,17 +70,22 @@ async function handleStartTranslate(tabId, incomingSettings) {
   // 설정 병합 (incoming은 부분 설정일 수 있음)
   const mergedSettings = { ...settings, ...incomingSettings };
 
-  // 활성 번역 상태 저장 (Undo 영속성용)
+  // 번역 상태 저장 (진행중/완료 구분)
   await chrome.storage.local.set({
-    activeTranslation: { tabId },
+    translationInProgress: { tabId },
   });
+  await chrome.storage.local.remove('translationDone');
+
+  // 페이지 progress bar 표시
+  chrome.tabs.sendMessage(tabId, { action: 'showProgress' }).catch(() => {});
 
   try {
     // 1. content script에서 텍스트 노드 추출
     const nodes = await chrome.tabs.sendMessage(tabId, { action: 'extract-nodes' });
 
     if (!nodes || nodes.length === 0) {
-      await chrome.storage.local.remove('activeTranslation');
+      await chrome.storage.local.remove('translationInProgress');
+      await chrome.storage.local.remove('translationDone');
       chrome.runtime.sendMessage({
         action: 'error',
         message: '번역할 텍스트가 없습니다.',
@@ -129,15 +133,21 @@ async function handleStartTranslate(tabId, incomingSettings) {
       translations: allTranslations,
     });
 
-    // 5. 완료 — activeTranslation 제거
-    await chrome.storage.local.remove('activeTranslation');
+    // 5. 완료 — 진행중 해제 + 완료 표시
+    await chrome.storage.local.remove('translationInProgress');
+    await chrome.storage.local.set({
+      translationDone: { tabId },
+    });
+    chrome.tabs.sendMessage(tabId, { action: 'hideProgress' }).catch(() => {});
     chrome.runtime.sendMessage({
       action: 'done',
       segments: allTranslations.length,
     });
 
   } catch (err) {
-    await chrome.storage.local.remove('activeTranslation');
+    await chrome.storage.local.remove('translationInProgress');
+    await chrome.storage.local.remove('translationDone');
+    chrome.tabs.sendMessage(tabId, { action: 'hideProgress' }).catch(() => {});
     chrome.runtime.sendMessage({
       action: 'error',
       message: `번역 실패: ${err.message}`,
@@ -169,7 +179,7 @@ async function translateInBatches(nodes, settings, effectiveLang) {
       });
     });
 
-    // 진행률 보고 (popup이 열려있을 때만 수신)
+    // 진행률 보고: popup + content script (페이지 progress bar)
     const completed = Math.min((i + 1) * settings.batchSize, nodes.length);
     const pct = Math.round((completed / nodes.length) * 100);
     chrome.runtime.sendMessage({
@@ -178,6 +188,12 @@ async function translateInBatches(nodes, settings, effectiveLang) {
       total: nodes.length,
       segment: `${i + 1}/${batches.length} 배치 완료`,
     });
+    // 페이지 하단 progress bar 업데이트 (content script로 전송)
+    chrome.tabs.sendMessage(tabId, {
+      action: 'setProgress',
+      percent: pct,
+      text: `${i + 1}/${batches.length} 배치 완료`,
+    }).catch(() => {}); // content script가 없으면 silently ignore
   }
 
   return allTranslations;

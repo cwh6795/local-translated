@@ -5,7 +5,7 @@
  * - 번역 버튼 클릭 → background script에 start-translate 메시지 전송
  * - progress / status / done / error / undone 메시지 수신 (background script에서)
  * - 연결 상태 체크
- * - Undo 버튼 영속성 (activeTranslation 체크)
+ * - Undo 버튼 영속성 (translationDone 체크) / 진행 중 표시 (translationInProgress 체크)
  */
 
 const DEFAULT_SETTINGS = {
@@ -48,15 +48,36 @@ console.log('[LM Translate Popup] init');
 loadSettings();
 checkConnection();
 checkUndoState();
+checkTranslationProgress();
 
 function checkUndoState() {
-  chrome.storage.local.get('activeTranslation', (data) => {
-    if (data.activeTranslation) {
+  // 완료된 번역이 있으면 Undo 버튼 표시
+  chrome.storage.local.get('translationDone', (data) => {
+    if (data.translationDone) {
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        if (tabs[0] && tabs[0].id === data.activeTranslation.tabId) {
-          // Same tab has active translation — show undo button
+        if (tabs[0] && tabs[0].id === data.translationDone.tabId) {
           btnTranslate.style.display = 'none';
           btnUndo.style.display = '';
+        }
+      });
+    }
+  });
+}
+
+function checkTranslationProgress() {
+  // 진행 중인 번역이 있으면 팝업에 진행 중 표시
+  chrome.storage.local.get('translationInProgress', (data) => {
+    if (data.translationInProgress) {
+      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+        if (tabs[0] && tabs[0].id === data.translationInProgress.tabId) {
+          // 번역 진행 중 — 팝업 상태를 진행 중으로
+          btnTranslate.style.display = 'none';
+          btnUndo.style.display = 'none';
+          progressContainer.classList.add('visible');
+          progressFill.style.width = '0%';
+          progressText.textContent = '번역 중...';
+          btnTranslate.disabled = true;
+          btnTranslate.textContent = 'Translating...';
         }
       });
     }
@@ -221,6 +242,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       btnTranslate.textContent = 'Translate to Korean';
       btnUndo.style.display = '';
       progressContainer.classList.remove('visible');
+      // translationDone은 background가 이미 storage에 설정함
+      chrome.storage.local.remove('translationInProgress');
       showStatus(`번역 완료 (${message.segments}개 세그먼트)`);
       setTimeout(() => hideStatus(), 3000);
       break;
@@ -230,6 +253,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       btnTranslate.textContent = 'Translate to Korean';
       btnUndo.style.display = 'none';
       progressContainer.classList.remove('visible');
+      chrome.storage.local.remove('translationInProgress');
+      chrome.storage.local.remove('translationDone');
       showError(message.message);
       break;
 
@@ -239,7 +264,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       btnUndo.style.display = 'none';
       btnTranslate.style.display = '';
       progressContainer.classList.remove('visible');
-      chrome.storage.local.remove('activeTranslation');
+      chrome.storage.local.remove('translationDone');
+      chrome.storage.local.remove('translationInProgress');
       showStatus('원문으로 복원됨');
       setTimeout(() => hideStatus(), 3000);
       break;

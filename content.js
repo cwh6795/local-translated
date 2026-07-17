@@ -2,15 +2,15 @@
  * content.js — 핵심 번역 로직
  *
  * - DOM 탐색: script/style/input/pre/code 등 제외, 가시 텍스트만 추출
- * - 텍스트 배치 결합 → popup이 LM Studio API 호출
+ * - 텍스트 배치 결합 → background script가 LM Studio API 호출
  * - DOM 주입: textNode.textContent 교체 + data-original 플래그
  * - Undo: 원문 복원
  * - MutationObserver: SPA/무한스크롤 대응
- * - 메시지 처리: popup ↔ 양방향 통신
+ * - 메시지 처리: background ↔ 양방향 통신
  *
  * 메시지 흐름:
- *   popup ──chrome.tabs.sendMessage──▶ content script
- *   popup ◀──chrome.runtime.sendMessage── content script
+ *   background ──chrome.tabs.sendMessage──▶ content script
+ *   content script ◀──chrome.tabs.sendMessage── background (setProgress/showProgress/hideProgress)
  */
 
 // ── 상수 ─────────────────────────────────────────────────
@@ -61,6 +61,20 @@ function createProgressBar() {
 function hideProgressBar() {
   const bar = document.getElementById('lm-translate-progress');
   if (bar) bar.classList.remove('visible');
+}
+
+function showProgressBar() {
+  const bar = document.getElementById('lm-translate-progress');
+  if (bar) bar.classList.add('visible');
+}
+
+function updateProgressBar(percent, text) {
+  const bar = document.getElementById('lm-translate-progress');
+  if (!bar) return;
+  bar.classList.add('visible');
+  const innerBar = bar.querySelector('.bar');
+  if (innerBar) innerBar.style.width = `${percent}%`;
+  if (text) bar.title = text;
 }
 
 // ── 설정 ─────────────────────────────────────────────────
@@ -358,11 +372,26 @@ function setupMessageHandler() {
         return false;
 
       case 'inject-translations':
-        // popup이 번역 결과를 보냄 → DOM에 주입
+        // background가 번역 결과를 보냄 → DOM에 주입
         console.log(`[LM Translate] inject-translations: ${message.translations.length} translations`);
         injectTranslations(message.translations);
         hideProgressBar();
-        sendMessageToPopup({ action: 'done', segments: message.translations.length });
+        sendResponse({ ok: true });
+        return false;
+
+      case 'setProgress':
+        // background가 배치 진행률을 보냄 → 페이지 progress bar 업데이트
+        updateProgressBar(message.percent, message.text);
+        sendResponse({ ok: true });
+        return false;
+
+      case 'showProgress':
+        showProgressBar();
+        sendResponse({ ok: true });
+        return false;
+
+      case 'hideProgress':
+        hideProgressBar();
         sendResponse({ ok: true });
         return false;
 
