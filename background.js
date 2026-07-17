@@ -58,6 +58,7 @@ function loadSettings() {
 function setupMessageListener() {
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.action === 'start-translate') {
+      console.log('[LM Translate Background] start-translate received, settings:', JSON.stringify(message.settings));
       handleStartTranslate(message.tabId, message.settings);
       return true; // sendResponse 채널 열림 유지
     }
@@ -81,9 +82,12 @@ async function handleStartTranslate(tabId, incomingSettings) {
 
   try {
     // 1. content script에서 텍스트 노드 추출
+    console.log(`[LM Translate Background] Starting translation for tab ${tabId}, mode: ${mergedSettings.translationMode}`);
     const nodes = await chrome.tabs.sendMessage(tabId, { action: 'extract-nodes' });
+    console.log(`[LM Translate Background] Extracted ${nodes?.length || 0} text nodes`);
 
     if (!nodes || nodes.length === 0) {
+      console.log('[LM Translate Background] No text nodes found — sending error to popup');
       await chrome.storage.local.remove('translationInProgress');
       await chrome.storage.local.remove('translationDone');
       chrome.runtime.sendMessage({
@@ -96,6 +100,7 @@ async function handleStartTranslate(tabId, incomingSettings) {
     // 2. 언어 감지
     const detectedLang = detectLanguage(nodes[0].text);
     const effectiveLang = mergedSettings.sourceLang === 'auto' ? detectedLang : mergedSettings.sourceLang;
+    console.log(`[LM Translate Background] Detected language: ${detectedLang}, effective: ${effectiveLang}`);
 
     // 3. 번역 모드별 처리
     const allTranslations = [];
@@ -128,6 +133,7 @@ async function handleStartTranslate(tabId, incomingSettings) {
     }
 
     // 4. 번역 결과 주입
+    console.log(`[LM Translate Background] Injecting ${allTranslations.length} translations to content script`);
     await chrome.tabs.sendMessage(tabId, {
       action: 'inject-translations',
       translations: allTranslations,
@@ -139,6 +145,7 @@ async function handleStartTranslate(tabId, incomingSettings) {
       translationDone: { tabId },
     });
     chrome.tabs.sendMessage(tabId, { action: 'hideProgress' }).catch(() => {});
+    console.log(`[LM Translate Background] Translation done, sending to popup: ${allTranslations.length} segments`);
     chrome.runtime.sendMessage({
       action: 'done',
       segments: allTranslations.length,
@@ -148,6 +155,7 @@ async function handleStartTranslate(tabId, incomingSettings) {
     await chrome.storage.local.remove('translationInProgress');
     await chrome.storage.local.remove('translationDone');
     chrome.tabs.sendMessage(tabId, { action: 'hideProgress' }).catch(() => {});
+    console.error(`[LM Translate Background] Translation failed, sending error to popup: ${err.message}`);
     chrome.runtime.sendMessage({
       action: 'error',
       message: `번역 실패: ${err.message}`,
@@ -182,6 +190,7 @@ async function translateInBatches(nodes, settings, effectiveLang) {
     // 진행률 보고: popup + content script (페이지 progress bar)
     const completed = Math.min((i + 1) * settings.batchSize, nodes.length);
     const pct = Math.round((completed / nodes.length) * 100);
+    console.log(`[LM Translate Background] Progress: ${pct}% (${completed}/${nodes.length}), batch ${i + 1}/${batches.length}`);
     chrome.runtime.sendMessage({
       action: 'progress',
       current: completed,

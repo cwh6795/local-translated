@@ -3,9 +3,12 @@
  *
  * - 설정 읽기/저장 (chrome.storage.local)
  * - 번역 버튼 클릭 → background script에 start-translate 메시지 전송
- * - progress / status / done / error / undone 메시지 수신 (background script에서)
+ * - progress / done / error / undone 메시지 수신 (background script에서)
  * - 연결 상태 체크
  * - Undo 버튼 영속성 (translationDone 체크) / 진행 중 표시 (translationInProgress 체크)
+ *
+ * NOTE: 디버깅 로그는 background.js로 옮김. popup은 transient하므로
+ * persistent console에서 로그를 확인할 수 있어야 함.
  */
 
 const DEFAULT_SETTINGS = {
@@ -111,23 +114,11 @@ function saveSettings() {
   settings.maxTokens = parseInt(maxTokens.value) || 0;
   settings.apiTimeout = parseInt(apiTimeout.value) || 0;
 
-  console.log('[LM Translate Popup] saveSettings:', JSON.stringify(settings));
-
   chrome.storage.local.set({ settings }, () => {
     if (chrome.runtime.lastError) {
-      console.error('[LM Translate Popup] saveSettings FAILED:', chrome.runtime.lastError.message);
       showStatus('Settings save FAILED');
       return;
     }
-
-    chrome.storage.local.get('settings', (data) => {
-      if (data.settings) {
-        console.log('[LM Translate Popup] saveSettings verified:', JSON.stringify(data.settings));
-      } else {
-        console.error('[LM Translate Popup] saveSettings verified: read back empty');
-      }
-    });
-
     showStatus('Settings saved');
     setTimeout(() => hideStatus(), 2000);
   });
@@ -136,38 +127,28 @@ function saveSettings() {
 // ── 연결 상태 체크 (popup에서 직접 fetch) ────────────────
 
 async function checkConnection() {
-  console.log('[LM Translate Popup] checkConnection called');
   setStatus('checking', 'LM Studio 확인 중...');
 
   const timeout = setTimeout(() => {
-    console.error('[LM Translate Popup] checkConnection TIMEOUT');
     setStatus('disconnected', 'LM Studio 연결 실패');
   }, 10000);
 
   try {
     const url = settings.lmStudioUrl.replace(/\/$/, '');
     const apiUrl = `${url}/v1/models`;
-    console.log('[LM Translate Popup] checkConnection fetch GET', apiUrl);
 
     const response = await fetch(apiUrl, { method: 'GET' });
-    console.log('[LM Translate Popup] checkConnection response status:', response.status, 'ok:', response.ok);
 
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
 
-    const data = await response.json();
-    console.log('══════════════════════════════════════════════════');
-    console.log('[LM Translate Popup] 🟢 ← GET /v1/models 응답');
-    console.log('[LM Translate Popup] ── 응답 본문 전체 ──');
-    console.log(JSON.stringify(data, null, 2));
-    console.log('[LM Translate Popup] ─────────────────────');
+    await response.json();
 
     clearTimeout(timeout);
     setStatus('connected', `LM Studio 연결됨 (${settings.lmStudioUrl})`);
 
   } catch (err) {
-    console.error('[LM Translate Popup] checkConnection FAILED:', err.name, err.message);
     clearTimeout(timeout);
     setStatus('disconnected', 'LM Studio 연결 실패');
   }
@@ -223,7 +204,6 @@ btnTranslate.addEventListener('click', () => {
 // ── 메시지 수신 (background script → popup) ──────────────
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  console.log(`[LM Translate Popup] onMessage:`, JSON.stringify(message));
   switch (message.action) {
     case 'progress':
       updateProgress(message.current, message.total, message.segment);
