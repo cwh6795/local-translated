@@ -38,6 +38,29 @@ function cancelCurrentTranslation() {
   }
 }
 
+// Safari 구버전 fallback: AbortSignal.any() polyfill
+function combineSignals(signals) {
+  if (AbortSignal.any && signals.length > 0) {
+    return AbortSignal.any(signals);
+  }
+  // polyfill: 새 AbortController, 어느 하나 abort 시 self.abort()
+  // AbortSignal.addEventListener 미지원 Safari 대응
+  const ac = new AbortController();
+  for (const sig of signals) {
+    if (sig.aborted) { ac.abort(); break; }
+    try {
+      sig.addEventListener('abort', () => ac.abort(), { once: true });
+    } catch {
+      // Safari < 16.4: AbortSignal.addEventListener 없음
+      // setInterval 폴백 — 50ms마다 abort 상태 확인
+      const id = setInterval(() => {
+        if (sig.aborted) { clearInterval(id); ac.abort(); }
+      }, 50);
+    }
+  }
+  return ac.signal;
+}
+
 // ── 초기화 ───────────────────────────────────────────────
 
 loadSettings();
@@ -266,7 +289,11 @@ async function callLMStudioApi(texts, sourceLang, settings, userSignal) {
     messages: [
       {
         role: 'system',
-        content: `You are a professional translator. Translate the following numbered text strings to Korean${sourceLangLabel}. Preserve HTML tags inside strings. Return the translations in the EXACT same format: one line per input string, with the same index and colon prefix. If a string cannot be translated, repeat the original text. Do NOT skip any index numbers.
+        content: `You are a professional translator. Translate the following numbered text strings to Korean${sourceLangLabel}.
+
+Translate naturally, the way a native Korean speaker would write it — not a literal word-for-word conversion. Preserve HTML tags inside strings.
+
+Return the translations in the EXACT same format: one line per input string, with the same index and colon prefix. If a string cannot be translated, repeat the original text.
 
 Format:
 0: <translation of input 0>
@@ -278,7 +305,7 @@ Example:
 1: 세계
 2: 안녕하세요
 
-Return exactly the same number of lines as input strings. Do NOT skip any index.`,
+CRITICAL: You MUST return exactly ${texts.length} lines, indexed 0 through ${texts.length - 1}, with no gaps. Before answering, recount your lines against the input count. Even if a translation feels awkward or repetitive, NEVER omit, merge, or skip a line.`,
       },
       {
         role: 'user',
@@ -291,8 +318,10 @@ Return exactly the same number of lines as input strings. Do NOT skip any index.
   };
 
   // ── 요청 덤프 ────────────────────────────────────────
-  console.log(`[LM Translate Background] ── REQUEST ──`);
+  console.log(`[LM Translate Background] ── REQUEST JSON ──`);
   console.log(JSON.stringify(body, null, 2));
+  console.log(`[LM Translate Background] ── REQUEST USER MESSAGES ──`);
+  console.log(texts.map((t, i) => `${i}: ${t}`).join('\n'));
 
   let lastError;
 
@@ -304,9 +333,9 @@ Return exactly the same number of lines as input strings. Do NOT skip any index.
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeout);
 
-      // 타임아웃 + 사용자 취소 신호 결합
+      // 타임아웃 + 사용자 취소 신호 결합 (Safari 구버전 fallback 포함)
       const combinedSignal = userSignal
-        ? AbortSignal.any([controller.signal, userSignal])
+        ? combineSignals([controller.signal, userSignal])
         : controller.signal;
 
       const response = await fetch(apiUrl, {
@@ -341,11 +370,14 @@ Return exactly the same number of lines as input strings. Do NOT skip any index.
     } catch (err) {
       const isAbort = err.name === 'AbortError';
       const isUserCancel = isAbort && userSignal?.aborted;
+      if (isUserCancel) {
+        console.log('[LM Translate Background] request aborted by user, stopping retries');
+        throw err; // 즉시 throw → retry 루프 탈출
+      }
       const isTimeout = isAbort && !isUserCancel;
       const isCORS = err.message.includes('CORS') || err.message.includes('NetworkError') ||
                      err.message.includes('Load failed') || err.message.includes('blocked');
-      const hint = isUserCancel ? ' (사용자 취소)' :
-                   isTimeout ? ' (타임아웃 — LM Studio 응답이 너무 느림)' :
+      const hint = isTimeout ? ' (타임아웃 — LM Studio 응답이 너무 느림)' :
                    isCORS ? ' (CORS — LM Studio 설정에서 "Allow all origins" 체크)' : '';
       console.error(`[LM Translate Background] attempt ${attempt} FAILED:${hint}`, err.name, err.message);
       lastError = err;
@@ -361,10 +393,6 @@ Return exactly the same number of lines as input strings. Do NOT skip any index.
 // ── 라인 기반 번역 파서 ──────────────────────────────────
 
 function parseLineTranslations(response, expectedCount) {
-  // ── raw 응답 덤프 ────────────────────────────────────
-  console.log(`[LM Translate Background] ── RAW LLM RESPONSE (${response.length} chars) ──`);
-  console.log(response);
-
   // markdown 코드 블록 감지 → 추출
   let text = response.trim();
   const fenceStart = text.indexOf('```');
