@@ -33,6 +33,31 @@
        번역 후 문단 전체가 번역돼야 하고(꼬리만 남으면 분할 버그 재발), Undo 시 전문이 복원돼야 함 -->
   <p>This paragraph is intentionally very long so that it exceeds the fifteen-hundred-character limit that triggers the text splitting logic inside the content script. When a single text node grows beyond that limit, the extension divides it into several smaller segments before sending them to the local language model, because smaller requests are far more reliable for compact models running on consumer hardware. The important behavior to verify here is that every single segment of this paragraph appears translated in the final page, from the very first sentence all the way to the very last one, with no missing sections in the beginning or the middle. In earlier versions of this extension there was a defect where only the final segment of a long paragraph survived injection, which meant that most of the paragraph simply vanished after translation. A careful reader could notice that the page suddenly became much shorter than the original, and the undo feature would only restore a small tail of the original content instead of the whole paragraph. To make that regression easy to spot in the future, this fixture paragraph keeps going with more and more sentences, padding the text well past the split threshold. The quick brown fox jumps over the lazy dog again and again, sentence after sentence, purely to add volume to this block of text. Translation quality is not the point of this particular paragraph; length is the point. If you can read this entire paragraph in Korean after pressing the translate button, and if pressing undo brings back every English sentence from the first to the last, then the long-text splitting and reassembly pipeline is working correctly end to end, exactly as the automated logic tests in the test directory describe it should.</p>
 
+  <!-- 블록 단위 번역 픽스처 — 마커/보호 토큰/혼합 컨테이너/카드 링크/CSS 배신 수동 검증용 -->
+  <h2>Inline Markup</h2>
+  <p>Please read <a href="https://example.com/docs">the documentation</a> first,
+     or ask a question in <a href="https://example.com/forum">the community forum</a>
+     if something is <b>not clear</b> to you.</p>
+  <p>Run <code>npm install</code> before starting, then check the
+     <img src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" alt="status" width="12" height="12">
+     status badge and press <em>the green button</em>.</p>
+
+  <div style="border:1px solid #d8dee4; border-radius:6px; padding:8px;">
+    Bare intro text directly inside a div.
+    <p>A real paragraph between bare texts.</p>
+    And a bare closing remark after the paragraph.
+  </div>
+
+  <a href="https://example.com/article" style="display:block; border:1px solid #d8dee4; border-radius:6px; padding:8px; margin:16px 0; text-decoration:none; color:inherit;">
+    <h3 style="margin:0 0 4px">Card Link Headline</h3>
+    <p style="margin:0">This whole card is wrapped in an anchor tag, so the heading and this summary must be translated as separate units.</p>
+  </a>
+
+  <div>
+    <span style="display:block">First visual line made with a block-styled span.</span>
+    <span style="display:block">Second visual line that must be a separate unit.</span>
+  </div>
+
   <!-- 동적 콘텐츠 픽스처 — 재번역 방지(WeakSet) 검증용.
        시나리오: 번역 → "Load more comments" 클릭 → 팝업 다시 열고 번역 →
        새 댓글만 번역되고 기존 한국어는 그대로여야 함 (한국어 재번역 시도하면 버그) -->
