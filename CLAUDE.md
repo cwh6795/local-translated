@@ -43,7 +43,7 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 | `background.html` | `background.js`를 감싸는 얇은 wrapper (charset 고정용, 로직 없음) |
 | `background.js` | 번역 오케스트레이션 전체: 메시지 리스너, LM Studio API 호출, 번역 파싱, 언어 감지, 취소 처리 |
 | `popup/popup.html`, `popup.js`, `popup.css` | UI만. 설정 폼, 상태 표시, 버튼 3개(Translate/Undo/Cancel) |
-| `content.js`, `content.css` | DOM 텍스트 노드 추출(TreeWalker), 번역 결과 주입, Undo(원문 복원), 페이지 하단 progress bar |
+| `content.js`, `content.css` | 블록 단위 추출/직렬화/절단·마커 주입·Undo(주 경로) + 텍스트 노드 추출(TreeWalker, 폴백 경로), 페이지 하단 progress bar |
 | `test-page.html` | 수동 테스트용 로컬 픽스처 페이지 |
 
 ## 메시지 프로토콜
@@ -53,10 +53,12 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 - `{action: 'cancel-translate'}` — 진행 중인 번역 취소
 
 **background → content** (`chrome.tabs.sendMessage`, content script 없으면 `.catch(() => {})`으로 무시)
-- `{action: 'extract-nodes'}` → content가 텍스트 노드 배열 `sendResponse`
-- `{action: 'inject-translations', translations}` — 번역 결과 DOM에 주입
+- `{action: 'extract-units'}` → content가 블록 단위 배열(`{id, text}[]`, text는 마커 문자열) `sendResponse`
+- `{action: 'inject-units', results}` — 단위별 번역 결과 주입, content가 단위별 상태(`'ok'|'invalid'|'gone'`) 배열 `sendResponse`
+- `{action: 'extract-fallback-nodes', unitId}` — 마커 검증 실패 단위의 서브트리를 노드별 세그먼트로 재추출(레거시 폴백 경로 진입점), content가 세그먼트 배열 `sendResponse`
+- `{action: 'extract-nodes'}` → content가 텍스트 노드 배열 `sendResponse`, `{action: 'inject-translations', translations}` — 번역 결과 DOM에 주입 — **둘 다 레거시 노드별 경로, 폴백 전용** (invalid 단위 회복 라운드에서만 사용, 아래 "번역 파이프라인" §7 참고)
 - `{action: 'showProgress' | 'hideProgress'}`, `{action: 'setProgress', percent, text}` — 페이지 하단 progress bar
-- `{action: 'undo'}` — 원문 복원
+- `{action: 'undo'}` — 원문 복원 (블록 단위 + 레거시 노드 단위 모두 복원)
 
 **background → popup** (`chrome.runtime.sendMessage`, 팝업 닫혀있으면 그냥 안 옴)
 - `{action: 'progress', current, total, segment}`
@@ -68,14 +70,29 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 
 ## 번역 파이프라인
 
-1. `content.js#extractTextNodes()` — TreeWalker로 `SCRIPT/STYLE/NOSCRIPT/PRE/CODE/TEXTAREA/INPUT/BUTTON/SELECT/IFRAME` 제외, `translate="no"` 제외, 안 보이는 요소 제외, 1500자 넘으면 `splitLongText()`로 무손실 분할(`parts.join('') === 원문` 보장, 공백/줄바꿈 조각은 번역 세그먼트에서 제외). 분할 조각들은 같은 텍스트 노드를 참조하며 `parts`/`partIndex`/`originalFull`을 함께 `originalMap`에 저장 — 주입 시 재조립과 Undo 전문 복원에 사용. 각 세그먼트에 `trans_<id>_<random>` ID 부여. **재번역 방지는 `translatedNodes`(WeakSet, 노드 실체 기준)** — DOM 속성에 흔적을 남기지 않으므로 동적으로 추가된 새 노드(더보기/무한스크롤/채팅, 프레임워크 리렌더 포함)는 자동으로 번역 대상이 되고, Undo 시 WeakSet에서 제거되어 재번역 가능해짐. 조상 요소에 플래그를 찍는 방식으로 되돌리지 말 것 — 같은 컨테이너에 나중에 추가된 텍스트까지 부당하게 스킵됨
-2. `background.js#detectLanguage()` — 첫 노드 텍스트로 휴리스틱 언어 감지(유니코드 범위 비율). `sourceLang: 'auto'`일 때만 사용
-3. 번역 모드:
-   - **batch**: `settings.batchSize`(기본 3)개씩 묶어서 순차 요청, 배치마다 progress 보고
-   - **full**: 전체 텍스트를 한 번에 요청. 인덱스 누락 감지되면 자동으로 batch mode로 폴백(전체 재시도, 처음 시도한 full 요청은 버려짐 — 알려진 비효율, 아래 "알려진 이슈" 참고)
-4. `background.js#callLMStudioApi()` — LM Studio `/v1/chat/completions` 호출. 번호 매긴 라인 포맷(`0: text\n1: text...`) 사용 — JSON 배열/객체보다 약한 모델에서 안정적이고, 인덱스별 누락 감지가 쉬움
-5. `background.js#parseLineTranslations()` — 응답을 라인 파싱, 누락 인덱스 수집. markdown 코드펜스(` ``` `) 자동 제거
-6. `content.js#injectTranslations()` — `id`로 원본 노드 찾아 `textContent` 교체. SPA에서 노드가 이미 DOM에서 빠졌으면(`!node.isConnected`) 스킵. **분할 노드는 조각별로 바로 쓰면 서로 덮어쓰므로**(같은 노드 참조) `pendingSplits`에 노드 단위로 모았다가 `reassembleParts()`로 한 번에 재조립해서 기록 — 누락 조각은 원문 유지, 원문 조각 끝 공백(구분자)은 번역 뒤에 복원
+2026-07-18에 텍스트 노드 단위에서 **블록(번역 단위) 단위**로 개편함. 설계 배경과 대안 검토는 `docs/superpowers/specs/2026-07-18-block-translation-design.md` 참고. 인라인 태그(`<a>`, `<b>`)가 텍스트 노드를 쪼개면서 문장이 문맥 없이 조각조각 번역되던 문제(기계번역 티의 근본 원인)를 해소하는 게 목적. 기존 노드별 파이프라인(`extractTextNodes`/`injectTranslations`/`originalMap`)은 삭제하지 않고 **마커 검증 실패 단위의 폴백 전용**으로 강등해서 유지.
+
+1. `content.js#extractUnits()` — 4단계로 블록 단위를 만든다:
+   - **`collectRuns()`**: 트리를 걸으며 연속된 인라인 형제(텍스트 노드 포함)를 묶음(run)으로 수집. 판정은 `computeDisplayReal()`(실물 `getComputedStyle().display` — `inline*` → inline, `none`(또는 `visibility:hidden`/`opacity:0`) → skip, 그 외 → container, 판정 불가 시 `INLINE_TAGS` 태그 목록으로 폴백). `PROTECTED_INLINE_TAGS`(`CODE KBD SAMP VAR IMG SVG BUTTON INPUT SELECT`)는 내용을 노출하지 않는 `void` 아이템으로 묶음에 포함. `hasNonInlineContent()`로 카드 링크(`<a><div>…</div></a>`)를 감지하면 인라인이라도 컨테이너로 강등해 재귀. `translatedNodes`(WeakSet)에 이미 기록된 노드는 묶음 경계로 취급 — 재번역 방지가 여전히 노드 실체 기준으로 동작
+   - **`splitOversizedTextItems()`**: `getMaxSegmentChars()`(설정값, 기본 1500) 초과하는 텍스트 아이템만 DOM `splitText()`로 실제 형제 노드로 쪼갬 — 무손실, 렌더링 무영향. 이후 파이프라인이 노드 단위로 균일해짐
+   - **`cutRun()`**: 노드 경계에서만 자르는 greedy 절단 — 마커쌍이 구조적으로 갈라질 수 없음
+   - **`serializeRun()`**: 마커 문자열 생성. 서식 인라인 요소는 등장 순서 번호가 붙은 태그쌍 `<a0>…</a0>`(속성 미노출, 중첩은 재귀 직렬화), 보호 요소·텍스트 없는 빈 pair(아이콘 `<i>` 등, 모델이 자주 삼켜서)는 self-closing void `<code1/>`. 텍스트는 `normalizeWhitespace()`로 연속 공백/줄바꿈을 스페이스 1개로 정규화(HTML 인라인 렌더링과 동치, 예전 라인 포맷의 "텍스트 내 줄바꿈이 라인 파서를 깨는" 잠복 버그도 함께 해소)
+   각 단위는 `unitMap`에 `{nodes, markers, text}`로 저장하고 `unit_<id>_<random>` ID 부여. 공백/마커뿐인 조각은 버림.
+2. `background.js#detectLanguage()` — 첫 단위 텍스트로 휴리스틱 언어 감지(유니코드 범위 비율). `sourceLang: 'auto'`일 때만 사용. 로직은 이전과 동일
+3. `background.js#translateItems()` — batch/full 공통 루프 (블록 단위든 §7의 폴백 노드 세그먼트든 `{id, text}` 형태면 동일하게 처리):
+   - **batch**: `packUnits()`가 `effectiveMaxSegmentChars(settings)`(=`getMaxSegmentChars()`와 동일 규칙, 기본 1500·하한 300) 글자 예산까지 단위를 greedy로 채워 그룹을 구성, 그룹별 순차 요청·progress 보고. 예산을 초과하는 단독 단위도 버리지 않고 단독 그룹으로 보냄(절단은 이미 §1에서 끝남)
+   - **full**: 전체 단위를 한 그룹으로 묶어 한 번에 요청 (`packUnits` 안 씀)
+   - 두 모드 모두 응답에서 `id`가 없거나 빈 줄로 번역된 항목은 **누락**으로 집계 → 누락분만 모아 `packUnits`로 재패킹해 **1회만** 재요청(`silent: true`로 progress 재보고 생략, 메인 진행률 역행 방지). 재시도 후에도 없는 id는 원문 유지로 넘어감. **full 모드에서 인덱스 하나만 누락돼도 전체를 batch로 처음부터 다시 돌리던 예전 방식은 폐지** — 아래 "알려진 이슈" 참고
+4. `background.js#callLMStudioApi()` — LM Studio `/v1/chat/completions` 호출. 번호 매긴 라인 포맷(`0: text\n1: text...`) 유지 — 시스템 프롬프트에 마커(`<a0>`/`<code1/>`) 보존 규칙이 추가됨 (아래 "시스템 프롬프트 설계" 참고)
+5. `background.js#parseLineTranslations()` — 응답을 라인 파싱, 누락 인덱스 수집. markdown 코드펜스(` ``` `) 자동 제거. 로직은 이전과 동일
+6. `content.js#injectUnit()` — 단위 하나를 검증 후 원자적으로 교체:
+   - `parseMarkerString()`으로 응답을 트리로 파싱 → `validateAgainstMarkers()`로 단위의 기대 마커(직렬화 시 기록) 대비 번호별 정확히 1회·kind 일치 검증. 실패하면 `'invalid'` 반환, **DOM은 전혀 건드리지 않음**
+   - 검증 통과 시: DOM 변형 전에 재사용될 마커 요소 전부를 한 번에 스냅샷(순서 무관하게 안전하려면 지연 촬영 금지 — 먼저 변형하면 재부모교체로 아직 안 찍은 조상이 자식을 잃은 채 찍혀버림) → `buildNodesFromTree()`가 pair 마커는 **원본 요소 실체를 재사용**(이벤트 리스너·프레임워크 연결 보존)해 재조립 → 원본 노드들을 떼고 새 노드열을 삽입 → 삽입된 최상위 노드를 `translatedNodes`에 기록
+   - 첫 노드가 `!isConnected`거나 단위의 노드들이 서로 다른 부모를 갖게 됐으면(프레임워크가 일부만 옮긴 경우) `'gone'` 반환, DOM 불변
+7. **invalid 단위 회복** (`background.js#handleStartTranslate()` 내부): 검증 실패 단위 id를 모아 `settings.nodeFallback`(기본 true)에 따라 분기
+   - **ON**: 실패 단위마다 `extract-fallback-nodes`로 서브트리를 레거시 텍스트 노드 세그먼트로 재추출 → 전부 모아 **한 번의 번역 패스**로 처리(batch 모드 강제) → `inject-translations`(레거시 경로)로 주입. 서식은 100% 보존되지만 문장 맥락 없이 노드별 번역이라 이 개편 이전의 방식(§1 이전)으로 저하
+   - **OFF**: `stripMarkers()`로 마커 토큰만 제거한 평문을 `plain: true`와 함께 `inject-units`로 재전송 — 번역은 살리고 해당 단위의 서식만 포기
+8. `content.js#undoUnitTranslations()` — `unitUndoRecords`를 역순으로: 스냅샷으로 재사용 요소 내부 복원 → 삽입 노드 제거 → 원본 노드 실체를 제자리에 복원 → `translatedNodes`에서 삭제. 기존 `undoTranslation()`(노드별)도 그대로 실행되어 폴백 경로로 주입된 부분까지 함께 복원됨
 
 ### 시스템 프롬프트 설계 (중요 — 건드릴 때 주의)
 
@@ -83,6 +100,8 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 - 처음엔 포맷 규칙만 있었음 → 번역이 "기계번역 티" 심하게 남 (직역, 문맥 무시)
 - 자연스러운 번역 지시를 길게 추가했더니 → 작은 모델에서 인덱스 누락 발생 (특히 full mode, 40개 항목 한 번에 보낼 때)
 - 현재 절충안: 스타일 지시는 한 문장으로 짧게, 포맷 규칙(특히 "정확히 N줄" 요구)은 프롬프트 **맨 끝**에 동적으로 `${texts.length}` 값을 박아서 재강조 (recency 효과 — 모델이 프롬프트 뒷부분 지시를 더 잘 따르는 경향 이용)
+
+블록 단위 개편(위 "번역 파이프라인" 참고)으로 마커(`<a0>…</a0>`/`<code1/>`) 보존 규칙 4문장("태그 쌍을 유지하고 원본 내용에 대응하는 단어를 감싸라", "번호를 추가/삭제/재부여하지 말라" 등)이 스타일 지시 문장과 **같은 단락**에 이어붙는 형태로 추가됨 — 각 문장은 짧고 명령형으로 유지했지만 "스타일 지시는 한 문장" 원칙 자체는 "스타일+서식 보존 지시는 한 단락"으로 완화된 셈. 대신 라인 수/인덱스를 다루는 포맷 규칙 단락과 `CRITICAL: 정확히 N줄` 재강조는 위치·문구 모두 손대지 않아 recency 절충 구조는 그대로 유지됨.
 
 이 균형을 다시 깨는 방향(스타일 지시 늘리기, 포맷 강조 줄이기)으로 수정할 땐 반드시 **작은/약한 모델 + full mode + 항목 수 많은 페이지**로 회귀 테스트할 것.
 
@@ -92,15 +111,17 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 {
   lmStudioUrl: 'http://localhost:1234',
   model: 'qwen3:8b',
-  batchSize: 3,              // 1-15, full mode에서는 무시됨
   sourceLang: 'auto',        // 'auto'|'en'|'ja'|'zh'|'de'|'fr'|'es'
   translationMode: 'batch',  // 'batch'|'full'
   maxTokens: 0,              // 0 = 자동 계산 (아래 참고)
   apiTimeout: 0,             // 0 = 자동 계산
   reasoningEffort: 'none',   // 'none'|'low'|'medium'|'high'
+  maxSegmentChars: 0,        // 0 = 1500, 하한 300으로 클램프. 블록 절단/패킹 공통 예산 (batchSize 은퇴 후 대체)
+  nodeFallback: true,        // true = 마커 검증 실패 단위를 노드별 레거시 경로로 회복(서식 보존), false = 마커만 벗긴 평문 주입(번역만 보존)
 }
 ```
 
+- **`batchSize`는 은퇴함** (블록 단위 개편으로 "몇 개씩 묶을지"가 "글자 예산으로 얼마나 채울지"(`maxSegmentChars`)로 대체됨). UI에서 제거됐고 `background.js`도 더 이상 참조하지 않음
 - `maxTokens`/`apiTimeout` 자동 계산: `autoMaxTokens = max(2048, 1024 + totalChars*20)`, `autoTimeout = min(600000, 20000 + totalChars*500)` (최대 10분)
 - `reasoningEffort`: OpenAI 표준 필드명 `reasoning_effort`를 body에 그대로 추가만 함. **모델별 분기 로직 없음 — 의도적임.** vLLM/Ollama의 OpenAI 호환 엔드포인트는 이 필드를 받아서 서버가 알아서 모델별로 내부 변환(vLLM: `enable_thinking` 자동 주입, Ollama: 내부 `think` 필드로 매핑)해줌. LiteLLM 소스를 직접 까본 결과, LiteLLM도 self-hosted 모델(Ollama/vLLM 경유)에 대해서는 모델별 매핑 코드를 안 짜고 그냥 이 필드를 통과시키기만 함 — 그러니 이 프로젝트도 모델명으로 분기하는 대신 표준 필드만 통과시키는 걸로 결정함.
 - **LM Studio는 현재 이 필드를 안정적으로 지원 안 함** (공식 문서 미기재, gpt-oss 한정 지원도 API 값이 무시되고 UI 설정값이 우선되는 미해결 버그 있음 — `lmstudio-bug-tracker#988`). 지금 당장은 켜도 눈에 띄는 효과가 없을 수 있음. vLLM/Ollama로 백엔드를 바꾸면 그때부터 제대로 작동하는 "미래 배선"으로 넣어둔 것.
@@ -131,10 +152,9 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 
 ## 알려진 이슈 / 미해결
 
-- **Full mode 인덱스 누락 시 전체 재시도**: 단 하나만 누락돼도 처음 시도한 full 요청을 통째로 버리고 batch mode로 처음부터 다시 돎. 부분 재요청(누락된 인덱스만 다시 묻기)으로 최적화 여지 있음
 - **취소 완료 메시지가 에러 UI로 표시됨**: `'번역이 취소되었습니다.'`가 `action: 'error'` + 빨간 에러박스로 뜸. 사용자가 직접 취소한 건데 에러처럼 보임 — 별도 상태(success 스타일)로 분리하면 UX 개선됨
 - **Cancel 버튼에 중복클릭 방지 가드 없음**: `btnUndo`는 `disabled` 체크가 있는데 `btnCancel`은 없음. 기능적으로는 무해(background의 `cancelCurrentTranslation()`이 idempotent)하지만 스타일 불일치
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. `test/content-logic.test.js`가 분할/재조립/Undo 순수 로직을 커버 — repo 루트에서 `osascript -l JavaScript test/content-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). content.js 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 세 파일(`test/unit-logic.test.js` 32개, `test/content-logic.test.js` 14개, `test/background-logic.test.js` 12개, 총 58개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시), background 오케스트레이션 순수 로직을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 
 ## 커밋 컨벤션
