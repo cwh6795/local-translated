@@ -577,6 +577,45 @@ test('undoUnitTranslations: 원본과 다른 중첩으로 재배치된 번역도
   assert.strictEqual(p.textContent, 'foo bar baz qux end', 'p 전체 텍스트 완전 복원');
 });
 
+test('extractFallbackNodes: 단위 서브트리의 텍스트 노드를 legacy 세그먼트로 등록', () => {
+  const originalMap = new Map();
+  const unitMap = new Map();
+  const fns = load(
+    ['extractFallbackNodes'],
+    { console: silentConsole, originalMap, unitMap, translationId: 0,
+      EXCLUDED_CONTAINER_TAGS: new Set(['SCRIPT']), PROTECTED_INLINE_TAGS: new Set(['CODE']),
+      Math, // Math.random 사용
+    }
+  );
+  const a = makeEl('a', [makeText('here')]);
+  const code = makeEl('code', [makeText('npm i')]);
+  const t1 = makeText('Click ');
+  makeEl('p', [t1, a, code]);
+  unitMap.set('u1', { nodes: [t1, a, code], markers: [], text: '' });
+  const segs = fns.extractFallbackNodes('u1');
+  assert.strictEqual(segs.length, 2, 'Click 과 here — code 내용은 제외');
+  assert.strictEqual(segs[0].text, 'Click');
+  assert.strictEqual(segs[1].text, 'here');
+  assert.strictEqual(originalMap.size, 2, 'legacy originalMap에 등록돼 기존 주입/undo와 호환');
+  assert.strictEqual(fns.extractFallbackNodes('없는id').length, 0);
+});
+
+test('getMaxSegmentChars: 0=기본 1500, 하한 300 클램프', () => {
+  const mk = (v) => load(['getMaxSegmentChars'], { settings: { maxSegmentChars: v } }).getMaxSegmentChars();
+  assert.strictEqual(mk(0), 1500);
+  assert.strictEqual(mk(4000), 4000);
+  assert.strictEqual(mk(50), 300, '너무 작은 값은 300으로');
+});
+
+test('extractUnits/메시지 핸들러 배선 (문자열 수준 확인)', () => {
+  assert.ok(src.includes("case 'extract-units':"), 'extract-units 핸들러 필요');
+  assert.ok(src.includes("case 'inject-units':"), 'inject-units 핸들러 필요');
+  assert.ok(src.includes("case 'extract-fallback-nodes':"), 'extract-fallback-nodes 핸들러 필요');
+  assert.ok(src.includes('collectRuns(document.body'), 'extractUnits가 collectRuns를 body에 적용');
+  assert.ok(src.includes('splitOversizedTextItems('), 'extractUnits가 과대 텍스트 분할을 거침');
+  assert.ok(src.includes('cutRun('), 'extractUnits가 절단을 거침');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

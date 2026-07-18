@@ -398,6 +398,78 @@ function undoUnitTranslations() {
   return count;
 }
 
+// ── 블록 단위 추출: 브라우저 통합 ────────────────────────
+
+function getMaxSegmentChars() {
+  const v = settings.maxSegmentChars > 0 ? settings.maxSegmentChars : 1500;
+  return Math.max(300, v);
+}
+
+// 실물 display 판정 — 가시성 체크 통합 (hidden/opacity 0도 'none' 취급)
+function computeDisplayReal(el) {
+  try {
+    const style = window.getComputedStyle(el);
+    if (style.visibility === 'hidden' || style.opacity === '0') return 'none';
+    return style.display;
+  } catch (err) {
+    return null; // 판정 불가 → 태그 목록 폴백
+  }
+}
+
+function extractUnits() {
+  const maxLen = getMaxSegmentChars();
+  const classify = (el) => classifyElement(el, computeDisplayReal);
+  const ctx = {
+    classify,
+    isProtected: (el) => PROTECTED_INLINE_TAGS.has(el.tagName),
+    hasNonInline: (el) => hasNonInlineContent(el, classify),
+    isOversized: (el) => measureItem({ kind: 'pair', el }) > maxLen,
+    isTranslated: (node) => translatedNodes.has(node),
+  };
+  const units = [];
+  const runs = collectRuns(document.body, ctx);
+  for (const run of runs) {
+    const prepared = splitOversizedTextItems(run, maxLen, (node, len) => splitDomTextNode(node, len));
+    for (const piece of cutRun(prepared, maxLen, measureItem)) {
+      const { text, markers } = serializeRun(piece, ctx.isProtected);
+      const trimmed = text.trim();
+      if (!trimmed || stripMarkers(trimmed).trim() === '') continue; // 공백/마커뿐인 조각 제외
+      const id = `unit_${translationId}_${Math.random().toString(36).slice(2, 8)}`;
+      unitMap.set(id, {
+        nodes: piece.map((item) => item.kind === 'text' ? item.node : item.el),
+        markers,
+        text: trimmed,
+      });
+      units.push({ id, text: trimmed });
+    }
+  }
+  translationId++;
+  return units;
+}
+
+// 마커 검증에 실패한 단위의 노드별 폴백용 — 단위 서브트리 텍스트 노드를
+// legacy originalMap에 등록해 기존 inject-translations/undo 경로를 그대로 탄다
+function extractFallbackNodes(unitId) {
+  const unit = unitMap.get(unitId);
+  if (!unit) return [];
+  const segs = [];
+  function visit(node) {
+    if (node.nodeType === 3) {
+      const text = node.textContent.trim();
+      if (!text) return;
+      const id = `trans_${translationId}_${Math.random().toString(36).slice(2, 8)}`;
+      segs.push({ id, text });
+      originalMap.set(id, { node, originalText: text });
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    if (EXCLUDED_CONTAINER_TAGS.has(node.tagName) || PROTECTED_INLINE_TAGS.has(node.tagName)) return;
+    for (let c = node.firstChild; c; c = c.nextSibling) visit(c);
+  }
+  for (const n of unit.nodes) visit(n);
+  return segs;
+}
+
 // ── 언어 감지 ────────────────────────────────────────────
 
 function detectLanguage(text) {
@@ -731,6 +803,33 @@ function setupMessageHandler() {
     console.log(`[LM Translate] sender:`, sender ? JSON.stringify(sender) : 'null');
 
     switch (message.action) {
+      case 'extract-units': {
+        console.log('[LM Translate] extract-units requested');
+        const units = extractUnits();
+        console.log(`[LM Translate] extracted ${units.length} units`);
+        sendResponse(units);
+        return false;
+      }
+
+      case 'inject-units': {
+        const statuses = message.results.map(({ id, translated, plain }) => {
+          const unit = unitMap.get(id);
+          if (!unit) return { id, status: 'gone' };
+          return { id, status: injectUnit(unit, translated, !!plain) };
+        });
+        console.log(`[LM Translate] inject-units: ${JSON.stringify(statuses.map((s) => s.status))}`);
+        hideProgressBar();
+        sendResponse(statuses);
+        return false;
+      }
+
+      case 'extract-fallback-nodes': {
+        const segs = extractFallbackNodes(message.unitId);
+        console.log(`[LM Translate] extract-fallback-nodes(${message.unitId}): ${segs.length} segments`);
+        sendResponse(segs);
+        return false;
+      }
+
       case 'extract-nodes':
         // popup이 텍스트 노드 목록 요청
         console.log('[LM Translate] extract-nodes requested');
