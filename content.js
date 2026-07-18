@@ -44,7 +44,6 @@ const INLINE_TAGS = new Set([
 let settings = {
   lmStudioUrl: 'http://localhost:1234',
   model: 'qwen3:8b',
-  batchSize: 3,
   sourceLang: 'auto',
 };
 
@@ -137,6 +136,29 @@ function hasNonInlineContent(el, classify) {
   return false;
 }
 
+// pair 후보 요소의 텍스트가 전부 번역 기록에 있으면 경계 취급 —
+// 노드별 폴백이 텍스트 노드만 WeakSet에 기록하므로, 요소 단위로 스킵 판정을 보완.
+// 요소 자체에 플래그를 찍지 않는 이유: 나중에 같은 요소에 동적 추가된 새 텍스트가
+// 부당하게 스킵되면 안 됨 — 이 판정은 "현재 내용물 전부 번역됨"일 때만 참
+function isFullyTranslatedElement(el, isTranslated) {
+  let sawText = false;
+  let allTranslated = true;
+  function walk(node) {
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+      if (!allTranslated) return;
+      if (c.nodeType === 3) {
+        if (c.textContent.trim() === '') continue;
+        sawText = true;
+        if (!isTranslated(c)) allTranslated = false;
+      } else if (c.nodeType === 1) {
+        walk(c);
+      }
+    }
+  }
+  walk(el);
+  return sawText && allTranslated;
+}
+
 // 트리를 걸으며 연속된 인라인/텍스트 형제를 묶음(run)으로 수집.
 // 컨테이너/skip/번역된 노드는 연속을 끊는다. CSS anonymous box 모델과 같은 규칙.
 function collectRuns(root, ctx) {
@@ -154,6 +176,7 @@ function collectRuns(root, ctx) {
       if (cls === 'skip') { flush(); continue; }
       if (cls === 'inline') {
         if (ctx.isProtected(child)) { current.push({ kind: 'void', el: child }); continue; }
+        if (isFullyTranslatedElement(child, ctx.isTranslated)) { flush(); continue; }
         if (ctx.hasNonInline(child) || ctx.isOversized(child)) { flush(); visit(child); continue; }
         current.push({ kind: 'pair', el: child });
         continue;
@@ -361,8 +384,10 @@ function injectUnit(unit, translated, plain) {
   }
   const anchor = unit.nodes[unit.nodes.length - 1].nextSibling;
   // DOM 변형 전에 재사용될 마커 요소 전부를 한 번에 스냅샷 — 이후 어떤 재부모교체가
-  // 일어나도 각 요소의 "진짜 원본 자식" 기록은 이미 확보돼 있어 순서 무관하게 안전
-  const snapshots = unit.markers.map((m) => ({
+  // 일어나도 각 요소의 "진짜 원본 자식" 기록은 이미 확보돼 있어 순서 무관하게 안전.
+  // plain 모드는 마커 요소를 재사용하지 않고(벗겨서 평문 텍스트 노드로만 주입) undo도
+  // unit.nodes 원본 실체 복귀만으로 충분하므로 스냅샷 자체가 불필요 — 낭비 방지
+  const snapshots = plain ? [] : unit.markers.map((m) => ({
     el: m.el,
     children: Array.prototype.slice.call(m.el.childNodes),
   }));
@@ -400,6 +425,8 @@ function undoUnitTranslations() {
 
 // ── 블록 단위 추출: 브라우저 통합 ────────────────────────
 
+// background.js의 effectiveMaxSegmentChars와 동일 규칙을 유지해야 함
+// (절단 한도 = 패킹 예산 불변식) — 한쪽을 수정하면 반드시 다른 쪽도 함께 수정할 것
 function getMaxSegmentChars() {
   const v = settings.maxSegmentChars > 0 ? settings.maxSegmentChars : 1500;
   return Math.max(300, v);
@@ -788,9 +815,12 @@ function observeMutations() {
     characterData: true,
   });
 
-  // SPA 라우트 변경 감지
+  // SPA 라우트 변경 감지 — 레거시 경로뿐 아니라 블록 단위 경로 상태도 함께 비워야
+  // 라우트 전환 후 이전 페이지의 unit/undo 기록이 새 페이지에 잘못 적용되지 않음
   window.addEventListener('popstate', () => {
     originalMap.clear();
+    unitMap.clear();
+    unitUndoRecords = [];
     chrome.storage.local.remove('originalMap');
   });
 }

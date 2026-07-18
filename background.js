@@ -19,7 +19,6 @@ const CONFIG = {
 let settings = {
   lmStudioUrl: 'http://localhost:1234',
   model: 'qwen3:8b',
-  batchSize: 3,
   sourceLang: 'auto',
   translationMode: 'batch',
   maxTokens: 0,
@@ -77,7 +76,6 @@ function loadSettings() {
         settings = {
           lmStudioUrl: 'http://localhost:1234',
           model: 'qwen3:8b',
-          batchSize: 3,
           sourceLang: 'auto',
           translationMode: 'batch',
           maxTokens: 0,
@@ -233,7 +231,8 @@ function classifyExtractedNodes(nodes) {
 
 // ── 단위 패킹 (batch 모드 요청 구성) ─────────────────────
 
-// content의 getMaxSegmentChars와 동일 규칙 — 절단 한도이자 패킹 예산
+// content.js의 getMaxSegmentChars와 동일 규칙을 유지해야 함
+// (절단 한도 = 패킹 예산 불변식) — 한쪽을 수정하면 반드시 다른 쪽도 함께 수정할 것
 function effectiveMaxSegmentChars(settings) {
   const v = settings.maxSegmentChars > 0 ? settings.maxSegmentChars : 1500;
   return Math.max(300, v);

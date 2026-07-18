@@ -122,7 +122,7 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 }
 ```
 
-- **`batchSize`는 은퇴함** (블록 단위 개편으로 "몇 개씩 묶을지"가 "글자 예산으로 얼마나 채울지"(`maxSegmentChars`)로 대체됨). UI에서 제거됐고 **로직에서 읽는 곳은 0건**이지만, 기본 설정 객체 리터럴에는 `batchSize: 3`이 아직 남아 있음(`background.js` 두 곳 — 모듈 top-level 기본값, `loadSettings()` 내부 재선언 / `content.js` 한 곳) — 죽은 필드, 정리 여지 있음
+- **`batchSize`는 제거됨** (블록 단위 개편으로 "몇 개씩 묶을지"가 "글자 예산으로 얼마나 채울지"(`maxSegmentChars`)로 대체됨). UI, 로직, 기본 설정 객체 리터럴(`background.js`/`content.js`) 어디에도 남아있지 않음 — `chrome.storage.local`에 저장된 옛 값이 있어도 스프레드 병합 시 그냥 무시됨(읽는 코드가 없으므로)
 - `maxTokens`/`apiTimeout` 자동 계산: `autoMaxTokens = max(2048, 1024 + totalChars*20)`, `autoTimeout = min(600000, 20000 + totalChars*500)` (최대 10분)
 - `reasoningEffort`: OpenAI 표준 필드명 `reasoning_effort`를 body에 그대로 추가만 함. **모델별 분기 로직 없음 — 의도적임.** vLLM/Ollama의 OpenAI 호환 엔드포인트는 이 필드를 받아서 서버가 알아서 모델별로 내부 변환(vLLM: `enable_thinking` 자동 주입, Ollama: 내부 `think` 필드로 매핑)해줌. LiteLLM 소스를 직접 까본 결과, LiteLLM도 self-hosted 모델(Ollama/vLLM 경유)에 대해서는 모델별 매핑 코드를 안 짜고 그냥 이 필드를 통과시키기만 함 — 그러니 이 프로젝트도 모델명으로 분기하는 대신 표준 필드만 통과시키는 걸로 결정함.
 - **LM Studio는 현재 이 필드를 안정적으로 지원 안 함** (공식 문서 미기재, gpt-oss 한정 지원도 API 값이 무시되고 UI 설정값이 우선되는 미해결 버그 있음 — `lmstudio-bug-tracker#988`). 지금 당장은 켜도 눈에 띄는 효과가 없을 수 있음. vLLM/Ollama로 백엔드를 바꾸면 그때부터 제대로 작동하는 "미래 배선"으로 넣어둔 것.

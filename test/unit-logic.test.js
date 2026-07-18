@@ -204,7 +204,7 @@ test('hasNonInlineContent: 카드 링크(<a>안의 <div>) 감지', () => {
 });
 
 test('collectRuns: 평범한 문단 → 인라인들이 한 묶음', () => {
-  const { collectRuns } = load(['collectRuns']);
+  const { collectRuns } = load(['collectRuns', 'isFullyTranslatedElement']);
   const p = makeEl('p', [makeText('Click '), makeEl('a', [makeText('here')]), makeText(' now.')]);
   const runs = collectRuns(p, makeCtx());
   assert.strictEqual(runs.length, 1);
@@ -215,7 +215,7 @@ test('collectRuns: 평범한 문단 → 인라인들이 한 묶음', () => {
 });
 
 test('collectRuns: 혼합 컨테이너 — 컨테이너가 연속을 끊어 3단위로 분리', () => {
-  const { collectRuns } = load(['collectRuns']);
+  const { collectRuns } = load(['collectRuns', 'isFullyTranslatedElement']);
   const div = makeEl('div', [
     makeText('Posted yesterday.'),
     makeEl('p', [makeText('The update is out.')]),
@@ -229,7 +229,7 @@ test('collectRuns: 혼합 컨테이너 — 컨테이너가 연속을 끊어 3단
 });
 
 test('collectRuns: 카드 링크는 컨테이너로 재귀', () => {
-  const { collectRuns } = load(['collectRuns']);
+  const { collectRuns } = load(['collectRuns', 'isFullyTranslatedElement']);
   const card = makeEl('a', [
     makeEl('h3', [makeText('Title')]),
     makeEl('p', [makeText('Summary')]),
@@ -239,7 +239,7 @@ test('collectRuns: 카드 링크는 컨테이너로 재귀', () => {
 });
 
 test('collectRuns: 보호 요소는 void 아이템으로 묶음에 포함', () => {
-  const { collectRuns } = load(['collectRuns']);
+  const { collectRuns } = load(['collectRuns', 'isFullyTranslatedElement']);
   const p = makeEl('p', [makeText('Run '), makeEl('code', [makeText('npm i')]), makeText(' now.')]);
   const runs = collectRuns(p, makeCtx());
   assert.strictEqual(runs.length, 1);
@@ -247,7 +247,7 @@ test('collectRuns: 보호 요소는 void 아이템으로 묶음에 포함', () =
 });
 
 test('collectRuns: skip 요소와 번역된 노드는 묶음 경계', () => {
-  const { collectRuns } = load(['collectRuns']);
+  const { collectRuns } = load(['collectRuns', 'isFullyTranslatedElement']);
   const done = makeText('already translated');
   const div = makeEl('div', [
     makeText('before'),
@@ -262,12 +262,29 @@ test('collectRuns: skip 요소와 번역된 노드는 묶음 경계', () => {
 });
 
 test('collectRuns: 과대 인라인 요소는 컨테이너로 강등', () => {
-  const { collectRuns } = load(['collectRuns']);
+  const { collectRuns } = load(['collectRuns', 'isFullyTranslatedElement']);
   const bigEm = makeEl('em', [makeText('HUGE')]);
   const p = makeEl('p', [makeText('Intro.'), bigEm, makeText('Closing.')]);
   const runs = collectRuns(p, makeCtx({ isOversized: (el) => el === bigEm }));
   assert.strictEqual(runs.length, 3, '앞 / em 내부 / 뒤로 분리');
   assert.strictEqual(runs[1][0].node.textContent, 'HUGE');
+});
+
+test('collectRuns: 이미 전부 번역된 인라인 요소는 경계 취급 (노드별 폴백 재번역 방지)', () => {
+  const { collectRuns } = load(['collectRuns', 'isFullyTranslatedElement']);
+  const innerTextNode = makeText('여기');
+  const p = makeEl('p', [makeText('New sibling text. '), makeEl('a', [innerTextNode])]);
+  const runs = collectRuns(p, makeCtx({ isTranslated: (n) => n === innerTextNode }));
+  assert.strictEqual(runs.length, 1, '<a>는 경계 — 앞 텍스트만으로 묶음 1개');
+  assert.strictEqual(runs[0].length, 1, '<a>가 묶음에 포함되지 않음(스킵)');
+  assert.strictEqual(runs[0][0].kind, 'text');
+  assert.strictEqual(runs[0][0].node.textContent, 'New sibling text. ');
+
+  const untranslatedInner = makeText('여기');
+  const p2 = makeEl('p', [makeText('New sibling text. '), makeEl('a', [untranslatedInner])]);
+  const runs2 = collectRuns(p2, makeCtx({ isTranslated: () => false }));
+  assert.strictEqual(runs2.length, 1);
+  assert.strictEqual(runs2[0].length, 2, '번역 안 된 <a>는 그대로 pair로 포함 — 과잉 스킵 아님');
 });
 
 test('normalizeWhitespace: 연속 공백/줄바꿈 → 스페이스 1개', () => {
@@ -440,7 +457,7 @@ function buildUnit(fns, parent, isProtected) {
 
 function loadInjectFns(translatedNodes, unitUndoRecords) {
   return load(
-    ['collectRuns', 'serializeRun', 'normalizeWhitespace', 'parseMarkerString',
+    ['collectRuns', 'isFullyTranslatedElement', 'serializeRun', 'normalizeWhitespace', 'parseMarkerString',
      'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'injectUnit'],
     {
       console: silentConsole,
@@ -505,7 +522,7 @@ test('undoUnitTranslations: 원본 노드 실체가 원래 순서로 복원 + We
   const translatedNodes = new WeakSet();
   const records = [];
   const fns = load(
-    ['collectRuns', 'serializeRun', 'normalizeWhitespace', 'parseMarkerString',
+    ['collectRuns', 'isFullyTranslatedElement', 'serializeRun', 'normalizeWhitespace', 'parseMarkerString',
      'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'injectUnit', 'undoUnitTranslations'],
     {
       console: silentConsole,
@@ -539,7 +556,7 @@ test('undoUnitTranslations: 원본과 다른 중첩으로 재배치된 번역도
   const translatedNodes = new WeakSet();
   const records = [];
   const fns = load(
-    ['collectRuns', 'serializeRun', 'normalizeWhitespace', 'parseMarkerString',
+    ['collectRuns', 'isFullyTranslatedElement', 'serializeRun', 'normalizeWhitespace', 'parseMarkerString',
      'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'injectUnit', 'undoUnitTranslations'],
     {
       console: silentConsole,
