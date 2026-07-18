@@ -233,6 +233,8 @@ DOM 트리를 순회하며 인라인/텍스트 형제를 run으로 묶음
     │  <span>Hello</span> world  →  <span0>Hello</span0> world
     │  <code>const x = 1;</code> →  <code0/> (보호 태그 — 내용 미노출)
     │  빈 요소 <i class="icon"/>  →  <i0/> (void로 강등)
+    │  <x-loader><script>…</script></x-loader> → <x-loader0/>
+    │    (보이는 텍스트 없음 → void, script 내용 미노출)
     │
     ▼
 마커: [{kind: 'pair', el: <span>}, {kind: 'pair', el: <code>}, ...]

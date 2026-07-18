@@ -198,6 +198,19 @@ function normalizeWhitespace(s) {
   return s.replace(/\s+/g, ' ');
 }
 
+// "보이는 텍스트" 존재 여부 — script/style류 서브트리는 textContent에 잡혀도 화면엔 없음.
+// void 강등 판정에 textContent를 쓰면 <faceplate-loader><script>…</script></faceplate-loader>의
+// JS 코드가 "내용 있음"으로 오판되어 LLM에 통째로 노출됨 (Reddit 회귀)
+function hasVisibleText(node) {
+  if (node.nodeType === 3) return node.textContent.trim() !== '';
+  if (node.nodeType !== 1) return false;
+  if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(node.tagName)) return false;
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (hasVisibleText(child)) return true;
+  }
+  return false;
+}
+
 // run을 LLM용 마커 문자열로 직렬화. 번호는 단위 안 등장 순서.
 // markers[n] = { kind, el } — 주입 시 번호로 원본 요소를 찾는 신원 정보
 function serializeRun(run, isProtected) {
@@ -209,8 +222,9 @@ function serializeRun(run, isProtected) {
       markers.push({ kind: 'void', el });
       return '<' + tag + n + '/>';
     }
-    // 텍스트 없는 pair(아이콘 <i> 등)는 void로 강등 — 빈 태그쌍은 모델이 자주 삼킴
-    if (normalizeWhitespace(el.textContent).trim() === '') {
+    // 보이는 텍스트 없는 pair(아이콘 <i>, script만 품은 커스텀 요소 등)는 void로 강등
+    // — 빈 태그쌍은 모델이 자주 삼키고, script류 내용은 노출하면 안 됨
+    if (!hasVisibleText(el)) {
       markers.push({ kind: 'void', el });
       return '<' + tag + n + '/>';
     }
@@ -292,7 +306,9 @@ function cutRun(run, maxLen, measure) {
 // (ASCII만 사용 — Safari 정규식 CJK 클래스 금지 이슈와 무관)
 // 짝 안 맞음/교차 중첩이면 null — 검증 실패로 취급돼 DOM을 건드리지 않게 됨
 function parseMarkerString(text) {
-  const re = /<(\/?)([a-z]+)([0-9]+)(\/?)>/g;
+  // 태그명에 하이픈 허용 — 커스텀 엘리먼트(<shreddit-async-loader> 등)도 마커로 나가므로
+  // 여기서 못 읽으면 완벽한 에코도 invalid로 떨어짐 (Reddit 회귀)
+  const re = /<(\/?)([a-z][a-z-]*)([0-9]+)(\/?)>/g;
   const root = { children: [] };
   const stack = [root];
   let last = 0;
@@ -341,7 +357,7 @@ function validateAgainstMarkers(tree, markers) {
 
 // 마커 토큰만 제거한 평문 — nodeFallback OFF 시 서식 포기 주입용
 function stripMarkers(text) {
-  return text.replace(/<\/?[a-z]+[0-9]+\/?>/g, '');
+  return text.replace(/<\/?[a-z][a-z-]*[0-9]+\/?>/g, '');
 }
 
 // ── 블록 단위 주입 / Undo ────────────────────────────────

@@ -293,7 +293,7 @@ test('normalizeWhitespace: 연속 공백/줄바꿈 → 스페이스 1개', () =>
 });
 
 test('serializeRun: 마커 번호는 등장 순서, 속성 미포함, 텍스트 정규화', () => {
-  const { serializeRun, normalizeWhitespace } = load(['serializeRun', 'normalizeWhitespace']);
+  const { serializeRun, normalizeWhitespace } = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText']);
   const a = makeEl('a', [makeText('here')], { href: '/docs' });
   const b = makeEl('b', [makeText('more')]);
   const run = [
@@ -311,7 +311,7 @@ test('serializeRun: 마커 번호는 등장 순서, 속성 미포함, 텍스트 
 });
 
 test('serializeRun: 보호 요소는 self-closing, 내용 미노출', () => {
-  const fns = load(['serializeRun', 'normalizeWhitespace']);
+  const fns = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText']);
   const code = makeEl('code', [makeText('npm install')]);
   const run = [
     { kind: 'text', node: makeText('Run ') },
@@ -324,7 +324,7 @@ test('serializeRun: 보호 요소는 self-closing, 내용 미노출', () => {
 });
 
 test('serializeRun: 중첩 인라인 재귀 직렬화 + 내부 보호 요소', () => {
-  const fns = load(['serializeRun', 'normalizeWhitespace']);
+  const fns = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText']);
   const inner = makeEl('b', [makeText('the docs')]);
   const codeEl = makeEl('code', [makeText('x')]);
   const a = makeEl('a', [makeText('see '), inner, makeText(' and '), codeEl]);
@@ -335,7 +335,7 @@ test('serializeRun: 중첩 인라인 재귀 직렬화 + 내부 보호 요소', (
 });
 
 test('serializeRun: 텍스트 없는 pair 요소(아이콘 등)는 void로 자동 강등', () => {
-  const fns = load(['serializeRun', 'normalizeWhitespace']);
+  const fns = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText']);
   const icon = makeEl('i', []);
   const run = [{ kind: 'pair', el: icon }, { kind: 'text', node: makeText(' Home') }];
   const { text, markers } = fns.serializeRun(run, () => false);
@@ -445,6 +445,56 @@ test('stripMarkers: 마커만 제거하고 텍스트 보존', () => {
     '자세한 내용을 여기서  확인');
 });
 
+test('parseMarkerString: 하이픈 커스텀 엘리먼트 마커 인식 (Reddit shreddit-* 회귀)', () => {
+  const fns = load(['parseMarkerString', 'validateAgainstMarkers']);
+  const tree = fns.parseMarkerString('<faceplate-timeago0> <time1>1개월 전</time1> </faceplate-timeago0>');
+  assert.ok(tree, '하이픈 태그 파싱 성공해야 함');
+  assert.strictEqual(tree.children[0].kind, 'pair');
+  assert.strictEqual(tree.children[0].tag, 'faceplate-timeago');
+  assert.strictEqual(tree.children[0].num, 0);
+  const markers = [{ kind: 'pair', el: {} }, { kind: 'pair', el: {} }];
+  assert.strictEqual(fns.validateAgainstMarkers(tree, markers), true,
+    '모델이 완벽히 에코해도 invalid로 떨어지던 회귀');
+  const voidTree = fns.parseMarkerString('<shreddit-async-loader0/>');
+  assert.strictEqual(voidTree.children[0].kind, 'void');
+  assert.strictEqual(voidTree.children[0].tag, 'shreddit-async-loader');
+});
+
+test('stripMarkers: 하이픈 마커도 벗겨냄 — 마커뿐 유닛이 추출에서 버려지도록', () => {
+  const { stripMarkers } = load(['stripMarkers']);
+  assert.strictEqual(stripMarkers('<shreddit-async-loader0/>').trim(), '');
+  assert.strictEqual(stripMarkers('<activate-feature0><button1/></activate-feature0>').trim(), '');
+  assert.strictEqual(stripMarkers('<faceplate-timeago0>1개월 전</faceplate-timeago0>'), '1개월 전');
+});
+
+test('hasVisibleText: script/style 서브트리는 보이는 텍스트가 아님', () => {
+  const { hasVisibleText } = load(['hasVisibleText']);
+  const loader = makeEl('faceplate-loader', [makeText(' '), makeEl('script', [makeText('SML.load(["x"]);')])]);
+  assert.strictEqual(hasVisibleText(loader), false, 'script 안 JS는 보이는 텍스트가 아님');
+  const span = makeEl('span', [makeText('Hello'), makeEl('script', [makeText('x')])]);
+  assert.strictEqual(hasVisibleText(span), true, '보이는 텍스트가 하나라도 있으면 true');
+  assert.strictEqual(hasVisibleText(makeEl('i', [])), false, '빈 요소');
+  assert.strictEqual(hasVisibleText(makeEl('span', [makeEl('b', [makeText('deep')])])), true, '중첩 텍스트 인식');
+});
+
+test('serializeRun: script만 품은 인라인 요소는 void로 강등 — JS 미노출 (faceplate-loader 회귀)', () => {
+  const fns = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText']);
+  const loader = makeEl('faceplate-loader', [makeText(' '), makeEl('script', [makeText('SML.load(["B0gCrsHjsR"]);')])]);
+  const { text, markers } = fns.serializeRun([{ kind: 'pair', el: loader }], () => false);
+  assert.strictEqual(text, '<faceplate-loader0/>');
+  assert.strictEqual(markers[0].kind, 'void');
+  assert.ok(text.indexOf('SML.load') === -1, 'JS 코드는 LLM에 노출 금지');
+});
+
+test('serializeRun: 보이는 텍스트 있는 요소 안의 script 자식은 void로 직렬화', () => {
+  const fns = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText']);
+  const a = makeEl('a', [makeText('Hello '), makeEl('script', [makeText('evil();')])]);
+  const { text, markers } = fns.serializeRun([{ kind: 'pair', el: a }], () => false);
+  assert.strictEqual(text, '<a0>Hello <script1/></a0>');
+  assert.strictEqual(markers[1].kind, 'void');
+  assert.ok(text.indexOf('evil') === -1);
+});
+
 // ── 헬퍼: p 안의 run을 추출·직렬화해 unit 구성 (실제 extractUnits 흐름 축소판) ──
 
 function buildUnit(fns, parent, isProtected) {
@@ -457,7 +507,7 @@ function buildUnit(fns, parent, isProtected) {
 
 function loadInjectFns(translatedNodes, unitUndoRecords) {
   return load(
-    ['collectRuns', 'isFullyTranslatedElement', 'serializeRun', 'normalizeWhitespace', 'parseMarkerString',
+    ['collectRuns', 'isFullyTranslatedElement', 'serializeRun', 'normalizeWhitespace', 'hasVisibleText', 'parseMarkerString',
      'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'injectUnit'],
     {
       console: silentConsole,
@@ -522,7 +572,7 @@ test('undoUnitTranslations: 원본 노드 실체가 원래 순서로 복원 + We
   const translatedNodes = new WeakSet();
   const records = [];
   const fns = load(
-    ['collectRuns', 'isFullyTranslatedElement', 'serializeRun', 'normalizeWhitespace', 'parseMarkerString',
+    ['collectRuns', 'isFullyTranslatedElement', 'serializeRun', 'normalizeWhitespace', 'hasVisibleText', 'parseMarkerString',
      'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'injectUnit', 'undoUnitTranslations'],
     {
       console: silentConsole,
@@ -556,7 +606,7 @@ test('undoUnitTranslations: 원본과 다른 중첩으로 재배치된 번역도
   const translatedNodes = new WeakSet();
   const records = [];
   const fns = load(
-    ['collectRuns', 'isFullyTranslatedElement', 'serializeRun', 'normalizeWhitespace', 'parseMarkerString',
+    ['collectRuns', 'isFullyTranslatedElement', 'serializeRun', 'normalizeWhitespace', 'hasVisibleText', 'parseMarkerString',
      'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'injectUnit', 'undoUnitTranslations'],
     {
       console: silentConsole,
