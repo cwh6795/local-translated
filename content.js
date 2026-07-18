@@ -164,6 +164,46 @@ function collectRuns(root, ctx) {
   return runs;
 }
 
+// ── 블록 단위 직렬화: 마커 태그 문자열 생성 ──────────────
+
+// HTML 렌더링이 인라인 줄바꿈을 스페이스로 취급하므로 표시 결과와 동치 —
+// 번호 라인 포맷의 "텍스트 내 줄바꿈" 파싱 깨짐도 함께 해소
+function normalizeWhitespace(s) {
+  return s.replace(/\s+/g, ' ');
+}
+
+// run을 LLM용 마커 문자열로 직렬화. 번호는 단위 안 등장 순서.
+// markers[n] = { kind, el } — 주입 시 번호로 원본 요소를 찾는 신원 정보
+function serializeRun(run, isProtected) {
+  const markers = [];
+  function serializeElement(el, kind) {
+    const n = markers.length;
+    const tag = el.tagName.toLowerCase();
+    if (kind === 'void') {
+      markers.push({ kind: 'void', el });
+      return '<' + tag + n + '/>';
+    }
+    // 텍스트 없는 pair(아이콘 <i> 등)는 void로 강등 — 빈 태그쌍은 모델이 자주 삼킴
+    if (normalizeWhitespace(el.textContent).trim() === '') {
+      markers.push({ kind: 'void', el });
+      return '<' + tag + n + '/>';
+    }
+    markers.push({ kind: 'pair', el });
+    let inner = '';
+    for (let child = el.firstChild; child; child = child.nextSibling) {
+      if (child.nodeType === 3) inner += normalizeWhitespace(child.textContent);
+      else if (child.nodeType === 1) inner += serializeElement(child, isProtected(child) ? 'void' : 'pair');
+    }
+    return '<' + tag + n + '>' + inner + '</' + tag + n + '>';
+  }
+  let text = '';
+  for (const item of run) {
+    if (item.kind === 'text') text += normalizeWhitespace(item.node.textContent);
+    else text += serializeElement(item.el, item.kind);
+  }
+  return { text, markers };
+}
+
 // ── 언어 감지 ────────────────────────────────────────────
 
 function detectLanguage(text) {

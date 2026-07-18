@@ -270,6 +270,62 @@ test('collectRuns: 과대 인라인 요소는 컨테이너로 강등', () => {
   assert.strictEqual(runs[1][0].node.textContent, 'HUGE');
 });
 
+test('normalizeWhitespace: 연속 공백/줄바꿈 → 스페이스 1개', () => {
+  const { normalizeWhitespace } = load(['normalizeWhitespace']);
+  assert.strictEqual(normalizeWhitespace('a  b\n\n c\td'), 'a b c d');
+});
+
+test('serializeRun: 마커 번호는 등장 순서, 속성 미포함, 텍스트 정규화', () => {
+  const { serializeRun, normalizeWhitespace } = load(['serializeRun', 'normalizeWhitespace']);
+  const a = makeEl('a', [makeText('here')], { href: '/docs' });
+  const b = makeEl('b', [makeText('more')]);
+  const run = [
+    { kind: 'text', node: makeText('Click ') },
+    { kind: 'pair', el: a },
+    { kind: 'text', node: makeText('\n  to see ') },
+    { kind: 'pair', el: b },
+    { kind: 'text', node: makeText('.') },
+  ];
+  const { text, markers } = serializeRun(run, () => false);
+  assert.strictEqual(text, 'Click <a0>here</a0> to see <b1>more</b1>.');
+  assert.strictEqual(markers.length, 2);
+  assert.strictEqual(markers[0].el, a, 'markers[0]은 원본 <a> 요소 참조');
+  assert.strictEqual(markers[1].el, b);
+});
+
+test('serializeRun: 보호 요소는 self-closing, 내용 미노출', () => {
+  const fns = load(['serializeRun', 'normalizeWhitespace']);
+  const code = makeEl('code', [makeText('npm install')]);
+  const run = [
+    { kind: 'text', node: makeText('Run ') },
+    { kind: 'void', el: code },
+    { kind: 'text', node: makeText(' now.') },
+  ];
+  const out = fns.serializeRun(run, () => false);
+  assert.strictEqual(out.text, 'Run <code0/> now.');
+  assert.ok(out.text.indexOf('npm install') === -1, '보호 내용은 LLM에 노출 금지');
+});
+
+test('serializeRun: 중첩 인라인 재귀 직렬화 + 내부 보호 요소', () => {
+  const fns = load(['serializeRun', 'normalizeWhitespace']);
+  const inner = makeEl('b', [makeText('the docs')]);
+  const codeEl = makeEl('code', [makeText('x')]);
+  const a = makeEl('a', [makeText('see '), inner, makeText(' and '), codeEl]);
+  const run = [{ kind: 'pair', el: a }];
+  const { text, markers } = fns.serializeRun(run, (el) => el.tagName === 'CODE');
+  assert.strictEqual(text, '<a0>see <b1>the docs</b1> and <code2/></a0>');
+  assert.strictEqual(markers[2].kind, 'void');
+});
+
+test('serializeRun: 텍스트 없는 pair 요소(아이콘 등)는 void로 자동 강등', () => {
+  const fns = load(['serializeRun', 'normalizeWhitespace']);
+  const icon = makeEl('i', []);
+  const run = [{ kind: 'pair', el: icon }, { kind: 'text', node: makeText(' Home') }];
+  const { text, markers } = fns.serializeRun(run, () => false);
+  assert.strictEqual(text, '<i0/> Home');
+  assert.strictEqual(markers[0].kind, 'void');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;
