@@ -124,6 +124,24 @@ test('effectiveMaxSegmentChars: 0=1500, 하한 300', () => {
   assert.strictEqual(effectiveMaxSegmentChars({ maxSegmentChars: 2000 }), 2000);
 });
 
+test('handleStartTranslate가 단위 파이프라인으로 배선됨 (문자열 수준)', () => {
+  assert.ok(src.includes("action: 'extract-units'"), 'extract-units 사용');
+  assert.ok(src.includes("action: 'inject-units'"), 'inject-units 사용');
+  assert.ok(src.includes("action: 'extract-fallback-nodes'"), '폴백 브리지 사용');
+  assert.ok(src.includes('nodeFallback'), 'nodeFallback 옵션 분기 존재');
+  assert.ok(!src.includes('settings.batchSize'), 'batchSize 참조 제거 (패킹으로 대체)');
+  assert.ok(src.includes('function translateItems('), '공용 번역 루프 존재');
+});
+
+test('시스템 프롬프트: 마커 규칙 포함 + N줄 재강조는 맨 끝 유지 (문자열 수준)', () => {
+  assert.ok(src.includes('self-closing'), '마커 규칙 문구 존재');
+  const promptStart = src.indexOf('You are a professional translator');
+  const markerRule = src.indexOf('Never add, drop, or renumber tags');
+  const critical = src.indexOf('CRITICAL: You MUST return exactly');
+  assert.ok(promptStart !== -1 && markerRule !== -1 && critical !== -1);
+  assert.ok(markerRule < critical, 'N줄 재강조(CRITICAL)가 프롬프트 맨 끝 (recency 효과 유지)');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

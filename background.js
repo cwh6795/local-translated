@@ -127,12 +127,12 @@ async function handleStartTranslate(tabId, incomingSettings) {
   chrome.tabs.sendMessage(tabId, { action: 'showProgress' }).catch(() => {});
 
   try {
-    // 1. content script에서 텍스트 노드 추출
+    // 1. content script에서 번역 단위 추출
     console.log(`[LM Translate Background] Starting translation for tab ${tabId}, mode: ${mergedSettings.translationMode}`);
-    const nodes = await chrome.tabs.sendMessage(tabId, { action: 'extract-nodes' });
-    console.log(`[LM Translate Background] Extracted ${nodes?.length || 0} text nodes`);
+    const units = await chrome.tabs.sendMessage(tabId, { action: 'extract-units' });
+    console.log(`[LM Translate Background] Extracted ${units?.length || 0} units`);
 
-    const extractResult = classifyExtractedNodes(nodes);
+    const extractResult = classifyExtractedNodes(units);
     if (extractResult !== 'ok') {
       console.log(`[LM Translate Background] extract-nodes result: ${extractResult} — sending error to popup`);
       await chrome.storage.local.remove('translationInProgress');
@@ -147,57 +147,53 @@ async function handleStartTranslate(tabId, incomingSettings) {
     }
 
     // 2. 언어 감지
-    const detectedLang = detectLanguage(nodes[0].text);
+    const detectedLang = detectLanguage(units[0].text);
     const effectiveLang = mergedSettings.sourceLang === 'auto' ? detectedLang : mergedSettings.sourceLang;
     console.log(`[LM Translate Background] Detected language: ${detectedLang}, effective: ${effectiveLang}`);
 
-    // 3. 번역 모드별 처리
-    const allTranslations = [];
+    // 3. 번역 (그룹 요청 + 누락 재요청)
+    const translations = await translateItems(units, mergedSettings, effectiveLang, abortController?.signal, tabId);
 
-    if (mergedSettings.translationMode === 'full') {
-      // Full mode: 전체 텍스트를 한 번에 요청
-      const allTexts = nodes.map((n) => n.text);
-      const rawResponse = await callLMStudioApi(allTexts, effectiveLang, mergedSettings, abortController?.signal);
+    // 4. 주입 — content가 단위별 검증 후 상태 반환
+    const results = [];
+    translations.forEach((translated, id) => results.push({ id, translated }));
+    console.log(`[LM Translate Background] Injecting ${results.length} units`);
+    const statuses = await chrome.tabs.sendMessage(tabId, { action: 'inject-units', results });
 
-      const { results, missing } = parseLineTranslations(rawResponse, nodes.length);
-
-      if (missing.length > 0) {
-        // 누락 감지 → Batch mode로 폴백
-        console.log(`[LM Translate Background] Full mode: ${missing.length} missing — falling back to batch mode`);
-        const batchSettings = { ...mergedSettings, translationMode: 'batch' };
-        const batchTranslations = await translateInBatches(nodes, batchSettings, effectiveLang, abortController?.signal, tabId);
-        allTranslations.push(...batchTranslations);
+    // 5. 마커 검증 실패 단위 회복
+    const invalidIds = (statuses || []).filter((s) => s.status === 'invalid').map((s) => s.id);
+    if (invalidIds.length > 0) {
+      console.log(`[LM Translate Background] ${invalidIds.length} units failed marker validation`);
+      if (mergedSettings.nodeFallback !== false) {
+        // 노드별 폴백: 실패 단위의 텍스트 노드를 legacy 경로로 번역·주입 (서식 100% 보존)
+        for (const unitId of invalidIds) {
+          const segs = await chrome.tabs.sendMessage(tabId, { action: 'extract-fallback-nodes', unitId });
+          if (!segs || segs.length === 0) continue;
+          const segSettings = { ...mergedSettings, translationMode: 'batch' };
+          const segTranslations = await translateItems(segs, segSettings, effectiveLang, abortController?.signal, tabId);
+          const legacy = [];
+          segTranslations.forEach((translation, id) => legacy.push({ id, translation }));
+          await chrome.tabs.sendMessage(tabId, { action: 'inject-translations', translations: legacy });
+        }
       } else {
-        nodes.forEach((node, i) => {
-          allTranslations.push({
-            id: node.id,
-            translation: results[i] || node.text,
-          });
-        });
+        // 옵션 OFF: 마커 벗긴 평문 주입 (번역은 살리고 해당 단위 서식만 포기)
+        const plainResults = invalidIds
+          .filter((id) => translations.has(id))
+          .map((id) => ({ id, translated: translations.get(id), plain: true }));
+        await chrome.tabs.sendMessage(tabId, { action: 'inject-units', results: plainResults });
       }
-    } else {
-      // Batch mode
-      const batchTranslations = await translateInBatches(nodes, mergedSettings, effectiveLang, abortController?.signal, tabId);
-      allTranslations.push(...batchTranslations);
     }
 
-    // 4. 번역 결과 주입
-    console.log(`[LM Translate Background] Injecting ${allTranslations.length} translations to content script`);
-    await chrome.tabs.sendMessage(tabId, {
-      action: 'inject-translations',
-      translations: allTranslations,
-    });
-
-    // 5. 완료 — 진행중 해제 + 완료 표시
+    // 6. 완료 — 진행중 해제 + 완료 표시
     await chrome.storage.local.remove('translationInProgress');
     await chrome.storage.local.set({
       translationDone: { tabId },
     });
     chrome.tabs.sendMessage(tabId, { action: 'hideProgress' }).catch(() => {});
-    console.log(`[LM Translate Background] Translation done, sending to popup: ${allTranslations.length} segments`);
+    console.log(`[LM Translate Background] Translation done, sending to popup: ${results.length} segments`);
     chrome.runtime.sendMessage({
       action: 'done',
-      segments: allTranslations.length,
+      segments: results.length,
     });
 
   } catch (err) {
@@ -259,49 +255,53 @@ function packUnits(units, limit) {
   return groups;
 }
 
-// ── 배치 번역 ────────────────────────────────────────────
+// ── 단위/세그먼트 공용 번역 루프 ─────────────────────────
+// items = [{id, text}] — 블록 단위든 폴백 노드 세그먼트든 동일하게 처리.
+// 그룹 요청 → 라인 파싱 → id별 수집, 누락분은 1회 재패킹 재요청.
+// 반환 Map에 없는 id = 재시도까지 실패 (원문 유지가 올바른 처리)
 
-async function translateInBatches(nodes, settings, effectiveLang, signal, tabId) {
-  const allTranslations = [];
-  const batches = [];
+async function translateItems(items, settings, effectiveLang, signal, tabId) {
+  const limit = effectiveMaxSegmentChars(settings);
+  const translations = new Map();
 
-  for (let i = 0; i < nodes.length; i += settings.batchSize) {
-    batches.push(nodes.slice(i, i + settings.batchSize));
-  }
-
-  for (let i = 0; i < batches.length; i++) {
-    const batch = batches[i];
-    const batchTexts = batch.map((n) => n.text);
-
-    const rawResponse = await callLMStudioApi(batchTexts, effectiveLang, settings, signal);
-    const { results, missing } = parseLineTranslations(rawResponse, batch.length);
-
-    batch.forEach((node, j) => {
-      allTranslations.push({
-        id: node.id,
-        translation: results[j] || node.text, // 누락 시 원문 유지
+  async function requestGroups(groups, phase) {
+    let done = 0;
+    for (let i = 0; i < groups.length; i++) {
+      const group = groups[i];
+      const rawResponse = await callLMStudioApi(group.map((u) => u.text), effectiveLang, settings, signal);
+      const { results } = parseLineTranslations(rawResponse, group.length);
+      group.forEach((u, j) => {
+        if (results[j] !== undefined) translations.set(u.id, results[j]);
       });
-    });
-
-    // 진행률 보고: popup + content script (페이지 progress bar)
-    const completed = Math.min((i + 1) * settings.batchSize, nodes.length);
-    const pct = Math.round((completed / nodes.length) * 100);
-    console.log(`[LM Translate Background] Progress: ${pct}% (${completed}/${nodes.length}), batch ${i + 1}/${batches.length}`);
-    chrome.runtime.sendMessage({
-      action: 'progress',
-      current: completed,
-      total: nodes.length,
-      segment: `${i + 1}/${batches.length} 배치 완료`,
-    });
-    // 페이지 하단 progress bar 업데이트 (content script로 전송)
-    chrome.tabs.sendMessage(tabId, {
-      action: 'setProgress',
-      percent: pct,
-      text: `${i + 1}/${batches.length} 배치 완료`,
-    }).catch(() => {}); // content script가 없으면 silently ignore
+      done += group.length;
+      if (phase === 'main') {
+        const pct = Math.round((done / items.length) * 100);
+        chrome.runtime.sendMessage({
+          action: 'progress',
+          current: done,
+          total: items.length,
+          segment: `${i + 1}/${groups.length} 요청 완료`,
+        });
+        chrome.tabs.sendMessage(tabId, {
+          action: 'setProgress',
+          percent: pct,
+          text: `${i + 1}/${groups.length} 요청 완료`,
+        }).catch(() => {});
+      }
+    }
   }
 
-  return allTranslations;
+  const groups = settings.translationMode === 'full' ? [items] : packUnits(items, limit);
+  await requestGroups(groups, 'main');
+
+  // 단위별 회복 1단계: 응답 누락분만 재패킹해 재요청 (full이어도 batch식으로)
+  const missing = items.filter((u) => !translations.has(u.id));
+  if (missing.length > 0) {
+    console.log(`[LM Translate Background] ${missing.length} items missing — retrying once`);
+    await requestGroups(packUnits(missing, limit), 'retry');
+  }
+
+  return translations;
 }
 
 // ── LM Studio API 호출 ──────────────────────────────────
@@ -336,7 +336,7 @@ async function callLMStudioApi(texts, sourceLang, settings, userSignal) {
         role: 'system',
         content: `You are a professional translator. Translate the following numbered text strings to Korean${sourceLangLabel}.
 
-Translate naturally, the way a native Korean speaker would write it — not a literal word-for-word conversion. Preserve HTML tags inside strings.
+Translate naturally, the way a native Korean speaker would write it — not a literal word-for-word conversion. Strings may contain numbered tags like <a0>…</a0> or <b1>…</b1>, and self-closing placeholders like <code2/> or <img3/>. Keep every tag pair in your translation, wrapped around the words that correspond to its original content. Keep self-closing placeholders where they naturally belong in the translated sentence. Never add, drop, or renumber tags.
 
 Return the translations in the EXACT same format: one line per input string, with the same index and colon prefix. If a string cannot be translated, repeat the original text.
 
