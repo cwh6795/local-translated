@@ -387,6 +387,47 @@ test('splitOversizedTextItems: 과대 텍스트 아이템만 doSplit으로 교�
   assert.strictEqual(out.map((i) => i.node.textContent).join(''), 'small' + 'X'.repeat(250));
 });
 
+test('parseMarkerString: 정상 파싱 — 어순 교차/중첩/void', () => {
+  const { parseMarkerString } = load(['parseMarkerString']);
+  const tree = parseMarkerString('<b1>자세한 내용</b1>을 보려면 <a0>여기</a0>를 <code2/> 클릭.');
+  assert.ok(tree, '파싱 성공해야 함');
+  assert.strictEqual(tree.children.length, 6);
+  assert.strictEqual(tree.children[0].kind, 'pair');
+  assert.strictEqual(tree.children[0].num, 1, '등장 순서가 아니라 태그의 번호');
+  assert.strictEqual(tree.children[0].children[0].text, '자세한 내용');
+  assert.strictEqual(tree.children[4].kind, 'void');
+  assert.strictEqual(tree.children[4].num, 2);
+});
+
+test('parseMarkerString: 닫힘 누락/교차 중첩은 null', () => {
+  const { parseMarkerString } = load(['parseMarkerString']);
+  assert.strictEqual(parseMarkerString('<a0>열림만'), null, '닫힘 누락');
+  assert.strictEqual(parseMarkerString('<a0>x<b1>y</a0>z</b1>'), null, '교차 중첩');
+  assert.strictEqual(parseMarkerString('짝 없는 닫힘</a0>'), null);
+});
+
+test('validateAgainstMarkers: 기대 마커 정확히 1회씩 → true', () => {
+  const fns = load(['parseMarkerString', 'validateAgainstMarkers']);
+  const markers = [{ kind: 'pair', el: {} }, { kind: 'pair', el: {} }, { kind: 'void', el: {} }];
+  const tree = fns.parseMarkerString('<b1>둘</b1> 다음 <a0>하나</a0> 그리고 <code2/>');
+  assert.strictEqual(fns.validateAgainstMarkers(tree, markers), true);
+});
+
+test('validateAgainstMarkers: 누락/중복/미지 번호/kind 불일치 → false', () => {
+  const fns = load(['parseMarkerString', 'validateAgainstMarkers']);
+  const markers = [{ kind: 'pair', el: {} }, { kind: 'void', el: {} }];
+  assert.strictEqual(fns.validateAgainstMarkers(fns.parseMarkerString('<a0>only</a0>'), markers), false, '1번 누락');
+  assert.strictEqual(fns.validateAgainstMarkers(fns.parseMarkerString('<a0>x</a0><a0>y</a0><img1/>'), markers), false, '0번 중복');
+  assert.strictEqual(fns.validateAgainstMarkers(fns.parseMarkerString('<a0>x</a0><img1/><b9>?</b9>'), markers), false, '미지 번호');
+  assert.strictEqual(fns.validateAgainstMarkers(fns.parseMarkerString('<a0>x</a0><img1>y</img1>'), markers), false, 'void가 pair로 옴');
+});
+
+test('stripMarkers: 마커만 제거하고 텍스트 보존', () => {
+  const { stripMarkers } = load(['stripMarkers']);
+  assert.strictEqual(stripMarkers('<b1>자세한 내용</b1>을 <a0>여기</a0>서 <code2/> 확인'),
+    '자세한 내용을 여기서  확인');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

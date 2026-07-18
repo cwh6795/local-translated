@@ -260,6 +260,64 @@ function cutRun(run, maxLen, measure) {
   return pieces;
 }
 
+// ── 번역 응답 마커 파싱/검증 ─────────────────────────────
+
+// LLM 응답의 마커 문자열을 트리로 파싱. 문법: <tagN>…</tagN> | <tagN/>
+// (ASCII만 사용 — Safari 정규식 CJK 클래스 금지 이슈와 무관)
+// 짝 안 맞음/교차 중첩이면 null — 검증 실패로 취급돼 DOM을 건드리지 않게 됨
+function parseMarkerString(text) {
+  const re = /<(\/?)([a-z]+)([0-9]+)(\/?)>/g;
+  const root = { children: [] };
+  const stack = [root];
+  let last = 0;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const top = stack[stack.length - 1];
+    if (m.index > last) top.children.push({ kind: 'text', text: text.slice(last, m.index) });
+    last = re.lastIndex;
+    const closing = m[1] === '/';
+    const selfClosing = m[4] === '/';
+    const tag = m[2];
+    const num = parseInt(m[3], 10);
+    if (selfClosing) {
+      top.children.push({ kind: 'void', tag, num });
+    } else if (closing) {
+      const open = stack.pop();
+      if (stack.length === 0 || open.tag !== tag || open.num !== num) return null; // 짝/교차 오류
+    } else {
+      const node = { kind: 'pair', tag, num, children: [] };
+      top.children.push(node);
+      stack.push(node);
+    }
+  }
+  if (stack.length !== 1) return null; // 닫힘 누락
+  if (last < text.length) root.children.push({ kind: 'text', text: text.slice(last) });
+  return root;
+}
+
+// 기대 마커(직렬화 시 기록) 대비 응답 트리 검증 — 각 번호 정확히 1회, kind 일치
+function validateAgainstMarkers(tree, markers) {
+  if (!tree) return false;
+  const seen = new Array(markers.length).fill(0);
+  let ok = true;
+  function walk(children) {
+    for (const c of children) {
+      if (c.kind === 'text') continue;
+      if (c.num < 0 || c.num >= markers.length || markers[c.num].kind !== c.kind) { ok = false; return; }
+      seen[c.num]++;
+      if (c.kind === 'pair') walk(c.children);
+      if (!ok) return;
+    }
+  }
+  walk(tree.children);
+  return ok && seen.every((n) => n === 1);
+}
+
+// 마커 토큰만 제거한 평문 — nodeFallback OFF 시 서식 포기 주입용
+function stripMarkers(text) {
+  return text.replace(/<\/?[a-z]+[0-9]+\/?>/g, '');
+}
+
 // ── 언어 감지 ────────────────────────────────────────────
 
 function detectLanguage(text) {
