@@ -165,12 +165,15 @@ async function handleStartTranslate(tabId, incomingSettings) {
     if (invalidIds.length > 0) {
       console.log(`[LM Translate Background] ${invalidIds.length} units failed marker validation`);
       if (mergedSettings.nodeFallback !== false) {
-        // 노드별 폴백: 실패 단위의 텍스트 노드를 legacy 경로로 번역·주입 (서식 100% 보존)
+        // 노드별 폴백: 실패 단위들의 텍스트 노드를 모아 한 번의 번역 패스로 처리 (서식 100% 보존)
+        const allSegs = [];
         for (const unitId of invalidIds) {
           const segs = await chrome.tabs.sendMessage(tabId, { action: 'extract-fallback-nodes', unitId });
-          if (!segs || segs.length === 0) continue;
+          if (segs && segs.length > 0) allSegs.push(...segs);
+        }
+        if (allSegs.length > 0) {
           const segSettings = { ...mergedSettings, translationMode: 'batch' };
-          const segTranslations = await translateItems(segs, segSettings, effectiveLang, abortController?.signal, tabId);
+          const segTranslations = await translateItems(allSegs, segSettings, effectiveLang, abortController?.signal, tabId, true);
           const legacy = [];
           segTranslations.forEach((translation, id) => legacy.push({ id, translation }));
           await chrome.tabs.sendMessage(tabId, { action: 'inject-translations', translations: legacy });
@@ -259,8 +262,9 @@ function packUnits(units, limit) {
 // items = [{id, text}] — 블록 단위든 폴백 노드 세그먼트든 동일하게 처리.
 // 그룹 요청 → 라인 파싱 → id별 수집, 누락분은 1회 재패킹 재요청.
 // 반환 Map에 없는 id = 재시도까지 실패 (원문 유지가 올바른 처리)
+// silent=true: 진행률 보고 생략 (폴백/회복 라운드에서 메인 진행률 역행 방지)
 
-async function translateItems(items, settings, effectiveLang, signal, tabId) {
+async function translateItems(items, settings, effectiveLang, signal, tabId, silent) {
   const limit = effectiveMaxSegmentChars(settings);
   const translations = new Map();
 
@@ -271,10 +275,10 @@ async function translateItems(items, settings, effectiveLang, signal, tabId) {
       const rawResponse = await callLMStudioApi(group.map((u) => u.text), effectiveLang, settings, signal);
       const { results } = parseLineTranslations(rawResponse, group.length);
       group.forEach((u, j) => {
-        if (results[j] !== undefined) translations.set(u.id, results[j]);
+        if (results[j] !== undefined && results[j].trim() !== '') translations.set(u.id, results[j]);
       });
       done += group.length;
-      if (phase === 'main') {
+      if (phase === 'main' && !silent) {
         const pct = Math.round((done / items.length) * 100);
         chrome.runtime.sendMessage({
           action: 'progress',

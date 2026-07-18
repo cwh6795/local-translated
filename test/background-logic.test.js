@@ -142,6 +142,15 @@ test('시스템 프롬프트: 마커 규칙 포함 + N줄 재강조는 맨 끝 �
   assert.ok(markerRule < critical, 'N줄 재강조(CRITICAL)가 프롬프트 맨 끝 (recency 효과 유지)');
 });
 
+test('배치 폴백 + silent 회복 배선 (문자열 수준)', () => {
+  assert.ok(src.includes('function translateItems(items, settings, effectiveLang, signal, tabId, silent)'),
+    'translateItems가 6번째 인자 silent를 받아야 함');
+  assert.ok(src.includes("phase === 'main' && !silent"),
+    'silent일 때 진행률 보고를 생략해야 함 (회복 라운드 진행률 역행 방지)');
+  assert.ok(src.includes("results[j].trim() !== ''"),
+    '빈 줄 번역은 누락으로 취급해야 함');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

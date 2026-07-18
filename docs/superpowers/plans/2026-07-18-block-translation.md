@@ -1558,6 +1558,8 @@ EOF
 )"
 ```
 
+**Amendment (Task 8 리뷰 반영, 사용자 승인):** 폴백 재요청은 실패 단위들의 세그먼트를 모아 단일 `translateItems` 패스로 처리하고, `translateItems`는 6번째 인자 `silent`를 받아 회복 라운드의 진행률 보고를 생략한다. 빈 문자열 번역은 누락으로 취급한다.
+
 ---
 
 ### Task 9: popup — batchSize 은퇴, maxSegmentChars/nodeFallback 추가
