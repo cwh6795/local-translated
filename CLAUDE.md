@@ -68,14 +68,14 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 
 ## 번역 파이프라인
 
-1. `content.js#extractTextNodes()` — TreeWalker로 `SCRIPT/STYLE/NOSCRIPT/PRE/CODE/TEXTAREA/INPUT/BUTTON/SELECT/IFRAME` 제외, `translate="no"` 제외, 안 보이는 요소 제외, 1500자 넘으면 문단 단위로 분할. 각 노드에 `trans_<id>_<random>` ID 부여, `originalMap`에 원본 저장(Undo용)
+1. `content.js#extractTextNodes()` — TreeWalker로 `SCRIPT/STYLE/NOSCRIPT/PRE/CODE/TEXTAREA/INPUT/BUTTON/SELECT/IFRAME` 제외, `translate="no"` 제외, 안 보이는 요소 제외, 1500자 넘으면 `splitLongText()`로 무손실 분할(`parts.join('') === 원문` 보장, 공백/줄바꿈 조각은 번역 세그먼트에서 제외). 분할 조각들은 같은 텍스트 노드를 참조하며 `parts`/`partIndex`/`originalFull`을 함께 `originalMap`에 저장 — 주입 시 재조립과 Undo 전문 복원에 사용. 각 세그먼트에 `trans_<id>_<random>` ID 부여
 2. `background.js#detectLanguage()` — 첫 노드 텍스트로 휴리스틱 언어 감지(유니코드 범위 비율). `sourceLang: 'auto'`일 때만 사용
 3. 번역 모드:
    - **batch**: `settings.batchSize`(기본 3)개씩 묶어서 순차 요청, 배치마다 progress 보고
    - **full**: 전체 텍스트를 한 번에 요청. 인덱스 누락 감지되면 자동으로 batch mode로 폴백(전체 재시도, 처음 시도한 full 요청은 버려짐 — 알려진 비효율, 아래 "알려진 이슈" 참고)
 4. `background.js#callLMStudioApi()` — LM Studio `/v1/chat/completions` 호출. 번호 매긴 라인 포맷(`0: text\n1: text...`) 사용 — JSON 배열/객체보다 약한 모델에서 안정적이고, 인덱스별 누락 감지가 쉬움
 5. `background.js#parseLineTranslations()` — 응답을 라인 파싱, 누락 인덱스 수집. markdown 코드펜스(` ``` `) 자동 제거
-6. `content.js#injectTranslations()` — `id`로 원본 노드 찾아 `textContent` 교체. SPA에서 노드가 이미 DOM에서 빠졌으면(`!node.isConnected`) 스킵
+6. `content.js#injectTranslations()` — `id`로 원본 노드 찾아 `textContent` 교체. SPA에서 노드가 이미 DOM에서 빠졌으면(`!node.isConnected`) 스킵. **분할 노드는 조각별로 바로 쓰면 서로 덮어쓰므로**(같은 노드 참조) `pendingSplits`에 노드 단위로 모았다가 `reassembleParts()`로 한 번에 재조립해서 기록 — 누락 조각은 원문 유지, 원문 조각 끝 공백(구분자)은 번역 뒤에 복원
 
 ### 시스템 프롬프트 설계 (중요 — 건드릴 때 주의)
 
@@ -127,13 +127,14 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 - **정규식 문자 클래스에 CJK/한글 유니코드 범위를 넣으면 Safari가 `Invalid regular expression`을 던짐.** `countUnicodeRange()`처럼 `charCodeAt` 순회로 직접 범위 비교하는 방식으로 우회함 (`background.js`, `content.js` 둘 다 동일 로직 중복 존재 — 리팩터링 시 공유 모듈로 뺄 수 있으면 좋음)
 - **background script는 감싸는 HTML 문서 없이 로드하면 charset이 Latin-1로 기본 설정됨** (위 "왜 background.html로 감쌌는가" 참고)
 - `AbortSignal.any()`는 비교적 최근 API — 구버전 Safari 대응 폴백이 `combineSignals()`에 들어있음 (검증 안 됨, 실제 구버전에서 테스트 필요)
+- **content script가 없는 탭에 `chrome.tabs.sendMessage`를 보내면 Safari는 reject하지 않고 `undefined`로 resolve함** (Chrome은 reject). 그래서 `file://` 페이지(manifest matches가 http/https뿐이라 미주입)에서 번역하면 에러가 아니라 "응답 없음"처럼 보임 — `background.js#classifyExtractedNodes()`가 `undefined`(미주입)와 빈 배열(텍스트 없음)을 구분해서 각각 다른 안내 메시지를 냄
 
 ## 알려진 이슈 / 미해결
 
 - **Full mode 인덱스 누락 시 전체 재시도**: 단 하나만 누락돼도 처음 시도한 full 요청을 통째로 버리고 batch mode로 처음부터 다시 돎. 부분 재요청(누락된 인덱스만 다시 묻기)으로 최적화 여지 있음
 - **취소 완료 메시지가 에러 UI로 표시됨**: `'번역이 취소되었습니다.'`가 `action: 'error'` + 빨간 에러박스로 뜸. 사용자가 직접 취소한 건데 에러처럼 보임 — 별도 상태(success 스타일)로 분리하면 UX 개선됨
 - **Cancel 버튼에 중복클릭 방지 가드 없음**: `btnUndo`는 `disabled` 체크가 있는데 `btnCancel`은 없음. 기능적으로는 무해(background의 `cancelCurrentTranslation()`이 idempotent)하지만 스타일 불일치
-- **자동 테스트 없음**: Safari Web Extension이라 Playwright 등 자동화 어려움. 현재는 Safari 개발자 메뉴에서 수동 리로드 + `test-page.html`로 수동 확인만 하고 있음
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. `test/content-logic.test.js`가 분할/재조립/Undo 순수 로직을 커버 — repo 루트에서 `osascript -l JavaScript test/content-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). content.js 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 
 ## 커밋 컨벤션

@@ -213,14 +213,19 @@ function extractTextNodes() {
     const node = walker.currentNode;
     const text = node.textContent.trim();
 
-    // 너무 긴 텍스트는 잘라서 배치
+    // 너무 긴 텍스트는 잘라서 배치 — 조각들은 같은 노드를 참조하므로
+    // 주입 시 injectTranslations가 노드 단위로 모아 한 번에 재조립한다
     if (text.length > CONFIG.MAX_TEXT_LENGTH) {
       const parts = splitLongText(text);
-      parts.forEach((part) => {
+      parts.forEach((part, partIndex) => {
+        if (/^\s*$/.test(part)) return; // 공백/줄바꿈 조각은 번역 대상 아님 (재조립 시 원문 유지)
         nodes.push({
           id: `trans_${translationId}_${Math.random().toString(36).slice(2, 8)}`,
           text: part,
           node: node,
+          parts: parts,
+          partIndex: partIndex,
+          originalFull: text,
         });
       });
     } else {
@@ -232,9 +237,9 @@ function extractTextNodes() {
     }
   }
 
-  // 원본 저장
-  nodes.forEach(({ id, text, node }) => {
-    originalMap.set(id, { node, originalText: text });
+  // 원본 저장 (분할 노드는 parts/partIndex/originalFull 포함 — 재조립·Undo용)
+  nodes.forEach(({ id, text, node, parts, partIndex, originalFull }) => {
+    originalMap.set(id, { node, originalText: text, parts, partIndex, originalFull });
   });
 
   return nodes;
@@ -259,10 +264,15 @@ function splitLongText(text) {
       if (current) parts.push(current);
       current = p;
       while (current.length > maxLen) {
-        let cut = current.lastIndexOf(' ', maxLen);
-        if (cut === -1) cut = maxLen;
-        parts.push(current.slice(0, cut));
-        current = current.slice(cut).trimStart();
+        const cut = current.lastIndexOf(' ', maxLen);
+        if (cut === -1) {
+          parts.push(current.slice(0, maxLen));
+          current = current.slice(maxLen);
+        } else {
+          // 공백을 조각 끝에 포함 — parts.join('') === 원문이어야 재조립이 무손실
+          parts.push(current.slice(0, cut + 1));
+          current = current.slice(cut + 1);
+        }
       }
     }
   }
@@ -277,6 +287,10 @@ function injectTranslations(translations) {
   console.log('---');
 
   let injected = 0, notFound = 0, disconnected = 0;
+
+  // 분할 노드(여러 조각이 같은 노드를 참조)는 조각별로 바로 쓰면 서로 덮어씀 —
+  // 노드 단위로 모았다가 아래에서 한 번만 재조립해서 기록
+  const pendingSplits = new Map(); // node → { parts, translated: [], firstId }
 
   translations.forEach(({ id, translation }) => {
     const entry = originalMap.get(id);
@@ -295,24 +309,65 @@ function injectTranslations(translations) {
       return;
     }
 
+    if (entry.parts) {
+      let pending = pendingSplits.get(node);
+      if (!pending) {
+        pending = { parts: entry.parts, translated: [], firstId: id };
+        pendingSplits.set(node, pending);
+      }
+      pending.translated[entry.partIndex] = translation;
+      return;
+    }
+
     try {
       node.textContent = translation;
-      // text node는 dataset이 없음 — parent element에 플래그 설정
-      if (node.nodeType === Node.TEXT_NODE && node.parentElement) {
-        node.parentElement.dataset.originalId = id;
-        node.parentElement.dataset.translated = 'true';
-      } else {
-        node.dataset.translated = 'true';
-        node.dataset.originalId = id;
-      }
+      markTranslated(node, id);
       injected++;
     } catch (err) {
       console.error(`[LM Translate] INJECT FAILED — ${id}, nodeType=${node.nodeType}, text="${(node.textContent||'').slice(0,30)}", error=${err.message}`);
     }
   });
 
+  pendingSplits.forEach((pending, node) => {
+    try {
+      node.textContent = reassembleParts(pending.parts, pending.translated);
+      markTranslated(node, pending.firstId);
+      injected++;
+    } catch (err) {
+      console.error(`[LM Translate] INJECT FAILED (split) — ${pending.firstId}, error=${err.message}`);
+    }
+  });
+
   console.log(`[LM Translate] injectTranslations END: ${injected} injected, ${notFound} notFound, ${disconnected} disconnected`);
   console.log('---');
+}
+
+// text node는 dataset이 없음 — parent element에 플래그 설정
+function markTranslated(node, id) {
+  if (node.nodeType === Node.TEXT_NODE && node.parentElement) {
+    node.parentElement.dataset.originalId = id;
+    node.parentElement.dataset.translated = 'true';
+  } else {
+    node.dataset.translated = 'true';
+    node.dataset.originalId = id;
+  }
+}
+
+// 분할 조각 재조립: 번역이 도착한 조각은 번역으로, 나머지(공백 조각 포함)는 원문 유지.
+// 파싱 단계에서 번역이 trim되므로, 원문 조각 끝의 공백(단어/문단 구분자)을 번역 뒤에 복원
+function reassembleParts(originalParts, translatedParts) {
+  let out = '';
+  for (let i = 0; i < originalParts.length; i++) {
+    const orig = originalParts[i];
+    const t = translatedParts[i];
+    if (t === undefined) {
+      out += orig;
+      continue;
+    }
+    const trail = orig.match(/\s+$/);
+    out += trail ? t + trail[0] : t;
+  }
+  return out;
 }
 
 // ── Undo ─────────────────────────────────────────────────
@@ -321,10 +376,12 @@ function undoTranslation() {
   let count = 0;
 
   originalMap.forEach((entry, id) => {
-    const { node, originalText } = entry;
+    const { node, originalText, originalFull } = entry;
 
     if (node && node.isConnected) {
-      node.textContent = originalText;
+      // 분할 노드는 조각(originalText)이 아니라 원문 전체(originalFull)를 복원
+      // (같은 노드에 조각 수만큼 반복 기록되지만 같은 값이라 무해)
+      node.textContent = originalFull !== undefined ? originalFull : originalText;
     }
 
     if (node && node.dataset) {
@@ -379,7 +436,8 @@ function setupMessageHandler() {
         console.log('[LM Translate] extract-nodes requested');
         const nodes = extractTextNodes();
         console.log(`[LM Translate] extracted ${nodes.length} text nodes`);
-        sendResponse(nodes);
+        // background에는 id/text만 필요 — DOM 노드 참조 등은 직렬화에서 제외
+        sendResponse(nodes.map(({ id, text }) => ({ id, text })));
         return false;
 
       case 'inject-translations':

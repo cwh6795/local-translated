@@ -128,13 +128,16 @@ async function handleStartTranslate(tabId, incomingSettings) {
     const nodes = await chrome.tabs.sendMessage(tabId, { action: 'extract-nodes' });
     console.log(`[LM Translate Background] Extracted ${nodes?.length || 0} text nodes`);
 
-    if (!nodes || nodes.length === 0) {
-      console.log('[LM Translate Background] No text nodes found — sending error to popup');
+    const extractResult = classifyExtractedNodes(nodes);
+    if (extractResult !== 'ok') {
+      console.log(`[LM Translate Background] extract-nodes result: ${extractResult} — sending error to popup`);
       await chrome.storage.local.remove('translationInProgress');
       await chrome.storage.local.remove('translationDone');
       chrome.runtime.sendMessage({
         action: 'error',
-        message: '번역할 텍스트가 없습니다.',
+        message: extractResult === 'unreachable'
+          ? '이 페이지에서는 번역할 수 없습니다. (http/https 페이지에서만 동작 — file://나 브라우저 내장 페이지는 불가)'
+          : '번역할 텍스트가 없습니다.',
       });
       return;
     }
@@ -212,6 +215,17 @@ async function handleStartTranslate(tabId, incomingSettings) {
       });
     }
   }
+}
+
+// ── extract-nodes 응답 분류 ──────────────────────────────
+// Safari는 content script가 주입되지 않은 탭(file://, 브라우저 내장 페이지 등)에
+// chrome.tabs.sendMessage를 보내면 reject하지 않고 undefined로 resolve함 —
+// "번역할 텍스트 없음"과 구분해야 사용자 안내가 정확해짐
+
+function classifyExtractedNodes(nodes) {
+  if (!nodes) return 'unreachable'; // content script 미주입
+  if (nodes.length === 0) return 'empty'; // 진짜로 번역할 텍스트가 없음
+  return 'ok';
 }
 
 // ── 배치 번역 ────────────────────────────────────────────

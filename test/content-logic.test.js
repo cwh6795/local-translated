@@ -1,0 +1,282 @@
+/**
+ * content.js 순수 로직 테스트 (긴 텍스트 분할 → 재조립 → Undo)
+ *
+ * 실행 (repo 루트에서):
+ *   osascript -l JavaScript test/content-logic.test.js   ← macOS 내장 JavaScriptCore (Safari와 동일 엔진)
+ *   node test/content-logic.test.js                      ← node가 설치돼 있다면 이것도 가능
+ *
+ * content.js는 브라우저 전용(content script)이라 require 불가 —
+ * 소스에서 함수를 텍스트로 추출해 스텁(chrome/Node/console)과 함께 평가한다.
+ * 함수 추출은 "function <이름>(...)"부터 컬럼 0의 "}"까지를 잘라내는 방식이므로,
+ * content.js의 함수들은 최상위 선언 + 닫는 중괄호가 줄 맨 앞이어야 한다 (현재 컨벤션 그대로).
+ */
+
+'use strict';
+
+// ── 런타임 셔틀 (node / osascript JXA 겸용) ──────────────
+
+let readContentJs, exitWith;
+if (typeof require === 'function') {
+  const fs = require('fs');
+  const path = require('path');
+  readContentJs = () => fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
+  exitWith = (code) => process.exit(code);
+} else {
+  // osascript -l JavaScript — repo 루트에서 실행해야 content.js를 찾음
+  ObjC.import('Foundation');
+  readContentJs = () => {
+    const cwd = $.NSFileManager.defaultManager.currentDirectoryPath.js;
+    const s = $.NSString.stringWithContentsOfFileEncodingError(
+      cwd + '/content.js', $.NSUTF8StringEncoding, null);
+    if (!s || !s.js) throw new Error('content.js를 읽을 수 없음 — repo 루트에서 실행했는지 확인');
+    return s.js;
+  };
+  exitWith = (code) => { if (code) throw new Error('TESTS FAILED'); };
+}
+
+const assert = {
+  ok(v, msg) { if (!v) throw new Error(msg || 'assert.ok failed'); },
+  strictEqual(a, b, msg) {
+    if (a !== b) {
+      const show = (x) => typeof x === 'string' ? JSON.stringify(x.length > 80 ? x.slice(0, 80) + '…' : x) : String(x);
+      throw new Error(`${msg || 'not strictly equal'} — actual: ${show(a)}, expected: ${show(b)}`);
+    }
+  },
+};
+
+const src = readContentJs();
+
+// ── 함수 추출 유틸 ───────────────────────────────────────
+
+function extract(name) {
+  const m = src.match(new RegExp('function ' + name + '\\([\\s\\S]*?\\n\\}'));
+  return m ? m[0] : null;
+}
+
+// names의 함수들을 추출해 injected 스코프에서 평가하고 함수 객체로 돌려준다.
+// optionalNames는 아직 없으면 건너뜀 (RED 단계에서 미구현 함수 허용용).
+function load(names, injected = {}, optionalNames = []) {
+  const sources = [];
+  for (const n of names) {
+    const s = extract(n);
+    assert.ok(s, `content.js에 function ${n}이(가) 없음 (미구현?)`);
+    sources.push(s);
+  }
+  const present = [];
+  for (const n of optionalNames) {
+    const s = extract(n);
+    if (s) { sources.push(s); present.push(n); }
+  }
+  const keys = Object.keys(injected);
+  const body = sources.join('\n') + '\nreturn { ' + names.concat(present).join(', ') + ' };';
+  return new Function(...keys, body)(...keys.map((k) => injected[k]));
+}
+
+// ── 스텁 ─────────────────────────────────────────────────
+
+const silentConsole = { log() {}, warn() {}, error() {} };
+const NodeStub = { TEXT_NODE: 3 };
+const chromeStub = { storage: { local: { remove() {} } } };
+
+function makeFakeTextNode(text) {
+  return {
+    nodeType: 3,
+    isConnected: true,
+    textContent: text,
+    parentElement: { dataset: {} },
+  };
+}
+
+// extractTextNodes()의 긴 텍스트 분할 분기와 동일한 규칙으로
+// originalMap 엔트리를 구성한다 (content.js 쪽 구현과 맞춰서 유지할 것)
+function buildSplitEntries(splitLongText, node, fullText) {
+  const parts = splitLongText(fullText);
+  const entries = [];
+  parts.forEach((part, partIndex) => {
+    if (/^\s*$/.test(part)) return; // 공백 조각은 번역 세그먼트가 아님
+    entries.push({
+      id: `t_${partIndex}`,
+      text: part,
+      node,
+      parts,
+      partIndex,
+      originalFull: fullText,
+    });
+  });
+  return entries;
+}
+
+function fillOriginalMap(originalMap, entries) {
+  entries.forEach(({ id, text, node, parts, partIndex, originalFull }) => {
+    originalMap.set(id, { node, originalText: text, parts, partIndex, originalFull });
+  });
+}
+
+// ── 테스트 러너 ──────────────────────────────────────────
+
+const tests = [];
+function test(name, fn) { tests.push({ name, fn }); }
+
+// ── splitLongText: 무손실 분할 (round-trip) ──────────────
+
+const MAX = 1500; // CONFIG.MAX_TEXT_LENGTH와 동일해야 함
+
+test('splitLongText: 문단(\\n) 경계 분할 후 join하면 원문과 일치', () => {
+  const { splitLongText } = load(['splitLongText'], { CONFIG: { MAX_TEXT_LENGTH: MAX } });
+  const text = 'A'.repeat(900) + '\n\n' + 'B'.repeat(900) + '\n' + 'C'.repeat(400);
+  const parts = splitLongText(text);
+  assert.ok(parts.length > 1, '분할이 일어나야 함');
+  assert.strictEqual(parts.join(''), text, '조각을 이어붙이면 원문이 복원돼야 함');
+});
+
+test('splitLongText: 공백 위치 강제 분할도 무손실이어야 함 (단어 사이 공백 유실 금지)', () => {
+  const { splitLongText } = load(['splitLongText'], { CONFIG: { MAX_TEXT_LENGTH: MAX } });
+  const text = ('word '.repeat(800)).trim(); // 3999자, 줄바꿈 없음 → 공백 위치에서 강제 분할
+  const parts = splitLongText(text);
+  assert.ok(parts.length > 1, '분할이 일어나야 함');
+  assert.strictEqual(parts.join(''), text, '강제 분할 시에도 공백이 유실되면 안 됨');
+});
+
+test('splitLongText: 공백 없는 초장문도 무손실 + 조각 크기 상한', () => {
+  const { splitLongText } = load(['splitLongText'], { CONFIG: { MAX_TEXT_LENGTH: MAX } });
+  const text = 'X'.repeat(3200);
+  const parts = splitLongText(text);
+  assert.strictEqual(parts.join(''), text);
+  for (const p of parts) {
+    assert.ok(p.length <= MAX + 1, `조각이 너무 큼: ${p.length}자`);
+  }
+});
+
+// ── reassembleParts: 조각 번역 재조립 ────────────────────
+
+test('reassembleParts: 전체 번역 시 모든 조각이 번역으로 치환되고 구분 공백은 보존', () => {
+  const { reassembleParts } = load(['reassembleParts']);
+  const originalParts = ['Hello world. ', '\n\n', 'Second paragraph.'];
+  const translated = [];
+  translated[0] = '안녕 세계.';
+  translated[2] = '두 번째 문단.';
+  const out = reassembleParts(originalParts, translated);
+  assert.strictEqual(out, '안녕 세계. \n\n두 번째 문단.',
+    '원문 조각의 끝 공백(구분자)은 번역 후에도 보존돼야 함');
+});
+
+test('reassembleParts: 누락 인덱스는 원문 조각 유지', () => {
+  const { reassembleParts } = load(['reassembleParts']);
+  const originalParts = ['first chunk ', 'second chunk'];
+  const translated = [];
+  translated[1] = '두 번째 조각';
+  const out = reassembleParts(originalParts, translated);
+  assert.strictEqual(out, 'first chunk 두 번째 조각');
+});
+
+// ── injectTranslations: 분할 노드 덮어쓰기 회귀 ──────────
+
+test('injectTranslations: 분할된 노드는 모든 조각의 번역이 반영돼야 함 (마지막 조각만 남으면 안 됨)', () => {
+  const originalMap = new Map();
+  const fns = load(
+    ['splitLongText', 'injectTranslations'],
+    { CONFIG: { MAX_TEXT_LENGTH: MAX }, console: silentConsole, Node: NodeStub, originalMap },
+    ['reassembleParts', 'markTranslated'] // GREEN 단계에서 추가될 헬퍼
+  );
+
+  const fullText = 'A'.repeat(1600) + '\n\n' + 'B'.repeat(1600) + '\n\n' + 'C'.repeat(1600);
+  const node = makeFakeTextNode(fullText);
+  const entries = buildSplitEntries(fns.splitLongText, node, fullText);
+  assert.ok(entries.length >= 3, `분할 세그먼트가 3개 이상이어야 함 (실제 ${entries.length}개)`);
+  fillOriginalMap(originalMap, entries);
+
+  const translations = entries.map((e, i) => ({ id: e.id, translation: `[T${i}]` }));
+  fns.injectTranslations(translations);
+
+  for (let i = 0; i < entries.length; i++) {
+    assert.ok(
+      node.textContent.includes(`[T${i}]`),
+      `조각 ${i}의 번역([T${i}])이 최종 결과에 없음 — 덮어쓰기 유실. 최종: "${node.textContent.slice(0, 80)}..."`
+    );
+  }
+  assert.ok(node.textContent.includes('\n\n'), '문단 구분(\\n\\n)이 보존돼야 함');
+});
+
+test('injectTranslations: 분할 노드 일부 조각 번역 누락 시 해당 조각은 원문 유지', () => {
+  const originalMap = new Map();
+  const fns = load(
+    ['splitLongText', 'injectTranslations'],
+    { CONFIG: { MAX_TEXT_LENGTH: MAX }, console: silentConsole, Node: NodeStub, originalMap },
+    ['reassembleParts', 'markTranslated']
+  );
+
+  const fullText = 'A'.repeat(1600) + '\n\n' + 'B'.repeat(1600);
+  const node = makeFakeTextNode(fullText);
+  const entries = buildSplitEntries(fns.splitLongText, node, fullText);
+  assert.ok(entries.length >= 2);
+  fillOriginalMap(originalMap, entries);
+
+  // 첫 조각만 번역이 도착한 상황
+  fns.injectTranslations([{ id: entries[0].id, translation: '[ONLY]' }]);
+
+  assert.ok(node.textContent.includes('[ONLY]'), '도착한 번역은 반영돼야 함');
+  assert.ok(node.textContent.includes(entries[1].text.trim()),
+    '번역이 안 도착한 조각은 원문이 유지돼야 함');
+});
+
+test('injectTranslations: 분할 없는 일반 노드는 기존과 동일하게 동작', () => {
+  const originalMap = new Map();
+  const fns = load(
+    ['injectTranslations'],
+    { console: silentConsole, Node: NodeStub, originalMap },
+    ['reassembleParts', 'markTranslated']
+  );
+
+  const node = makeFakeTextNode('Hello');
+  originalMap.set('n1', { node, originalText: 'Hello' });
+  fns.injectTranslations([{ id: 'n1', translation: '안녕' }]);
+  assert.strictEqual(node.textContent, '안녕');
+  assert.strictEqual(node.parentElement.dataset.translated, 'true');
+});
+
+// ── undoTranslation: 분할 노드 전체 원문 복원 ────────────
+
+test('undoTranslation: 분할된 노드도 원문 전체가 복원돼야 함 (마지막 조각만 복원되면 안 됨)', () => {
+  const originalMap = new Map();
+  const fns = load(
+    ['splitLongText', 'injectTranslations', 'undoTranslation'],
+    {
+      CONFIG: { MAX_TEXT_LENGTH: MAX },
+      console: silentConsole,
+      Node: NodeStub,
+      originalMap,
+      chrome: chromeStub,
+      sendMessageToPopup: () => {},
+    },
+    ['reassembleParts', 'markTranslated']
+  );
+
+  const fullText = 'A'.repeat(1600) + '\n\n' + 'B'.repeat(1600);
+  const node = makeFakeTextNode(fullText);
+  const entries = buildSplitEntries(fns.splitLongText, node, fullText);
+  fillOriginalMap(originalMap, entries);
+
+  const translations = entries.map((e, i) => ({ id: e.id, translation: `[T${i}]` }));
+  fns.injectTranslations(translations);
+  fns.undoTranslation();
+
+  assert.strictEqual(node.textContent, fullText, 'Undo 후 원문 전체가 복원돼야 함');
+});
+
+// ── 실행 ─────────────────────────────────────────────────
+
+let passed = 0;
+let failed = 0;
+for (const { name, fn } of tests) {
+  try {
+    fn();
+    console.log(`  PASS  ${name}`);
+    passed++;
+  } catch (err) {
+    console.log(`  FAIL  ${name}`);
+    console.log(`        ${String(err.message).split('\n')[0]}`);
+    failed++;
+  }
+}
+console.log(`\n${passed} passed, ${failed} failed`);
+exitWith(failed > 0 ? 1 : 0);
