@@ -32,5 +32,35 @@
   <!-- 1500자 초과 단일 텍스트 노드 — splitLongText 분할 → 재조립 경로 수동 검증용.
        번역 후 문단 전체가 번역돼야 하고(꼬리만 남으면 분할 버그 재발), Undo 시 전문이 복원돼야 함 -->
   <p>This paragraph is intentionally very long so that it exceeds the fifteen-hundred-character limit that triggers the text splitting logic inside the content script. When a single text node grows beyond that limit, the extension divides it into several smaller segments before sending them to the local language model, because smaller requests are far more reliable for compact models running on consumer hardware. The important behavior to verify here is that every single segment of this paragraph appears translated in the final page, from the very first sentence all the way to the very last one, with no missing sections in the beginning or the middle. In earlier versions of this extension there was a defect where only the final segment of a long paragraph survived injection, which meant that most of the paragraph simply vanished after translation. A careful reader could notice that the page suddenly became much shorter than the original, and the undo feature would only restore a small tail of the original content instead of the whole paragraph. To make that regression easy to spot in the future, this fixture paragraph keeps going with more and more sentences, padding the text well past the split threshold. The quick brown fox jumps over the lazy dog again and again, sentence after sentence, purely to add volume to this block of text. Translation quality is not the point of this particular paragraph; length is the point. If you can read this entire paragraph in Korean after pressing the translate button, and if pressing undo brings back every English sentence from the first to the last, then the long-text splitting and reassembly pipeline is working correctly end to end, exactly as the automated logic tests in the test directory describe it should.</p>
+
+  <!-- 동적 콘텐츠 픽스처 — 재번역 방지(WeakSet) 검증용.
+       시나리오: 번역 → "Load more comments" 클릭 → 팝업 다시 열고 번역 →
+       새 댓글만 번역되고 기존 한국어는 그대로여야 함 (한국어 재번역 시도하면 버그) -->
+  <h2>Comments</h2>
+  <div id="comments">
+    <p>This is the first comment, present in the page from the very beginning.</p>
+    <p>Static comments like this one should be translated on the first run.</p>
+  </div>
+  <button id="loadMore">Load more comments</button>
+
+  <script>
+    (function () {
+      const samples = [
+        'This comment was added dynamically after the page loaded.',
+        'Newly appended content must be picked up by the next translation run.',
+        'Previously translated paragraphs should keep their Korean text untouched.',
+      ];
+      let n = 0;
+      document.getElementById('loadMore').addEventListener('click', function () {
+        const container = document.getElementById('comments');
+        for (let i = 0; i < 3; i++) {
+          const p = document.createElement('p');
+          n++;
+          p.textContent = samples[i % samples.length] + ' (dynamic comment #' + n + ')';
+          container.appendChild(p);
+        }
+      });
+    })();
+  </script>
 </body>
 </html>

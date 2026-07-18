@@ -57,12 +57,13 @@ checkUndoState();
 checkTranslationProgress();
 
 function checkUndoState() {
-  // 완료된 번역이 있으면 Undo 버튼 표시
+  // 완료된 번역이 있으면 Undo 버튼 표시.
+  // Translate는 숨기지 않음 — 번역 후 동적으로 추가된 콘텐츠(더보기/무한스크롤)를
+  // 추가 번역할 수 있어야 함. 이미 번역된 노드는 content.js의 translatedNodes(WeakSet)가 걸러줌
   chrome.storage.local.get('translationDone', (data) => {
     if (data.translationDone) {
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         if (tabs[0] && tabs[0].id === data.translationDone.tabId) {
-          btnTranslate.style.display = 'none';
           btnUndo.style.display = '';
         }
       });

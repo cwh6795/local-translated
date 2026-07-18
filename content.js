@@ -3,8 +3,8 @@
  *
  * - DOM 탐색: script/style/input/pre/code 등 제외, 가시 텍스트만 추출
  * - 텍스트 배치 결합 → background script가 LM Studio API 호출
- * - DOM 주입: textNode.textContent 교체 + data-original 플래그
- * - Undo: 원문 복원
+ * - DOM 주입: textNode.textContent 교체, translatedNodes(WeakSet)에 노드 실체 기록
+ * - Undo: 원문 복원 + WeakSet에서 제거 (재번역 대상 복귀)
  * - MutationObserver: SPA/무한스크롤 대응
  * - 메시지 처리: background ↔ 양방향 통신
  *
@@ -36,6 +36,12 @@ let settings = {
 };
 
 let originalMap = new Map();  // id → { node, originalText }
+
+// 번역된 텍스트 노드 실체 기록 — DOM 속성 대신 JS쪽 WeakSet.
+// "기록 단위 = 작업 단위(텍스트 노드)" 원칙: 동적으로 추가된 새 노드는 집합에 없으므로
+// 자동으로 번역 대상이 됨 (더보기/무한스크롤/채팅 등). 노드가 GC되면 항목도 함께 소멸.
+// 프레임워크가 노드를 갈아끼우면 번역도 원문으로 돌아가므로 재번역되는 게 올바른 동작
+let translatedNodes = new WeakSet();
 let translationId = 0;        // 고유 ID 접두사
 let observer = null;          // MutationObserver
 let debounceTimer = null;     // 디바운스 타이머
@@ -175,8 +181,8 @@ function extractTextNodes() {
           return NodeFilter.FILTER_REJECT;
         }
 
-        // 이미 번역된 노드 스킵
-        if (node.dataset && node.dataset.translated === 'true') {
+        // 이미 번역된 노드 스킵 (노드 실체 기준 — 새로 추가된 노드는 자동으로 대상에 포함)
+        if (isAlreadyTranslated(node)) {
           console.log(`[LM Translate] REJECT: already translated — "${node.textContent.trim().slice(0, 50)}"`);
           return NodeFilter.FILTER_REJECT;
         }
@@ -321,7 +327,7 @@ function injectTranslations(translations) {
 
     try {
       node.textContent = translation;
-      markTranslated(node, id);
+      translatedNodes.add(node);
       injected++;
     } catch (err) {
       console.error(`[LM Translate] INJECT FAILED — ${id}, nodeType=${node.nodeType}, text="${(node.textContent||'').slice(0,30)}", error=${err.message}`);
@@ -331,7 +337,7 @@ function injectTranslations(translations) {
   pendingSplits.forEach((pending, node) => {
     try {
       node.textContent = reassembleParts(pending.parts, pending.translated);
-      markTranslated(node, pending.firstId);
+      translatedNodes.add(node);
       injected++;
     } catch (err) {
       console.error(`[LM Translate] INJECT FAILED (split) — ${pending.firstId}, error=${err.message}`);
@@ -342,15 +348,9 @@ function injectTranslations(translations) {
   console.log('---');
 }
 
-// text node는 dataset이 없음 — parent element에 플래그 설정
-function markTranslated(node, id) {
-  if (node.nodeType === Node.TEXT_NODE && node.parentElement) {
-    node.parentElement.dataset.originalId = id;
-    node.parentElement.dataset.translated = 'true';
-  } else {
-    node.dataset.translated = 'true';
-    node.dataset.originalId = id;
-  }
+// TreeWalker 필터의 재번역 방지 체크 — WeakSet 멤버십 조회
+function isAlreadyTranslated(node) {
+  return translatedNodes.has(node);
 }
 
 // 분할 조각 재조립: 번역이 도착한 조각은 번역으로, 나머지(공백 조각 포함)는 원문 유지.
@@ -384,10 +384,7 @@ function undoTranslation() {
       node.textContent = originalFull !== undefined ? originalFull : originalText;
     }
 
-    if (node && node.dataset) {
-      delete node.dataset.translated;
-      delete node.dataset.originalId;
-    }
+    translatedNodes.delete(node); // 재번역 대상으로 복귀 (분할 노드는 중복 호출되지만 무해)
     count++;
   });
 

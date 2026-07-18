@@ -68,7 +68,7 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 
 ## 번역 파이프라인
 
-1. `content.js#extractTextNodes()` — TreeWalker로 `SCRIPT/STYLE/NOSCRIPT/PRE/CODE/TEXTAREA/INPUT/BUTTON/SELECT/IFRAME` 제외, `translate="no"` 제외, 안 보이는 요소 제외, 1500자 넘으면 `splitLongText()`로 무손실 분할(`parts.join('') === 원문` 보장, 공백/줄바꿈 조각은 번역 세그먼트에서 제외). 분할 조각들은 같은 텍스트 노드를 참조하며 `parts`/`partIndex`/`originalFull`을 함께 `originalMap`에 저장 — 주입 시 재조립과 Undo 전문 복원에 사용. 각 세그먼트에 `trans_<id>_<random>` ID 부여
+1. `content.js#extractTextNodes()` — TreeWalker로 `SCRIPT/STYLE/NOSCRIPT/PRE/CODE/TEXTAREA/INPUT/BUTTON/SELECT/IFRAME` 제외, `translate="no"` 제외, 안 보이는 요소 제외, 1500자 넘으면 `splitLongText()`로 무손실 분할(`parts.join('') === 원문` 보장, 공백/줄바꿈 조각은 번역 세그먼트에서 제외). 분할 조각들은 같은 텍스트 노드를 참조하며 `parts`/`partIndex`/`originalFull`을 함께 `originalMap`에 저장 — 주입 시 재조립과 Undo 전문 복원에 사용. 각 세그먼트에 `trans_<id>_<random>` ID 부여. **재번역 방지는 `translatedNodes`(WeakSet, 노드 실체 기준)** — DOM 속성에 흔적을 남기지 않으므로 동적으로 추가된 새 노드(더보기/무한스크롤/채팅, 프레임워크 리렌더 포함)는 자동으로 번역 대상이 되고, Undo 시 WeakSet에서 제거되어 재번역 가능해짐. 조상 요소에 플래그를 찍는 방식으로 되돌리지 말 것 — 같은 컨테이너에 나중에 추가된 텍스트까지 부당하게 스킵됨
 2. `background.js#detectLanguage()` — 첫 노드 텍스트로 휴리스틱 언어 감지(유니코드 범위 비율). `sourceLang: 'auto'`일 때만 사용
 3. 번역 모드:
    - **batch**: `settings.batchSize`(기본 3)개씩 묶어서 순차 요청, 배치마다 progress 보고
@@ -110,7 +110,7 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 
 팝업이 닫히면 JS 컨텍스트가 사라지므로, 버튼 상태를 `chrome.storage.local`에 별도 보관:
 - `translationInProgress: {tabId}` — 번역 진행 중. 팝업 재오픈 시 Cancel 버튼 표시
-- `translationDone: {tabId}` — 번역 완료(되돌리기 가능). 팝업 재오픈 시 Undo 버튼 표시
+- `translationDone: {tabId}` — 번역 완료(되돌리기 가능). 팝업 재오픈 시 Undo 버튼 표시 — **Translate 버튼도 함께 유지됨** (번역 후 동적 추가된 콘텐츠의 추가 번역 허용; 이미 번역된 노드는 content.js의 `translatedNodes` WeakSet이 걸러줌)
 - 두 키는 상호 배타적으로 관리됨 (배치 시작 시 `Done` 제거, 완료 시 `InProgress` 제거)
 
 ## 취소 흐름 (AbortController)

@@ -173,10 +173,11 @@ test('reassembleParts: 누락 인덱스는 원문 조각 유지', () => {
 
 test('injectTranslations: 분할된 노드는 모든 조각의 번역이 반영돼야 함 (마지막 조각만 남으면 안 됨)', () => {
   const originalMap = new Map();
+  const translatedNodes = new WeakSet();
   const fns = load(
     ['splitLongText', 'injectTranslations'],
-    { CONFIG: { MAX_TEXT_LENGTH: MAX }, console: silentConsole, Node: NodeStub, originalMap },
-    ['reassembleParts', 'markTranslated'] // GREEN 단계에서 추가될 헬퍼
+    { CONFIG: { MAX_TEXT_LENGTH: MAX }, console: silentConsole, Node: NodeStub, originalMap, translatedNodes },
+    ['reassembleParts', 'markTranslated']
   );
 
   const fullText = 'A'.repeat(1600) + '\n\n' + 'B'.repeat(1600) + '\n\n' + 'C'.repeat(1600);
@@ -199,9 +200,10 @@ test('injectTranslations: 분할된 노드는 모든 조각의 번역이 반영�
 
 test('injectTranslations: 분할 노드 일부 조각 번역 누락 시 해당 조각은 원문 유지', () => {
   const originalMap = new Map();
+  const translatedNodes = new WeakSet();
   const fns = load(
     ['splitLongText', 'injectTranslations'],
-    { CONFIG: { MAX_TEXT_LENGTH: MAX }, console: silentConsole, Node: NodeStub, originalMap },
+    { CONFIG: { MAX_TEXT_LENGTH: MAX }, console: silentConsole, Node: NodeStub, originalMap, translatedNodes },
     ['reassembleParts', 'markTranslated']
   );
 
@@ -219,11 +221,12 @@ test('injectTranslations: 분할 노드 일부 조각 번역 누락 시 해당 �
     '번역이 안 도착한 조각은 원문이 유지돼야 함');
 });
 
-test('injectTranslations: 분할 없는 일반 노드는 기존과 동일하게 동작', () => {
+test('injectTranslations: 분할 없는 일반 노드는 textContent가 번역으로 교체됨', () => {
   const originalMap = new Map();
+  const translatedNodes = new WeakSet();
   const fns = load(
     ['injectTranslations'],
-    { console: silentConsole, Node: NodeStub, originalMap },
+    { console: silentConsole, Node: NodeStub, originalMap, translatedNodes },
     ['reassembleParts', 'markTranslated']
   );
 
@@ -231,13 +234,13 @@ test('injectTranslations: 분할 없는 일반 노드는 기존과 동일하게 
   originalMap.set('n1', { node, originalText: 'Hello' });
   fns.injectTranslations([{ id: 'n1', translation: '안녕' }]);
   assert.strictEqual(node.textContent, '안녕');
-  assert.strictEqual(node.parentElement.dataset.translated, 'true');
 });
 
 // ── undoTranslation: 분할 노드 전체 원문 복원 ────────────
 
 test('undoTranslation: 분할된 노드도 원문 전체가 복원돼야 함 (마지막 조각만 복원되면 안 됨)', () => {
   const originalMap = new Map();
+  const translatedNodes = new WeakSet();
   const fns = load(
     ['splitLongText', 'injectTranslations', 'undoTranslation'],
     {
@@ -245,6 +248,7 @@ test('undoTranslation: 분할된 노드도 원문 전체가 복원돼야 함 (�
       console: silentConsole,
       Node: NodeStub,
       originalMap,
+      translatedNodes,
       chrome: chromeStub,
       sendMessageToPopup: () => {},
     },
@@ -261,6 +265,84 @@ test('undoTranslation: 분할된 노드도 원문 전체가 복원돼야 함 (�
   fns.undoTranslation();
 
   assert.strictEqual(node.textContent, fullText, 'Undo 후 원문 전체가 복원돼야 함');
+});
+
+// ── 재번역 방지: WeakSet 기반 노드 실체 기록 ─────────────
+
+test('injectTranslations: 번역된 노드는 translatedNodes(WeakSet)에 기록되고 DOM에는 흔적을 남기지 않음', () => {
+  const originalMap = new Map();
+  const translatedNodes = new WeakSet();
+  const fns = load(
+    ['injectTranslations'],
+    { console: silentConsole, Node: NodeStub, originalMap, translatedNodes },
+    ['reassembleParts', 'markTranslated']
+  );
+
+  const node = makeFakeTextNode('Hello');
+  originalMap.set('n1', { node, originalText: 'Hello' });
+  fns.injectTranslations([{ id: 'n1', translation: '안녕' }]);
+
+  assert.ok(translatedNodes.has(node), '번역된 노드가 WeakSet에 기록돼야 함');
+  assert.strictEqual(Object.keys(node.parentElement.dataset).length, 0,
+    'DOM(dataset)에는 흔적을 남기지 않아야 함 — 페이지 프레임워크와의 충돌·좀비 플래그 방지');
+});
+
+test('injectTranslations: 분할 노드도 재조립 시 WeakSet에 기록됨', () => {
+  const originalMap = new Map();
+  const translatedNodes = new WeakSet();
+  const fns = load(
+    ['splitLongText', 'injectTranslations'],
+    { CONFIG: { MAX_TEXT_LENGTH: MAX }, console: silentConsole, Node: NodeStub, originalMap, translatedNodes },
+    ['reassembleParts', 'markTranslated']
+  );
+
+  const fullText = 'A'.repeat(1600) + '\n\n' + 'B'.repeat(1600);
+  const node = makeFakeTextNode(fullText);
+  const entries = buildSplitEntries(fns.splitLongText, node, fullText);
+  fillOriginalMap(originalMap, entries);
+  fns.injectTranslations(entries.map((e, i) => ({ id: e.id, translation: `[T${i}]` })));
+
+  assert.ok(translatedNodes.has(node), '분할 노드도 재조립 후 WeakSet에 기록돼야 함');
+});
+
+test('undoTranslation: Undo 시 WeakSet에서 제거되어 재번역 대상으로 복귀', () => {
+  const originalMap = new Map();
+  const translatedNodes = new WeakSet();
+  const fns = load(
+    ['undoTranslation'],
+    {
+      console: silentConsole,
+      originalMap,
+      translatedNodes,
+      chrome: chromeStub,
+      sendMessageToPopup: () => {},
+    }
+  );
+
+  const node = makeFakeTextNode('안녕');
+  originalMap.set('n1', { node, originalText: 'Hello' });
+  translatedNodes.add(node); // 번역된 상태 시뮬레이션
+
+  fns.undoTranslation();
+
+  assert.strictEqual(node.textContent, 'Hello', '원문 복원');
+  assert.ok(!translatedNodes.has(node), 'Undo 후 WeakSet에서 제거돼야 다음 번역 대상에 포함됨');
+});
+
+test('isAlreadyTranslated: WeakSet 멤버십을 반영', () => {
+  const translatedNodes = new WeakSet();
+  const { isAlreadyTranslated } = load(['isAlreadyTranslated'], { translatedNodes });
+  const node = makeFakeTextNode('x');
+  assert.strictEqual(isAlreadyTranslated(node), false, '미번역 노드는 false');
+  translatedNodes.add(node);
+  assert.strictEqual(isAlreadyTranslated(node), true, '번역된 노드는 true');
+});
+
+test('extractTextNodes 필터가 isAlreadyTranslated를 사용하고 죽은 dataset 체크는 제거됨 (문자열 수준 확인)', () => {
+  assert.ok(src.includes('isAlreadyTranslated(node)'),
+    'TreeWalker 필터가 isAlreadyTranslated(node)로 재번역을 걸러야 함');
+  assert.ok(!src.includes("node.dataset.translated === 'true'"),
+    '텍스트 노드에는 dataset이 없어 항상 통과되던 죽은 체크가 제거돼야 함');
 });
 
 // ── 실행 ─────────────────────────────────────────────────
