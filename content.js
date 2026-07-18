@@ -59,6 +59,9 @@ let translationId = 0;        // 고유 ID 접두사
 let observer = null;          // MutationObserver
 let debounceTimer = null;     // 디바운스 타이머
 
+let unitMap = new Map();       // unitId → { nodes, markers, text } (블록 단위 번역)
+let unitUndoRecords = [];      // 주입 역연산 기록 — { parent, originalNodes, insertedNodes, snapshots }
+
 // ── 초기화 ───────────────────────────────────────────────
 
 init();
@@ -316,6 +319,77 @@ function validateAgainstMarkers(tree, markers) {
 // 마커 토큰만 제거한 평문 — nodeFallback OFF 시 서식 포기 주입용
 function stripMarkers(text) {
   return text.replace(/<\/?[a-z]+[0-9]+\/?>/g, '');
+}
+
+// ── 블록 단위 주입 / Undo ────────────────────────────────
+
+// 검증 통과한 마커 트리를 실제 노드 나열로 재조립.
+// pair는 원본 요소 실체 재사용(리스너/프레임워크 연결 보존) — 내부 교체 전에
+// childNodes 스냅샷을 snapshots에 기록해 Undo가 원상 복구할 수 있게 함
+function buildNodesFromTree(children, markers, makeTextNode, snapshots) {
+  const out = [];
+  for (const c of children) {
+    if (c.kind === 'text') { out.push(makeTextNode(c.text)); continue; }
+    const el = markers[c.num].el;
+    if (c.kind === 'void') { out.push(el); continue; }
+    snapshots.push({ el, children: Array.prototype.slice.call(el.childNodes) });
+    const newChildren = buildNodesFromTree(c.children, markers, makeTextNode, snapshots);
+    while (el.firstChild) el.removeChild(el.firstChild);
+    for (const nc of newChildren) el.appendChild(nc);
+    out.push(el);
+  }
+  return out;
+}
+
+// 단위 하나를 번역 결과로 교체. plain=true면 검증 없이 마커 벗긴 평문 주입.
+// 반환: 'ok' | 'invalid'(검증 실패 — DOM 불변) | 'gone'(노드가 DOM에서 사라짐)
+function injectUnit(unit, translated, plain) {
+  let newTreeChildren;
+  const snapshots = [];
+  if (plain) {
+    newTreeChildren = [{ kind: 'text', text: stripMarkers(translated) }];
+  } else {
+    const tree = parseMarkerString(translated);
+    if (!validateAgainstMarkers(tree, unit.markers)) return 'invalid';
+    newTreeChildren = tree.children;
+  }
+  const first = unit.nodes[0];
+  if (!first || !first.isConnected) return 'gone';
+  const parent = first.parentNode;
+  for (const n of unit.nodes) {
+    if (n.parentNode !== parent) return 'gone'; // 프레임워크가 일부를 옮김 — 건드리지 않음
+  }
+  const anchor = unit.nodes[unit.nodes.length - 1].nextSibling;
+  const inserted = buildNodesFromTree(newTreeChildren, unit.markers, (t) => document.createTextNode(t), snapshots);
+  for (const n of unit.nodes) parent.removeChild(n);
+  for (const n of inserted) parent.insertBefore(n, anchor);
+  for (const n of inserted) translatedNodes.add(n);
+  unitUndoRecords.push({ parent, originalNodes: unit.nodes, insertedNodes: inserted, snapshots });
+  return 'ok';
+}
+
+// 블록 단위 Undo — 역순으로: 재사용 요소 내부를 스냅샷으로 복원 후
+// 주입 노드들을 들어내고 원본 노드 실체를 제자리에 되꽂음
+function undoUnitTranslations() {
+  let count = 0;
+  for (let i = unitUndoRecords.length - 1; i >= 0; i--) {
+    const r = unitUndoRecords[i];
+    for (const s of r.snapshots) {
+      while (s.el.firstChild) s.el.removeChild(s.el.firstChild);
+      for (const c of s.children) s.el.appendChild(c);
+    }
+    const alive = r.insertedNodes.filter((n) => n.parentNode === r.parent);
+    if (alive.length > 0) {
+      const anchor = alive[alive.length - 1].nextSibling;
+      for (const n of alive) r.parent.removeChild(n);
+      for (const n of r.originalNodes) r.parent.insertBefore(n, anchor);
+      count++;
+    }
+    for (const n of r.insertedNodes) translatedNodes.delete(n);
+  }
+  unitUndoRecords = [];
+  unitMap.clear();
+  return count;
 }
 
 // ── 언어 감지 ────────────────────────────────────────────
@@ -611,6 +685,7 @@ function undoTranslation() {
   });
 
   originalMap.clear();
+  count += undoUnitTranslations(); // 블록 단위 번역도 복원
   chrome.storage.local.remove(['originalMap']);
 
   sendMessageToPopup({ action: 'undone' });

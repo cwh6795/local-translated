@@ -249,10 +249,12 @@ test('undoTranslation: 분할된 노드도 원문 전체가 복원돼야 함 (�
       Node: NodeStub,
       originalMap,
       translatedNodes,
+      unitMap: new Map(),
+      unitUndoRecords: [],
       chrome: chromeStub,
       sendMessageToPopup: () => {},
     },
-    ['reassembleParts', 'markTranslated']
+    ['reassembleParts', 'markTranslated', 'undoUnitTranslations']
   );
 
   const fullText = 'A'.repeat(1600) + '\n\n' + 'B'.repeat(1600);
@@ -314,9 +316,12 @@ test('undoTranslation: Undo 시 WeakSet에서 제거되어 재번역 대상으�
       console: silentConsole,
       originalMap,
       translatedNodes,
+      unitMap: new Map(),
+      unitUndoRecords: [],
       chrome: chromeStub,
       sendMessageToPopup: () => {},
-    }
+    },
+    ['undoUnitTranslations']
   );
 
   const node = makeFakeTextNode('안녕');

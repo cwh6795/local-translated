@@ -428,6 +428,110 @@ test('stripMarkers: 마커만 제거하고 텍스트 보존', () => {
     '자세한 내용을 여기서  확인');
 });
 
+// ── 헬퍼: p 안의 run을 추출·직렬화해 unit 구성 (실제 extractUnits 흐름 축소판) ──
+
+function buildUnit(fns, parent, isProtected) {
+  const runs = fns.collectRuns(parent, makeCtx({ isProtected: isProtected || (() => false) }));
+  const run = runs[0];
+  const { text, markers } = fns.serializeRun(run, isProtected || (() => false));
+  const nodes = run.map((item) => item.kind === 'text' ? item.node : item.el);
+  return { nodes, markers, text };
+}
+
+function loadInjectFns(translatedNodes, unitUndoRecords) {
+  return load(
+    ['collectRuns', 'serializeRun', 'normalizeWhitespace', 'parseMarkerString',
+     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'injectUnit'],
+    {
+      console: silentConsole,
+      translatedNodes,
+      unitUndoRecords,
+      document: { createTextNode: (t) => makeText(t) },
+    }
+  );
+}
+
+test('injectUnit: 어순 교차 번역 — 링크가 올바른 원본 요소에 씌워짐', () => {
+  const translatedNodes = new WeakSet();
+  const records = [];
+  const fns = loadInjectFns(translatedNodes, records);
+  const a = makeEl('a', [makeText('here')], { href: '/docs' });
+  const b = makeEl('b', [makeText('more details')]);
+  const p = makeEl('p', [makeText('Click '), a, makeText(' to see '), b, makeText('.')]);
+  const unit = buildUnit(fns, p);
+  const status = fns.injectUnit(unit, '<b1>자세한 내용</b1>을 보려면 <a0>여기</a0>를 클릭.', false);
+  assert.strictEqual(status, 'ok');
+  assert.strictEqual(p.textContent, '자세한 내용을 보려면 여기를 클릭.');
+  assert.strictEqual(a.textContent, '여기', '원본 <a> 요소 실체가 재사용됨');
+  assert.strictEqual(a._attrs.href, '/docs', 'href는 그대로');
+  assert.strictEqual(b.textContent, '자세한 내용');
+  assert.strictEqual(p.childNodes.indexOf(b) < p.childNodes.indexOf(a), true, '어순 교차 반영');
+});
+
+test('injectUnit: 검증 실패 시 DOM 불변 + invalid 반환', () => {
+  const fns = loadInjectFns(new WeakSet(), []);
+  const a = makeEl('a', [makeText('here')]);
+  const p = makeEl('p', [makeText('Click '), a, makeText('.')]);
+  const unit = buildUnit(fns, p);
+  const before = p.textContent;
+  assert.strictEqual(fns.injectUnit(unit, '마커를 다 잃어버린 번역', false), 'invalid');
+  assert.strictEqual(p.textContent, before, 'DOM은 그대로여야 함');
+});
+
+test('injectUnit: plain 모드는 검증 없이 평문 주입 (서식 포기)', () => {
+  const translatedNodes = new WeakSet();
+  const fns = loadInjectFns(translatedNodes, []);
+  const a = makeEl('a', [makeText('here')]);
+  const p = makeEl('p', [makeText('Click '), a, makeText('.')]);
+  const unit = buildUnit(fns, p);
+  assert.strictEqual(fns.injectUnit(unit, '<a0>여기</a0>를 클릭 <b7>깨진마커', true), 'ok');
+  assert.strictEqual(p.textContent, '여기를 클릭 깨진마커');
+  assert.strictEqual(p.childNodes.length, 1, '평문 텍스트 노드 1개로 교체');
+});
+
+test('injectUnit: 주입된 최상위 노드들이 WeakSet에 기록됨', () => {
+  const translatedNodes = new WeakSet();
+  const fns = loadInjectFns(translatedNodes, []);
+  const a = makeEl('a', [makeText('here')]);
+  const p = makeEl('p', [makeText('Click '), a, makeText('.')]);
+  const unit = buildUnit(fns, p);
+  fns.injectUnit(unit, 'x <a0>y</a0> z', false);
+  for (const n of p.childNodes) {
+    assert.ok(translatedNodes.has(n), '주입 결과 최상위 노드는 전부 기록');
+  }
+});
+
+test('undoUnitTranslations: 원본 노드 실체가 원래 순서로 복원 + WeakSet 제거', () => {
+  const translatedNodes = new WeakSet();
+  const records = [];
+  const fns = load(
+    ['collectRuns', 'serializeRun', 'normalizeWhitespace', 'parseMarkerString',
+     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'injectUnit', 'undoUnitTranslations'],
+    {
+      console: silentConsole,
+      translatedNodes,
+      unitUndoRecords: records,
+      unitMap: new Map(),
+      document: { createTextNode: (t) => makeText(t) },
+    }
+  );
+  const a = makeEl('a', [makeText('here')], { href: '/x' });
+  const t1 = makeText('Click ');
+  const t2 = makeText(' now.');
+  const p = makeEl('p', [t1, a, t2]);
+  const unit = buildUnit(fns, p);
+  fns.injectUnit(unit, '<a0>여기</a0>를 지금 클릭.', false);
+  assert.ok(p.textContent.indexOf('여기') !== -1, '번역 반영 전제');
+
+  fns.undoUnitTranslations();
+  assert.strictEqual(p.childNodes.length, 3);
+  assert.strictEqual(p.childNodes[0], t1, '원본 텍스트 노드 실체 복귀');
+  assert.strictEqual(p.childNodes[1], a);
+  assert.strictEqual(a.textContent, 'here', '재사용된 요소 내부도 원본 복원');
+  assert.strictEqual(p.textContent, 'Click here now.');
+  for (const n of p.childNodes) assert.ok(!translatedNodes.has(n), 'WeakSet에서 제거');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;
