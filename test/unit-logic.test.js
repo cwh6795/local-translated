@@ -326,6 +326,67 @@ test('serializeRun: 텍스트 없는 pair 요소(아이콘 등)는 void로 자�
   assert.strictEqual(markers[0].kind, 'void');
 });
 
+test('splitLongText: maxLen 파라미터 지원 (기본값은 CONFIG 유지)', () => {
+  const { splitLongText } = load(['splitLongText'], { CONFIG: { MAX_TEXT_LENGTH: 1500 } });
+  const text = 'word '.repeat(50).trim(); // 249자
+  const parts = splitLongText(text, 100);
+  assert.ok(parts.length >= 3, 'maxLen=100으로 분할돼야 함');
+  assert.strictEqual(parts.join(''), text, '무손실 유지');
+  assert.strictEqual(splitLongText(text).length, 1, '파라미터 생략 시 CONFIG(1500) 기준 — 분할 없음');
+});
+
+test('splitDomTextNode: DOM splitText로 실제 노드를 쪼갬 (무손실)', () => {
+  const { splitDomTextNode } = load(['splitDomTextNode', 'splitLongText'], { CONFIG: { MAX_TEXT_LENGTH: 1500 } });
+  const parent = makeEl('p', [makeText('word '.repeat(60).trim())]); // 299자
+  const node = parent.firstChild;
+  const nodes = splitDomTextNode(node, 100);
+  assert.ok(nodes.length >= 3);
+  assert.strictEqual(nodes[0], node, '첫 노드는 원본 노드 실체');
+  assert.strictEqual(nodes.map((n) => n.textContent).join(''), 'word '.repeat(60).trim(), '합치면 원문');
+  assert.strictEqual(parent.childNodes.length, nodes.length, '쪼개진 노드들이 형제로 DOM에 존재');
+});
+
+test('cutRun: 한도 초과 시 노드 경계에서 greedy 절단 — 마커쌍은 안 갈라짐', () => {
+  const { cutRun } = load(['cutRun']);
+  const items = [
+    { kind: 'text', node: makeText('A'.repeat(600)) },
+    { kind: 'pair', el: makeEl('a', [makeText('L'.repeat(120))]) },
+    { kind: 'text', node: makeText('B'.repeat(500)) },
+    { kind: 'pair', el: makeEl('b', [makeText('E'.repeat(400))]) },
+    { kind: 'text', node: makeText('C'.repeat(700)) },
+  ];
+  const measure = (item) => item.kind === 'text' ? item.node.textContent.length : item.el.textContent.length + 12;
+  const pieces = cutRun(items, 1500, measure);
+  assert.strictEqual(pieces.length, 2, '1500 한도에서 2조각');
+  assert.strictEqual(pieces[0].length, 3, 'A/링크/B까지 (600+132+500=1232, +강조 412는 초과)');
+  assert.strictEqual(pieces[1].length, 2, '강조/C');
+});
+
+test('cutRun: 한도 이하 run은 그대로 1조각', () => {
+  const { cutRun } = load(['cutRun']);
+  const items = [{ kind: 'text', node: makeText('short') }];
+  assert.strictEqual(cutRun(items, 1500, () => 5).length, 1);
+});
+
+test('splitOversizedTextItems: 과대 텍스트 아이템만 doSplit으로 교체', () => {
+  const { splitOversizedTextItems } = load(['splitOversizedTextItems']);
+  const small = makeText('small');
+  const parent = makeEl('p', [makeText('X'.repeat(250))]);
+  const big = parent.firstChild;
+  const run = [{ kind: 'text', node: small }, { kind: 'text', node: big }];
+  const out = splitOversizedTextItems(run, 100, (node, maxLen) => {
+    // 테스트용 doSplit: 100자씩 fake splitText
+    const nodes = [node];
+    while (nodes[nodes.length - 1].textContent.length > maxLen) {
+      nodes.push(nodes[nodes.length - 1].splitText(maxLen));
+    }
+    return nodes;
+  });
+  assert.strictEqual(out[0].node, small, '작은 아이템은 그대로');
+  assert.ok(out.length >= 4, '250자가 3개 이상으로 쪼개져 run에 펼쳐짐');
+  assert.strictEqual(out.map((i) => i.node.textContent).join(''), 'small' + 'X'.repeat(250));
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

@@ -204,6 +204,62 @@ function serializeRun(run, isProtected) {
   return { text, markers };
 }
 
+// ── 블록 단위 절단: 노드 경계 greedy ─────────────────────
+
+// 직렬화 길이 근사 — 모델이 실제로 받는 양 기준 (마커 오버헤드 포함)
+function measureItem(item) {
+  if (item.kind === 'text') return normalizeWhitespace(item.node.textContent).length;
+  if (item.kind === 'void') return 10; // "<tagN/>" 근사
+  return normalizeWhitespace(item.el.textContent).length + 12; // 태그쌍 근사
+}
+
+// 과대 텍스트 노드를 DOM splitText로 실제 형제 노드들로 쪼갬 —
+// 조각들이 독립 노드가 되므로 이후 파이프라인 전체가 단위 단위로 균일해짐.
+// splitText는 렌더링 무영향(표준 DOM), Undo 스냅샷은 쪼개진 이후를 기록하므로 안전
+function splitDomTextNode(node, maxLen) {
+  const parts = splitLongText(node.textContent, maxLen);
+  const nodes = [node];
+  let rest = node;
+  for (let i = 0; i < parts.length - 1; i++) {
+    rest = rest.splitText(parts[i].length);
+    nodes.push(rest);
+  }
+  return nodes;
+}
+
+// run 안의 과대 텍스트 아이템을 쪼개진 노드 아이템들로 펼침 (doSplit 주입 가능)
+function splitOversizedTextItems(run, maxLen, doSplit) {
+  const out = [];
+  for (const item of run) {
+    if (item.kind !== 'text' || item.node.textContent.length <= maxLen) {
+      out.push(item);
+      continue;
+    }
+    for (const n of doSplit(item.node, maxLen)) out.push({ kind: 'text', node: n });
+  }
+  return out;
+}
+
+// 노드 경계 greedy 절단 — 한도를 넘게 만드는 아이템을 다음 조각으로 밀어냄.
+// 노드 사이에서만 자르므로 마커쌍이 구조적으로 갈라질 수 없음
+function cutRun(run, maxLen, measure) {
+  const pieces = [];
+  let current = [];
+  let size = 0;
+  for (const item of run) {
+    const len = measure(item);
+    if (current.length > 0 && size + len > maxLen) {
+      pieces.push(current);
+      current = [];
+      size = 0;
+    }
+    current.push(item);
+    size += len;
+  }
+  if (current.length) pieces.push(current);
+  return pieces;
+}
+
 // ── 언어 감지 ────────────────────────────────────────────
 
 function detectLanguage(text) {
@@ -359,9 +415,9 @@ function extractTextNodes() {
   return nodes;
 }
 
-function splitLongText(text) {
+function splitLongText(text, maxLenOverride) {
   const parts = [];
-  const maxLen = CONFIG.MAX_TEXT_LENGTH;
+  const maxLen = maxLenOverride || CONFIG.MAX_TEXT_LENGTH;
   const paragraphs = text.split(/(\n+)/);
   let current = '';
 
