@@ -26,6 +26,19 @@ const EXCLUDED_TAGS = new Set([
   'TEXTAREA', 'INPUT', 'BUTTON', 'SELECT', 'IFRAME',
 ]);
 
+// 블록 단위 번역용 태그 분류 (기존 EXCLUDED_TAGS는 노드별 폴백 경로가 계속 사용)
+const EXCLUDED_CONTAINER_TAGS = new Set([
+  'SCRIPT', 'STYLE', 'NOSCRIPT', 'PRE', 'TEXTAREA', 'IFRAME',
+]);
+const PROTECTED_INLINE_TAGS = new Set([
+  'CODE', 'KBD', 'SAMP', 'VAR', 'IMG', 'SVG', 'BUTTON', 'INPUT', 'SELECT',
+]);
+const INLINE_TAGS = new Set([
+  'A', 'B', 'I', 'EM', 'STRONG', 'SPAN', 'CODE', 'SUB', 'SUP', 'SMALL',
+  'MARK', 'U', 'S', 'ABBR', 'TIME', 'KBD', 'SAMP', 'VAR', 'IMG', 'SVG',
+  'BUTTON', 'INPUT', 'SELECT', 'LABEL', 'Q', 'CITE', 'DFN', 'BDI', 'BDO', 'WBR',
+]);
+
 // ── 상태 ─────────────────────────────────────────────────
 
 let settings = {
@@ -94,6 +107,61 @@ function loadSettings() {
       resolve();
     });
   });
+}
+
+// ── 블록 단위 추출: 분류/묶음 (순수 로직 — 판정 주입 가능) ──
+
+// 요소 분류: 'skip'(통째로 제외) | 'inline'(묶음 멤버 후보) | 'container'(재귀)
+// computeDisplay(el)는 CSS display 문자열 또는 null(판정 불가 → 태그 목록 폴백)
+function classifyElement(el, computeDisplay) {
+  if (EXCLUDED_CONTAINER_TAGS.has(el.tagName)) return 'skip';
+  if (el.getAttribute && el.getAttribute('translate') === 'no') return 'skip';
+  const display = computeDisplay ? computeDisplay(el) : null;
+  if (display === 'none') return 'skip';
+  if (display !== null) {
+    return display.indexOf('inline') === 0 ? 'inline' : 'container';
+  }
+  return INLINE_TAGS.has(el.tagName) ? 'inline' : 'container';
+}
+
+// 인라인 요소 내부에 비인라인 자손이 있는가 (카드 링크 감지 — 있으면 컨테이너 취급)
+function hasNonInlineContent(el, classify) {
+  for (let child = el.firstElementChild; child; child = child.nextElementSibling) {
+    const cls = classify(child);
+    if (cls === 'container') return true;
+    if (cls === 'inline' && hasNonInlineContent(child, classify)) return true;
+  }
+  return false;
+}
+
+// 트리를 걸으며 연속된 인라인/텍스트 형제를 묶음(run)으로 수집.
+// 컨테이너/skip/번역된 노드는 연속을 끊는다. CSS anonymous box 모델과 같은 규칙.
+function collectRuns(root, ctx) {
+  const runs = [];
+  let current = [];
+  function flush() {
+    if (current.length) { runs.push(current); current = []; }
+  }
+  function visit(container) {
+    for (let child = container.firstChild; child; child = child.nextSibling) {
+      if (ctx.isTranslated(child)) { flush(); continue; }
+      if (child.nodeType === 3) { current.push({ kind: 'text', node: child }); continue; }
+      if (child.nodeType !== 1) continue; // 주석 등
+      const cls = ctx.classify(child);
+      if (cls === 'skip') { flush(); continue; }
+      if (cls === 'inline') {
+        if (ctx.isProtected(child)) { current.push({ kind: 'void', el: child }); continue; }
+        if (ctx.hasNonInline(child) || ctx.isOversized(child)) { flush(); visit(child); continue; }
+        current.push({ kind: 'pair', el: child });
+        continue;
+      }
+      flush();
+      visit(child);
+    }
+    flush();
+  }
+  visit(root);
+  return runs;
 }
 
 // ── 언어 감지 ────────────────────────────────────────────
