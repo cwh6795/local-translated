@@ -14,7 +14,8 @@
 const DEFAULT_SETTINGS = {
   lmStudioUrl: 'http://localhost:1234',
   model: 'qwen3:8b',
-  batchSize: 3,
+  maxSegmentChars: 0,
+  nodeFallback: true,
   sourceLang: 'auto',
   translationMode: 'batch',  // 'batch' | 'full'
   maxTokens: 0,              // 0 = auto-calculate
@@ -39,7 +40,8 @@ const btnSettings = $('#btnSettings');
 const settingsPanel = $('#settingsPanel');
 const lmStudioUrl = $('#lmStudioUrl');
 const model = $('#model');
-const batchSize = $('#batchSize');
+const maxSegmentChars = $('#maxSegmentChars');
+const nodeFallback = $('#nodeFallback');
 const maxTokens = $('#maxTokens');
 const apiTimeout = $('#apiTimeout');
 const reasoningEffort = $('#reasoningEffort');
@@ -98,20 +100,21 @@ function loadSettings() {
     }
     lmStudioUrl.value = settings.lmStudioUrl;
     model.value = settings.model;
-    batchSize.value = settings.batchSize;
+    maxSegmentChars.value = settings.maxSegmentChars ?? 0;
+    nodeFallback.checked = settings.nodeFallback !== false;
     maxTokens.value = settings.maxTokens ?? 0;
     apiTimeout.value = settings.apiTimeout ?? 0;
     sourceLang.value = settings.sourceLang || 'auto';
     translationMode.value = settings.translationMode || 'batch';
     reasoningEffort.value = settings.reasoningEffort || 'none';
-    updateBatchSizeState();
   });
 }
 
 function saveSettings() {
   settings.lmStudioUrl = lmStudioUrl.value.trim() || DEFAULT_SETTINGS.lmStudioUrl;
   settings.model = model.value.trim() || DEFAULT_SETTINGS.model;
-  settings.batchSize = Math.max(1, Math.min(15, parseInt(batchSize.value) || 3));
+  settings.maxSegmentChars = parseInt(maxSegmentChars.value) || 0;
+  settings.nodeFallback = nodeFallback.checked;
   settings.sourceLang = sourceLang.value;
   settings.translationMode = translationMode.value;
   settings.maxTokens = parseInt(maxTokens.value) || 0;
@@ -310,11 +313,4 @@ sourceLang.addEventListener('change', () => {
 translationMode.addEventListener('change', () => {
   settings.translationMode = translationMode.value;
   chrome.storage.local.set({ settings });
-  updateBatchSizeState();
 });
-
-function updateBatchSizeState() {
-  const disabled = settings.translationMode === 'full';
-  batchSize.disabled = disabled;
-  batchSize.parentElement.style.opacity = disabled ? '0.4' : '1';
-}

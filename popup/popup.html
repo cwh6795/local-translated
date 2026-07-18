@@ -63,9 +63,16 @@
       <input type="text" id="model" placeholder="qwen3:8b">
     </div>
     <div class="setting-group">
-      <label for="batchSize">Batch Size (1-15)</label>
-      <input type="number" id="batchSize" min="1" max="15" value="3">
-      <span class="setting-hint">Full mode에서는 사용 안 함</span>
+      <label for="maxSegmentChars">Max Chars per Request (0=자동)</label>
+      <input type="number" id="maxSegmentChars" min="0" value="0" placeholder="0=기본 1500">
+      <span class="setting-hint">번역 단위 절단 한도이자 요청당 글자 예산 (하한 300)</span>
+    </div>
+    <div class="setting-group">
+      <label for="nodeFallback">
+        <input type="checkbox" id="nodeFallback" checked>
+        서식 실패 시 노드별 재번역 (링크/서식 보존)
+      </label>
+      <span class="setting-hint">끄면 실패한 단위는 서식 없는 평문으로 주입</span>
     </div>
     <div class="setting-group">
       <label for="maxTokens">Max Tokens (0=자동)</label>
