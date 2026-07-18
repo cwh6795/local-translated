@@ -532,6 +532,51 @@ test('undoUnitTranslations: 원본 노드 실체가 원래 순서로 복원 + We
   for (const n of p.childNodes) assert.ok(!translatedNodes.has(n), 'WeakSet에서 제거');
 });
 
+test('undoUnitTranslations: 원본과 다른 중첩으로 재배치된 번역도 undo 시 요소가 고아가 되지 않음', () => {
+  // 회귀 테스트: buildNodesFromTree가 스냅샷을 지연 촬영하면, 번역이 마커 검증은
+  // 통과하면서도 원래 <a> 밑에 있던 <b>를 <i> 밑으로 옮겨버릴 경우 <a>의 스냅샷이
+  // (이미 <b>가 빠져나간 뒤) 늦게 찍혀서 undo 후 <b>가 DOM에서 통째로 사라짐
+  const translatedNodes = new WeakSet();
+  const records = [];
+  const fns = load(
+    ['collectRuns', 'serializeRun', 'normalizeWhitespace', 'parseMarkerString',
+     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'injectUnit', 'undoUnitTranslations'],
+    {
+      console: silentConsole,
+      translatedNodes,
+      unitUndoRecords: records,
+      unitMap: new Map(),
+      document: { createTextNode: (t) => makeText(t) },
+    }
+  );
+  // 원본: <p>foo <a>bar <b>baz</b></a> <i>qux</i> end</p> → a=marker0, b=marker1, i=marker2
+  const b = makeEl('b', [makeText('baz')]);
+  const a = makeEl('a', [makeText('bar '), b]);
+  const i = makeEl('i', [makeText('qux')]);
+  const fooText = makeText('foo ');
+  const spaceText = makeText(' ');
+  const endText = makeText(' end');
+  const p = makeEl('p', [fooText, a, spaceText, i, endText]);
+  const unit = buildUnit(fns, p);
+
+  // 번역: b(marker1)를 a(marker0) 밑이 아니라 i(marker2) 밑에 중첩 — 마커는 정확히 1회씩이라 검증은 통과
+  const status = fns.injectUnit(unit, 'foo <i2>qux <b1>바즈</b1></i2> <a0>바</a0> end', false);
+  assert.strictEqual(status, 'ok', '마커 번호는 모두 1회씩 등장하므로 검증은 통과함');
+
+  fns.undoUnitTranslations();
+
+  assert.strictEqual(p.childNodes.length, 5, '원본 최상위 노드 5개 전부 복원');
+  assert.strictEqual(p.childNodes[0], fooText);
+  assert.strictEqual(p.childNodes[1], a);
+  assert.strictEqual(p.childNodes[2], spaceText);
+  assert.strictEqual(p.childNodes[3], i);
+  assert.strictEqual(p.childNodes[4], endText);
+  assert.strictEqual(a.textContent, 'bar baz', '<a> 내부 <b>가 원래대로 복원됨');
+  assert.strictEqual(b.parentNode, a, '<b> 요소가 고아가 되지 않고 원래 부모(a)로 복귀');
+  assert.strictEqual(i.textContent, 'qux', '<i> 내부는 원래 텍스트만 남음');
+  assert.strictEqual(p.textContent, 'foo bar baz qux end', 'p 전체 텍스트 완전 복원');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

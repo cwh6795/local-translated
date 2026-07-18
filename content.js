@@ -324,16 +324,17 @@ function stripMarkers(text) {
 // ── 블록 단위 주입 / Undo ────────────────────────────────
 
 // 검증 통과한 마커 트리를 실제 노드 나열로 재조립.
-// pair는 원본 요소 실체 재사용(리스너/프레임워크 연결 보존) — 내부 교체 전에
-// childNodes 스냅샷을 snapshots에 기록해 Undo가 원상 복구할 수 있게 함
-function buildNodesFromTree(children, markers, makeTextNode, snapshots) {
+// pair는 원본 요소 실체 재사용(리스너/프레임워크 연결 보존). 스냅샷은 여기서
+// 찍지 않음 — injectUnit이 DOM 변형 전에 전체 마커 요소를 한 번에 미리 찍어둠
+// (지연 촬영하면 번역이 원래 중첩과 다르게 재배치할 때 appendChild의 자동
+// 재부모교체로 인해 아직 안 찍은 조상 스냅샷이 이미 자식을 잃은 상태로 찍혀버림)
+function buildNodesFromTree(children, markers, makeTextNode) {
   const out = [];
   for (const c of children) {
     if (c.kind === 'text') { out.push(makeTextNode(c.text)); continue; }
     const el = markers[c.num].el;
     if (c.kind === 'void') { out.push(el); continue; }
-    snapshots.push({ el, children: Array.prototype.slice.call(el.childNodes) });
-    const newChildren = buildNodesFromTree(c.children, markers, makeTextNode, snapshots);
+    const newChildren = buildNodesFromTree(c.children, markers, makeTextNode);
     while (el.firstChild) el.removeChild(el.firstChild);
     for (const nc of newChildren) el.appendChild(nc);
     out.push(el);
@@ -345,7 +346,6 @@ function buildNodesFromTree(children, markers, makeTextNode, snapshots) {
 // 반환: 'ok' | 'invalid'(검증 실패 — DOM 불변) | 'gone'(노드가 DOM에서 사라짐)
 function injectUnit(unit, translated, plain) {
   let newTreeChildren;
-  const snapshots = [];
   if (plain) {
     newTreeChildren = [{ kind: 'text', text: stripMarkers(translated) }];
   } else {
@@ -360,7 +360,13 @@ function injectUnit(unit, translated, plain) {
     if (n.parentNode !== parent) return 'gone'; // 프레임워크가 일부를 옮김 — 건드리지 않음
   }
   const anchor = unit.nodes[unit.nodes.length - 1].nextSibling;
-  const inserted = buildNodesFromTree(newTreeChildren, unit.markers, (t) => document.createTextNode(t), snapshots);
+  // DOM 변형 전에 재사용될 마커 요소 전부를 한 번에 스냅샷 — 이후 어떤 재부모교체가
+  // 일어나도 각 요소의 "진짜 원본 자식" 기록은 이미 확보돼 있어 순서 무관하게 안전
+  const snapshots = unit.markers.map((m) => ({
+    el: m.el,
+    children: Array.prototype.slice.call(m.el.childNodes),
+  }));
+  const inserted = buildNodesFromTree(newTreeChildren, unit.markers, (t) => document.createTextNode(t));
   for (const n of unit.nodes) parent.removeChild(n);
   for (const n of inserted) parent.insertBefore(n, anchor);
   for (const n of inserted) translatedNodes.add(n);
