@@ -56,7 +56,8 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 - `{action: 'extract-units'}` → content가 블록 단위 배열(`{id, text}[]`, text는 마커 문자열) `sendResponse`
 - `{action: 'inject-units', results}` — 단위별 번역 결과 주입, content가 단위별 상태(`'ok'|'invalid'|'gone'`) 배열 `sendResponse`
 - `{action: 'extract-fallback-nodes', unitId}` — 마커 검증 실패 단위의 서브트리를 노드별 세그먼트로 재추출(레거시 폴백 경로 진입점), content가 세그먼트 배열 `sendResponse`
-- `{action: 'extract-nodes'}` → content가 텍스트 노드 배열 `sendResponse`, `{action: 'inject-translations', translations}` — 번역 결과 DOM에 주입 — **둘 다 레거시 노드별 경로, 폴백 전용** (invalid 단위 회복 라운드에서만 사용, 아래 "번역 파이프라인" §7 참고)
+- `{action: 'inject-translations', translations}` — 번역 결과 DOM에 주입. **레거시 노드별 경로** — invalid 단위 회복 라운드(nodeFallback ON, 아래 "번역 파이프라인" §7 참고)에서 실제로 사용됨
+- `{action: 'extract-nodes'}` → content가 텍스트 노드 배열 `sendResponse` — content.js 핸들러는 남아있지만 **background.js 어디에서도 더 이상 이 액션을 보내지 않는 미사용 잔존 코드** (회복 라운드는 `extract-fallback-nodes`를 씀; grep 확인 — `extract-nodes` 문자열은 로그/주석에만 남아 있고 `sendMessage` 호출부는 없음)
 - `{action: 'showProgress' | 'hideProgress'}`, `{action: 'setProgress', percent, text}` — 페이지 하단 progress bar
 - `{action: 'undo'}` — 원문 복원 (블록 단위 + 레거시 노드 단위 모두 복원)
 
@@ -73,7 +74,7 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 2026-07-18에 텍스트 노드 단위에서 **블록(번역 단위) 단위**로 개편함. 설계 배경과 대안 검토는 `docs/superpowers/specs/2026-07-18-block-translation-design.md` 참고. 인라인 태그(`<a>`, `<b>`)가 텍스트 노드를 쪼개면서 문장이 문맥 없이 조각조각 번역되던 문제(기계번역 티의 근본 원인)를 해소하는 게 목적. 기존 노드별 파이프라인(`extractTextNodes`/`injectTranslations`/`originalMap`)은 삭제하지 않고 **마커 검증 실패 단위의 폴백 전용**으로 강등해서 유지.
 
 1. `content.js#extractUnits()` — 4단계로 블록 단위를 만든다:
-   - **`collectRuns()`**: 트리를 걸으며 연속된 인라인 형제(텍스트 노드 포함)를 묶음(run)으로 수집. 판정은 `computeDisplayReal()`(실물 `getComputedStyle().display` — `inline*` → inline, `none`(또는 `visibility:hidden`/`opacity:0`) → skip, 그 외 → container, 판정 불가 시 `INLINE_TAGS` 태그 목록으로 폴백). `PROTECTED_INLINE_TAGS`(`CODE KBD SAMP VAR IMG SVG BUTTON INPUT SELECT`)는 내용을 노출하지 않는 `void` 아이템으로 묶음에 포함. `hasNonInlineContent()`로 카드 링크(`<a><div>…</div></a>`)를 감지하면 인라인이라도 컨테이너로 강등해 재귀. `translatedNodes`(WeakSet)에 이미 기록된 노드는 묶음 경계로 취급 — 재번역 방지가 여전히 노드 실체 기준으로 동작
+   - **`collectRuns()`**: 트리를 걸으며 연속된 인라인 형제(텍스트 노드 포함)를 묶음(run)으로 수집. 판정은 `computeDisplayReal()`(실물 `getComputedStyle().display` — `inline*` → inline, `none`(또는 `visibility:hidden`/`opacity:0`) → skip, 그 외 → container, 판정 불가 시 `INLINE_TAGS` 태그 목록으로 폴백). `PROTECTED_INLINE_TAGS`(`CODE KBD SAMP VAR IMG SVG BUTTON INPUT SELECT`)는 내용을 노출하지 않는 `void` 아이템으로 묶음에 포함. `hasNonInlineContent()`로 카드 링크(`<a><div>…</div></a>`)를 감지하거나, 인라인 요소 자신의 직렬화 크기가 절단 예산을 넘으면(`isOversized`, `measureItem() > maxLen`) 인라인이라도 컨테이너로 강등해 재귀. `translatedNodes`(WeakSet)에 이미 기록된 노드는 묶음 경계로 취급 — 재번역 방지가 여전히 노드 실체 기준으로 동작
    - **`splitOversizedTextItems()`**: `getMaxSegmentChars()`(설정값, 기본 1500) 초과하는 텍스트 아이템만 DOM `splitText()`로 실제 형제 노드로 쪼갬 — 무손실, 렌더링 무영향. 이후 파이프라인이 노드 단위로 균일해짐
    - **`cutRun()`**: 노드 경계에서만 자르는 greedy 절단 — 마커쌍이 구조적으로 갈라질 수 없음
    - **`serializeRun()`**: 마커 문자열 생성. 서식 인라인 요소는 등장 순서 번호가 붙은 태그쌍 `<a0>…</a0>`(속성 미노출, 중첩은 재귀 직렬화), 보호 요소·텍스트 없는 빈 pair(아이콘 `<i>` 등, 모델이 자주 삼켜서)는 self-closing void `<code1/>`. 텍스트는 `normalizeWhitespace()`로 연속 공백/줄바꿈을 스페이스 1개로 정규화(HTML 인라인 렌더링과 동치, 예전 라인 포맷의 "텍스트 내 줄바꿈이 라인 파서를 깨는" 잠복 버그도 함께 해소)
@@ -82,7 +83,7 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 3. `background.js#translateItems()` — batch/full 공통 루프 (블록 단위든 §7의 폴백 노드 세그먼트든 `{id, text}` 형태면 동일하게 처리):
    - **batch**: `packUnits()`가 `effectiveMaxSegmentChars(settings)`(=`getMaxSegmentChars()`와 동일 규칙, 기본 1500·하한 300) 글자 예산까지 단위를 greedy로 채워 그룹을 구성, 그룹별 순차 요청·progress 보고. 예산을 초과하는 단독 단위도 버리지 않고 단독 그룹으로 보냄(절단은 이미 §1에서 끝남)
    - **full**: 전체 단위를 한 그룹으로 묶어 한 번에 요청 (`packUnits` 안 씀)
-   - 두 모드 모두 응답에서 `id`가 없거나 빈 줄로 번역된 항목은 **누락**으로 집계 → 누락분만 모아 `packUnits`로 재패킹해 **1회만** 재요청(`silent: true`로 progress 재보고 생략, 메인 진행률 역행 방지). 재시도 후에도 없는 id는 원문 유지로 넘어감. **full 모드에서 인덱스 하나만 누락돼도 전체를 batch로 처음부터 다시 돌리던 예전 방식은 폐지** — 아래 "알려진 이슈" 참고
+   - 두 모드 모두 응답에서 `id`가 없거나 빈 줄로 번역된 항목은 **누락**으로 집계 → 누락분만 모아 `packUnits`로 재패킹해 **1회만** 재요청. 이 재요청은 내부적으로 `requestGroups(..., 'retry')`로 실행되는데, progress 보고 가드가 `phase === 'main' && !silent`라서 **retry phase는 `silent` 값과 무관하게 항상 보고가 생략됨**(phase 불일치 때문). `silent: true` 인자는 별도 용도로, invalid 단위 회복 라운드(§7)가 실패 세그먼트를 위해 `translateItems`를 다시 호출할 때 **그 두 번째 호출 자신의 main phase** 진행률 보고를 끄는 데 쓰임(메인 진행률 바가 0→100%로 두 번 도는 것 방지). 재시도 후에도 없는 id는 원문 유지로 넘어감. **full 모드에서 인덱스 하나만 누락돼도 전체를 batch로 처음부터 다시 돌리던 예전 방식은 폐지** — 아래 "알려진 이슈" 참고
 4. `background.js#callLMStudioApi()` — LM Studio `/v1/chat/completions` 호출. 번호 매긴 라인 포맷(`0: text\n1: text...`) 유지 — 시스템 프롬프트에 마커(`<a0>`/`<code1/>`) 보존 규칙이 추가됨 (아래 "시스템 프롬프트 설계" 참고)
 5. `background.js#parseLineTranslations()` — 응답을 라인 파싱, 누락 인덱스 수집. markdown 코드펜스(` ``` `) 자동 제거. 로직은 이전과 동일
 6. `content.js#injectUnit()` — 단위 하나를 검증 후 원자적으로 교체:
@@ -121,7 +122,7 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 }
 ```
 
-- **`batchSize`는 은퇴함** (블록 단위 개편으로 "몇 개씩 묶을지"가 "글자 예산으로 얼마나 채울지"(`maxSegmentChars`)로 대체됨). UI에서 제거됐고 `background.js`도 더 이상 참조하지 않음
+- **`batchSize`는 은퇴함** (블록 단위 개편으로 "몇 개씩 묶을지"가 "글자 예산으로 얼마나 채울지"(`maxSegmentChars`)로 대체됨). UI에서 제거됐고 **로직에서 읽는 곳은 0건**이지만, 기본 설정 객체 리터럴에는 `batchSize: 3`이 아직 남아 있음(`background.js` 두 곳 — 모듈 top-level 기본값, `loadSettings()` 내부 재선언 / `content.js` 한 곳) — 죽은 필드, 정리 여지 있음
 - `maxTokens`/`apiTimeout` 자동 계산: `autoMaxTokens = max(2048, 1024 + totalChars*20)`, `autoTimeout = min(600000, 20000 + totalChars*500)` (최대 10분)
 - `reasoningEffort`: OpenAI 표준 필드명 `reasoning_effort`를 body에 그대로 추가만 함. **모델별 분기 로직 없음 — 의도적임.** vLLM/Ollama의 OpenAI 호환 엔드포인트는 이 필드를 받아서 서버가 알아서 모델별로 내부 변환(vLLM: `enable_thinking` 자동 주입, Ollama: 내부 `think` 필드로 매핑)해줌. LiteLLM 소스를 직접 까본 결과, LiteLLM도 self-hosted 모델(Ollama/vLLM 경유)에 대해서는 모델별 매핑 코드를 안 짜고 그냥 이 필드를 통과시키기만 함 — 그러니 이 프로젝트도 모델명으로 분기하는 대신 표준 필드만 통과시키는 걸로 결정함.
 - **LM Studio는 현재 이 필드를 안정적으로 지원 안 함** (공식 문서 미기재, gpt-oss 한정 지원도 API 값이 무시되고 UI 설정값이 우선되는 미해결 버그 있음 — `lmstudio-bug-tracker#988`). 지금 당장은 켜도 눈에 띄는 효과가 없을 수 있음. vLLM/Ollama로 백엔드를 바꾸면 그때부터 제대로 작동하는 "미래 배선"으로 넣어둔 것.
