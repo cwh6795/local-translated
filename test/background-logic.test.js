@@ -90,10 +90,10 @@ test('handleStartTranslate가 분류 결과를 실제로 사용함 (문자열 �
 test('packUnits: 글자 예산 greedy 패킹', () => {
   const { packUnits } = load(['packUnits']);
   const u = (n, len) => ({ id: n, text: 'x'.repeat(len) });
-  const groups = packUnits([u('a', 30), u('b', 600), u('c', 800), u('d', 25), u('e', 1200)], 1500);
-  assert.strictEqual(groups.length, 2, 'a(30)+b(600)+c(800)+d(25)=1455 < 1500, then e(1200) exceeds');
+  const groups = packUnits([u('a', 30), u('b', 600), u('c', 800), u('d', 25), u('e', 1200), u('f', 200)], 1500);
+  assert.strictEqual(groups.length, 2, 'a(30)+b(600)+c(800)+d(25)=1455 < 1500, then e(1200) exceeds; e(1200)+f(200)=1400 fits');
   assert.strictEqual(groups[0].map((x) => x.id).join(','), 'a,b,c,d');
-  assert.strictEqual(groups[1].map((x) => x.id).join(','), 'e');
+  assert.strictEqual(groups[1].map((x) => x.id).join(','), 'e,f', 'split 후 두 번째 그룹도 multi-unit 누적 검증');
 });
 
 test('packUnits: 예산보다 큰 단위도 단독 그룹으로 포함 (버리지 않음)', () => {
@@ -101,6 +101,20 @@ test('packUnits: 예산보다 큰 단위도 단독 그룹으로 포함 (버리�
   const groups = packUnits([{ id: 'big', text: 'x'.repeat(3000) }, { id: 's', text: 'y' }], 1500);
   assert.strictEqual(groups.length, 2);
   assert.strictEqual(groups[0][0].id, 'big');
+});
+
+test('packUnits: 빈 배열', () => {
+  const { packUnits } = load(['packUnits']);
+  const groups = packUnits([], 1500);
+  assert.strictEqual(groups.length, 0, '빈 입력은 빈 배열 반환');
+});
+
+test('packUnits: 경계값 정확히 맞춤 (split 조건 > 사용)', () => {
+  const { packUnits } = load(['packUnits']);
+  const u = (n, len) => ({ id: n, text: 'x'.repeat(len) });
+  const groups = packUnits([u('x', 1000), u('y', 500)], 1500);
+  assert.strictEqual(groups.length, 1, 'x(1000)+y(500)=1500 정확히 맞으면 한 그룹');
+  assert.strictEqual(groups[0].map((x) => x.id).join(','), 'x,y', 'split 조건이 > 이므로 정확한 경계는 포함');
 });
 
 test('effectiveMaxSegmentChars: 0=1500, 하한 300', () => {
