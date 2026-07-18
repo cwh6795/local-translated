@@ -25,6 +25,8 @@ let settings = {
   maxTokens: 0,
   apiTimeout: 0,
   reasoningEffort: 'none',
+  maxSegmentChars: 0,
+  nodeFallback: true,
 };
 
 // ── 취소 처리 (AbortController) ──────────────────────────
@@ -81,6 +83,8 @@ function loadSettings() {
           maxTokens: 0,
           apiTimeout: 0,
           reasoningEffort: 'none',
+          maxSegmentChars: 0,
+          nodeFallback: true,
           ...data.settings,
         };
       }
@@ -226,6 +230,33 @@ function classifyExtractedNodes(nodes) {
   if (!nodes) return 'unreachable'; // content script 미주입
   if (nodes.length === 0) return 'empty'; // 진짜로 번역할 텍스트가 없음
   return 'ok';
+}
+
+// ── 단위 패킹 (batch 모드 요청 구성) ─────────────────────
+
+// content의 getMaxSegmentChars와 동일 규칙 — 절단 한도이자 패킹 예산
+function effectiveMaxSegmentChars(settings) {
+  const v = settings.maxSegmentChars > 0 ? settings.maxSegmentChars : 1500;
+  return Math.max(300, v);
+}
+
+// 단위들을 글자 예산까지 greedy로 채워 요청 그룹 구성.
+// 예산 초과 단위도 단독 그룹으로 포함 (절단은 content 책임 — 여기서 버리면 번역 누락)
+function packUnits(units, limit) {
+  const groups = [];
+  let current = [];
+  let size = 0;
+  for (const u of units) {
+    if (current.length > 0 && size + u.text.length > limit) {
+      groups.push(current);
+      current = [];
+      size = 0;
+    }
+    current.push(u);
+    size += u.text.length;
+  }
+  if (current.length) groups.push(current);
+  return groups;
 }
 
 // ── 배치 번역 ────────────────────────────────────────────

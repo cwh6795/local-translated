@@ -87,6 +87,29 @@ test('handleStartTranslate가 분류 결과를 실제로 사용함 (문자열 �
     'unreachable 분기의 사용자 안내 메시지가 있어야 함');
 });
 
+test('packUnits: 글자 예산 greedy 패킹', () => {
+  const { packUnits } = load(['packUnits']);
+  const u = (n, len) => ({ id: n, text: 'x'.repeat(len) });
+  const groups = packUnits([u('a', 30), u('b', 600), u('c', 800), u('d', 25), u('e', 1200)], 1500);
+  assert.strictEqual(groups.length, 2, 'a(30)+b(600)+c(800)+d(25)=1455 < 1500, then e(1200) exceeds');
+  assert.strictEqual(groups[0].map((x) => x.id).join(','), 'a,b,c,d');
+  assert.strictEqual(groups[1].map((x) => x.id).join(','), 'e');
+});
+
+test('packUnits: 예산보다 큰 단위도 단독 그룹으로 포함 (버리지 않음)', () => {
+  const { packUnits } = load(['packUnits']);
+  const groups = packUnits([{ id: 'big', text: 'x'.repeat(3000) }, { id: 's', text: 'y' }], 1500);
+  assert.strictEqual(groups.length, 2);
+  assert.strictEqual(groups[0][0].id, 'big');
+});
+
+test('effectiveMaxSegmentChars: 0=1500, 하한 300', () => {
+  const { effectiveMaxSegmentChars } = load(['effectiveMaxSegmentChars']);
+  assert.strictEqual(effectiveMaxSegmentChars({ maxSegmentChars: 0 }), 1500);
+  assert.strictEqual(effectiveMaxSegmentChars({ maxSegmentChars: 50 }), 300);
+  assert.strictEqual(effectiveMaxSegmentChars({ maxSegmentChars: 2000 }), 2000);
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;
