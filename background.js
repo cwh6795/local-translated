@@ -26,6 +26,7 @@ let settings = {
   reasoningEffort: 'none',
   maxSegmentChars: 0,
   nodeFallback: true,
+  filterEnabled: true,
 };
 
 // ── 취소 처리 (AbortController) ──────────────────────────
@@ -83,6 +84,7 @@ function loadSettings() {
           reasoningEffort: 'none',
           maxSegmentChars: 0,
           nodeFallback: true,
+          filterEnabled: true,
           ...data.settings,
         };
       }
@@ -144,21 +146,42 @@ async function handleStartTranslate(tabId, incomingSettings) {
       return;
     }
 
-    // 2. 언어 감지
-    const detectedLang = detectLanguage(units[0].text);
+    // 2. 필터링: 번역 불필요 단위 제거 (LLM YES/NO)
+    let translateUnits = units;
+    if (mergedSettings.filterEnabled !== false) {
+      const { filtered } = await filterUnits(units, mergedSettings, abortController?.signal, tabId);
+      translateUnits = filtered;
+      console.log(`[LM Translate Background] After filter: ${translateUnits.length}/${units.length} units for translation`);
+    } else {
+      console.log(`[LM Translate Background] Filter disabled, passing all ${units.length} units through`);
+    }
+
+    if (translateUnits.length === 0) {
+      console.log('[LM Translate Background] No units to translate after filtering');
+      await chrome.storage.local.remove('translationInProgress');
+      await chrome.storage.local.remove('translationDone');
+      chrome.runtime.sendMessage({
+        action: 'error',
+        message: '번역할 텍스트가 없습니다.',
+      });
+      return;
+    }
+
+    // 3. 언어 감지
+    const detectedLang = detectLanguage(translateUnits[0].text);
     const effectiveLang = mergedSettings.sourceLang === 'auto' ? detectedLang : mergedSettings.sourceLang;
     console.log(`[LM Translate Background] Detected language: ${detectedLang}, effective: ${effectiveLang}`);
 
-    // 3. 번역 (그룹 요청 + 누락 재요청)
-    const translations = await translateItems(units, mergedSettings, effectiveLang, abortController?.signal, tabId);
+    // 4. 번역 (그룹 요청 + 누락 재요청)
+    const translations = await translateItems(translateUnits, mergedSettings, effectiveLang, abortController?.signal, tabId);
 
-    // 4. 주입 — content가 단위별 검증 후 상태 반환
+    // 5. 주입 — content가 단위별 검증 후 상태 반환
     const results = [];
     translations.forEach((translated, id) => results.push({ id, translated }));
     console.log(`[LM Translate Background] Injecting ${results.length} units`);
     const statuses = await chrome.tabs.sendMessage(tabId, { action: 'inject-units', results });
 
-    // 5. 마커 검증 실패 단위 회복
+    // 6. 마커 검증 실패 단위 회복
     const invalidIds = (statuses || []).filter((s) => s.status === 'invalid').map((s) => s.id);
     if (invalidIds.length > 0) {
       console.log(`[LM Translate Background] ${invalidIds.length} units failed marker validation`);
@@ -227,6 +250,154 @@ function classifyExtractedNodes(nodes) {
   if (!nodes) return 'unreachable'; // content script 미주입
   if (nodes.length === 0) return 'empty'; // 진짜로 번역할 텍스트가 없음
   return 'ok';
+}
+
+// ── 단위 필터링 모듈 ──────────────────────────────────────
+// extract-units 응답 중 번역 불필요 단위 (JS 코드, 마커만 있는 등) 를 LLM 으로 걸러냄.
+// 인터페이스: filterUnits(units, settings, signal, tabId) → { filtered: [...], skipped: [...] }
+// 구현 교체 용이 — heuristic → LLM YES/NO → ...
+// 현재: 동일한 모델에 "번역할 내용인가? (YES/NO)" 질문
+// fail-open 원칙: 파싱 불가·요청 실패·타임아웃은 전부 YES(번역함) — 단, 사용자 취소는 전파
+
+// 필터 응답 파싱: "0: YES\n1: NO\n..." → Map(인덱스 → bool), 모든 인덱스 채워서 반환
+// - 비매칭 라인(프리앰블/빈 줄/설명 붙은 라인)은 무시 — 파싱 예산을 소모하지 않음
+// - 범위 밖 인덱스는 버림, 모델이 응답을 반복하면 첫 블록이 이김
+// - 미분류 인덱스는 YES (번역 누락 방지)
+function parseFilterDecisions(rawResponse, groupSize) {
+  const decisions = new Map();
+  for (const line of rawResponse.trim().split('\n')) {
+    if (decisions.size >= groupSize) break;
+    const m = line.match(/^(\d+)\s*:\s*(YES|NO)\s*$/i);
+    if (!m) continue;
+    const idx = parseInt(m[1], 10);
+    if (idx >= groupSize || decisions.has(idx)) continue;
+    decisions.set(idx, m[2].toUpperCase() === 'YES');
+  }
+  for (let i = 0; i < groupSize; i++) {
+    if (!decisions.has(i)) decisions.set(i, true);
+  }
+  return decisions;
+}
+
+async function filterUnits(units, settings, signal, tabId) {
+  if (units.length === 0) return { filtered: [], skipped: [] };
+
+  const limit = effectiveMaxSegmentChars(settings);
+  const groups = packUnits(units, limit);
+
+  console.log(`[LM Translate Background] filterUnits: split into ${groups.length} group(s) (limit: ${limit} chars)`);
+
+  // 전역 decisions (인덱스 → YES/NO)
+  const allDecisions = new Map();
+
+  for (let g = 0; g < groups.length; g++) {
+    const group = groups[g];
+    const groupSize = group.length;
+
+    const prompt = `You are a translator assistant. For each text unit below, decide if it contains user-facing text that should be translated.
+
+Rules:
+- YES = natural language text, UI labels, button text, headings, paragraphs, comments, etc.
+- NO = JavaScript code, module loaders, base64/hash arrays, HTML marker tags only, empty/whitespace, identifiers, URLs.
+
+Text units:
+${group.map((u, i) => `${i}: ${u.text}`).join('\n')}
+
+Respond with EXACTLY one line per unit:
+0: YES
+1: NO
+2: YES
+...
+
+Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
+
+    const url = settings.lmStudioUrl.replace(/\/$/, '');
+    const body = {
+      model: settings.model,
+      messages: [{ role: 'user', content: prompt }],
+      max_tokens: Math.max(2560, groupSize * 80),
+      temperature: 0,
+      // reasoning 모델이라도 필터는 단순 분류 — reasoning 토큰이 답변을 삼키지 않게 끔
+      // (reasoning_effort: 'none'은 vLLM/Ollama/gpt-oss 모두 표준 필드로 받아서 내부에서 처리)
+      reasoning_effort: 'none',
+    };
+
+    // 필터 단계 진행 표시 — 페이지 하단 바 텍스트만 갱신 (메인 번역이 0%부터 시작하므로 percent는 0 고정)
+    chrome.tabs.sendMessage(tabId, {
+      action: 'setProgress',
+      percent: 0,
+      text: `번역 전 전처리 중… (${g + 1}/${groups.length})`,
+    }).catch(() => {});
+
+    const controller = new AbortController();
+    const timeout = settings.apiTimeout > 0 ? settings.apiTimeout : 30000; // 필터는 30초
+    const timer = setTimeout(() => controller.abort(), timeout);
+
+    try {
+      const fetchSignal = signal ? combineSignals([controller.signal, signal]) : controller.signal;
+
+      console.log(`[LM Translate Background] ── FILTER REQUEST JSON ──`);
+      console.log(JSON.stringify(body, null, 2));
+      console.log(`[LM Translate Background] ── FILTER REQUEST UNITS ──`);
+      console.log(group.map((u, i) => `${i}: ${u.text}`).join('\n'));
+
+      const response = await fetch(`${url}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: fetchSignal,
+      });
+
+      if (!response.ok) {
+        const errorBody = await response.text();
+        throw new Error(`HTTP ${response.status}: ${errorBody.slice(0, 200)}`);
+      }
+
+      const data = await response.json();
+      const rawResponse = data.choices?.[0]?.message?.content || '';
+
+      console.log(`[LM Translate Background] ── FILTER RESPONSE JSON ──`);
+      console.log(JSON.stringify(data, null, 2));
+      console.log(`[LM Translate Background] ── FILTER RESPONSE TEXT ──`);
+      console.log(rawResponse);
+
+      // 파싱 — 미분류/범위 밖/반복 응답은 parseFilterDecisions가 fail-open으로 처리
+      const decisions = parseFilterDecisions(rawResponse, groupSize);
+
+      // 전역 decisions에 병합 (인덱스 = 전역 순서)
+      let globalIdx = 0;
+      for (let p = 0; p < g; p++) globalIdx += groups[p].length;
+      group.forEach((u, localIdx) => {
+        allDecisions.set(globalIdx + localIdx, decisions.get(localIdx));
+      });
+
+    } catch (err) {
+      // 사용자 취소는 fail-open 대상이 아님 — 남은 그룹/번역까지 즉시 중단되도록 전파
+      if (err.name === 'AbortError' && abortController === null) throw err;
+      console.warn(`[LM Translate Background] filterUnits group ${g} FAILED: ${err.message} — passing all units in this group through`);
+      // 실패한 그룹의 모든 단위 → YES
+      let globalIdx = 0;
+      for (let p = 0; p < g; p++) globalIdx += groups[p].length;
+      group.forEach((u, localIdx) => {
+        allDecisions.set(globalIdx + localIdx, true);
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const filtered = [];
+  const skipped = [];
+  units.forEach((u, i) => {
+    if (allDecisions.get(i) !== false) {
+      filtered.push(u);
+    } else {
+      skipped.push(u);
+    }
+  });
+
+  console.log(`[LM Translate Background] filterUnits: ${skipped.length}/${units.length} skipped, ${filtered.length} kept`);
+  return { filtered, skipped };
 }
 
 // ── 단위 패킹 (batch 모드 요청 구성) ─────────────────────

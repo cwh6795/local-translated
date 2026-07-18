@@ -142,6 +142,52 @@ test('시스템 프롬프트: 마커 규칙 포함 + N줄 재강조는 맨 끝 �
   assert.ok(markerRule < critical, 'N줄 재강조(CRITICAL)가 프롬프트 맨 끝 (recency 효과 유지)');
 });
 
+test('parseFilterDecisions: 기본 파싱 (대소문자 무시)', () => {
+  const { parseFilterDecisions } = load(['parseFilterDecisions']);
+  const d = parseFilterDecisions('0: YES\n1: NO\n2: yes', 3);
+  assert.strictEqual(d.get(0), true);
+  assert.strictEqual(d.get(1), false);
+  assert.strictEqual(d.get(2), true, '소문자 yes도 인식');
+});
+
+test('parseFilterDecisions: 프리앰블/빈 줄이 뒤쪽 정답 라인을 잘라먹지 않음', () => {
+  const { parseFilterDecisions } = load(['parseFilterDecisions']);
+  const d = parseFilterDecisions('Here are the results:\n\n0: YES\n1: NO', 2);
+  assert.strictEqual(d.get(0), true, '비매칭 라인이 파싱 예산을 소모하면 안 됨');
+  assert.strictEqual(d.get(1), false, '마지막 정답 라인까지 파싱되어야 함');
+});
+
+test('parseFilterDecisions: 범위 밖 인덱스는 무시, 미분류는 YES (fail-open)', () => {
+  const { parseFilterDecisions } = load(['parseFilterDecisions']);
+  const d = parseFilterDecisions('0: NO\n7: NO', 2);
+  assert.strictEqual(d.get(0), false);
+  assert.strictEqual(d.get(1), true, '미분류 인덱스는 번역 누락 방지 위해 YES');
+  assert.strictEqual(d.has(7), false, 'groupSize 밖 인덱스는 버려야 함');
+});
+
+test('parseFilterDecisions: 모델이 응답을 반복해도 첫 블록이 이김', () => {
+  const { parseFilterDecisions } = load(['parseFilterDecisions']);
+  const d = parseFilterDecisions('0: YES\n1: NO\n0: YES\n1: YES', 2);
+  assert.strictEqual(d.get(1), false, '전체 인덱스 수집 완료 후 반복 블록은 무시');
+});
+
+test('parseFilterDecisions: 빈 응답/형식 불일치는 전부 YES', () => {
+  const { parseFilterDecisions } = load(['parseFilterDecisions']);
+  const d1 = parseFilterDecisions('', 2);
+  assert.strictEqual(d1.get(0), true);
+  assert.strictEqual(d1.get(1), true);
+  const d2 = parseFilterDecisions('0: YES — because it is prose', 1);
+  assert.strictEqual(d2.get(0), true, '설명이 붙은 라인은 비매칭 → 기본 YES');
+});
+
+test('filterUnits 배선: 사용자 취소 전파 + fail-open 통과 (문자열 수준)', () => {
+  assert.ok(src.includes('function filterUnits('), '필터 모듈 존재');
+  assert.ok(src.includes('parseFilterDecisions(rawResponse, groupSize)'),
+    'filterUnits가 파싱을 순수 함수에 위임해야 함');
+  assert.ok(src.includes("if (err.name === 'AbortError' && abortController === null) throw err;"),
+    '사용자 취소는 그룹 fail-open으로 삼키지 말고 전파해야 함');
+});
+
 test('배치 폴백 + silent 회복 배선 (문자열 수준)', () => {
   assert.ok(src.includes('function translateItems(items, settings, effectiveLang, signal, tabId, silent)'),
     'translateItems가 6번째 인자 silent를 받아야 함');

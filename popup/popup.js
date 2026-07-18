@@ -16,6 +16,7 @@ const DEFAULT_SETTINGS = {
   model: 'qwen3:8b',
   maxSegmentChars: 0,
   nodeFallback: true,
+  filterEnabled: true,       // LLM-based pre-filter for non-translatable units
   sourceLang: 'auto',
   translationMode: 'batch',  // 'batch' | 'full'
   maxTokens: 0,              // 0 = auto-calculate
@@ -42,6 +43,7 @@ const lmStudioUrl = $('#lmStudioUrl');
 const model = $('#model');
 const maxSegmentChars = $('#maxSegmentChars');
 const nodeFallback = $('#nodeFallback');
+const filterEnabled = $('#filterEnabled');
 const maxTokens = $('#maxTokens');
 const apiTimeout = $('#apiTimeout');
 const reasoningEffort = $('#reasoningEffort');
@@ -102,6 +104,7 @@ function loadSettings() {
     model.value = settings.model;
     maxSegmentChars.value = settings.maxSegmentChars ?? 0;
     nodeFallback.checked = settings.nodeFallback !== false;
+    filterEnabled.checked = settings.filterEnabled !== false;
     maxTokens.value = settings.maxTokens ?? 0;
     apiTimeout.value = settings.apiTimeout ?? 0;
     sourceLang.value = settings.sourceLang || 'auto';
@@ -115,6 +118,7 @@ function saveSettings() {
   settings.model = model.value.trim() || DEFAULT_SETTINGS.model;
   settings.maxSegmentChars = parseInt(maxSegmentChars.value) || 0;
   settings.nodeFallback = nodeFallback.checked;
+  settings.filterEnabled = filterEnabled.checked;
   settings.sourceLang = sourceLang.value;
   settings.translationMode = translationMode.value;
   settings.maxTokens = parseInt(maxTokens.value) || 0;

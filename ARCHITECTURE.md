@@ -3,14 +3,16 @@
 ## 1. 파일 구조
 
 ```
-manifest.json          # Extension manifest (v2 or v3)
+manifest.json          # Extension manifest (MV2, persistent background)
+background.html        # persistent background page 진입점
+background.js          # 번역 오케스트레이션 — API 호출, 배치 처리, 상태 관리
 popup/
   popup.html           # 툴바 팝업 UI
-  popup.js             # 팝업 로직 (메시징, 상태 관리)
+  popup.js             # 팝업 UI 로직 (메시징, 상태 표시, 설정)
   popup.css            # 팝업 스타일
-content.js             # 콘텐츠 스크립트 — DOM 조작, 텍스트 추출/주입
-content.css            # 콘텐츠 스크립트용 스타일 (로딩 인디케이터 등)
-background.js          # (선택) 서비스 워커 — 연결 상태 체크 등
+content.js             # DOM 조작 — 텍스트 추출/주입, undo, progress bar
+content.css            # 콘텐츠 스크립트용 스타일 (페이지 progress bar)
+icons/icon*.png        # 익스텐션 아이콘
 ```
 
 **빌드 도구 없음** — 바닐라 HTML/JS/CSS. Safari Extension은 빌드 스테이지를 요구하지 않으므로 그대로 `.html`, `.js`를 Safari에 로드 가능.
@@ -24,17 +26,30 @@ background.js          # (선택) 서비스 워커 — 연결 상태 체크 등
 │                     Safari Browser                       │
 │                                                         │
 │  ┌──────────────┐    ┌──────────────────────────────┐   │
-│  │   Popup      │    │      Content Script          │   │
-│  │              │msg  │                              │   │
-│  │  • Translate │────▶│  • DOM traversal           │   │
-│  │    Button    │◀────│  • Text extraction         │   │
-│  │  • Progress  │msg  │  • Translation injection   │   │
-│  │  • Settings  │────▶│  • Undo                    │   │
-│  │  • Status    │◀────│                              │   │
-│  └──────────────┘    └──────────────────────────────┘   │
-│         │                         │                      │
-│         │  chrome.storage.local   │                      │
-│         └─────────────────────────┘                      │
+│  │   Popup      │msg  │      Content Script          │   │
+│  │              │────▶│                              │   │
+│  │  • Translate │◀────│  • DOM traversal             │   │
+│  │  • Progress  │msg  │  • Unit extraction           │   │
+│  │  • Settings  │◀────│  • Translation injection     │   │
+│  │  • Status    │msg  │  • Undo                      │   │
+│  │  • Cancel    │────▶│  • Page progress bar         │   │
+│  └──────────────┘    └──────────┬───────────────────┘   │
+│         │                       │                        │
+│         │  chrome.storage       │  chrome.tabs           │
+│         │  .local               │  .sendMessage          │
+│         └───────────────────────┘                        │
+│                                                         │
+│  ┌──────────────────────────────────────────┐           │
+│  │  Background (persistent)                  │           │
+│  │  • start-translate 수신                   │           │
+│  │  • extract-units → content script         │           │
+│  │  • callLMStudioApi → fetch()              │           │
+│  │  • parseLineTranslations → 라인 파싱      │           │
+│  │  • inject-units → content script          │           │
+│  │  • progress/done/error → popup            │           │
+│  │  • translationInProgress/Done 상태 저장   │           │
+│  │  • AbortController 기반 취소              │           │
+│  └──────────────────────────────────────────┘           │
 │                                                         │
 │  ┌──────────────────────────────────────────┐           │
 │  │         LM Studio (localhost:1234)        │           │
@@ -44,147 +59,246 @@ background.js          # (선택) 서비스 워커 — 연결 상태 체크 등
 ```
 
 **핵심 원칙:**
-- **Content script가 모두 함** — DOM 조작, 텍스트 추출/주입, undo, progress 표시
+- **Background script가 모두 함** — 번역 오케스트레이션, API 호출, 상태 관리
+- **Content script는 DOM만** — 추출/주입/undo/progress 표시 (로직 없음)
 - **Popup은 컨트롤 패널** — 버튼 클릭, 설정, 진행률/상태 피드백
-- **Content ↔ Popup 통신** — `chrome.runtime.sendMessage()` (양방향)
-- **Content ↔ LM Studio 통신** — `fetch()` 직접 호출 (CORS: localhost는 허용)
-- **Popup ↔ Storage** — `chrome.storage.local` 직접 읽기/쓰기
-- **Content ↔ Storage** — 설정 읽기 위해 `chrome.storage.local` 읽기
+- **Background ↔ Popup** — `chrome.runtime.sendMessage()` (단방향 push)
+- **Background ↔ Content** — `chrome.tabs.sendMessage()` (양방향, sendResponse 지원)
+- **Content ↔ LM Studio** — ❌ 안 함. Background가 fetch() 호출 (CORS, 팝업 생명주기 문제 해결)
+- **chrome.storage.local** — 상태 지속성 (translationInProgress, translationDone, settings)
 
 ---
 
 ## 3. 메시지 프로토콜
 
-### Popup → Content
+### Popup → Background
 
 | action | payload | 설명 |
 |--------|---------|------|
-| `translate` | `{ settings }` | 번역 시작 — 현재 페이지 텍스트 추출·번역·주입 |
-| `undo` | `{}` | 마지막 번역 되돌리기 |
-| `check-status` | `{}` | LM Studio 연결 상태 확인 요청 |
+| `start-translate` | `{ tabId, settings }` | 번역 시작 |
+| `cancel-translate` | `{}` | 번역 취소 |
 
-### Content → Popup
+### Background → Popup
 
 | action | payload | 설명 |
 |--------|---------|------|
-| `progress` | `{ current, total, segment }` | 번역 진행률 (배치 단위) |
-| `status` | `{ connected: bool, url: string }` | LM Studio 연결 상태 |
+| `progress` | `{ current, total, segment }` | 번역 진행률 |
 | `done` | `{ segments: number }` | 번역 완료 |
 | `error` | `{ message: string }` | 에러 발생 |
-| `undone` | `{}` | 되돌리기 완료 |
 
-### Content ↔ Storage
+### Background ↔ Content
 
-| operation | key | value |
-|-----------|-----|-------|
-| read/write | `settings` | `{ lmStudioUrl, model, batchSize, sourceLang }` |
-| read/write | `originalText` | `{ map: Map<selector, originalText> }` |
+| direction | action | payload | 설명 |
+|-----------|--------|---------|------|
+| B→C | `extract-units` | `{}` | 번역 단위 추출 요청 |
+| C→B | (response) | `{ id, text }[]` | 추출된 단위 목록 |
+| B→C | `inject-units` | `{ results: [{ id, translated }] }` | 번역 결과 주입 |
+| C→B | (response) | `{ id, status }[]` | 주입 상태 (ok/invalid/gone) |
+| B→C | `extract-fallback-nodes` | `{ unitId }` | 마커 검증 실패 단위 폴백 노드 추출 |
+| C→B | (response) | `{ id, text }[]` | 폴백 세그먼트 목록 |
+| B→C | `inject-translations` | `{ translations: [{ id, translation }] }` | 레거시 노드별 주입 (폴백) |
+| B→C | `setProgress` | `{ percent, text }` | 페이지 progress bar 업데이트 |
+| B→C | `showProgress` | `{}` | progress bar 표시 |
+| B→C | `hideProgress` | `{}` | progress bar 숨김 |
+| P→C | `undo` | `{}` | 마지막 번역 되돌리기 |
+
+### Storage Keys
+
+| key | value | 설명 |
+|-----|-------|------|
+| `settings` | `{ lmStudioUrl, model, sourceLang, translationMode, maxTokens, apiTimeout, reasoningEffort, maxSegmentChars, nodeFallback, filterEnabled }` | 사용자 설정 |
+| `translationInProgress` | `{ tabId }` | 진행 중인 번역 탭 ID |
+| `translationDone` | `{ tabId }` | 완료된 번역 탭 ID (Undo 버튼 표시용) |
 
 ---
 
-## 4. 번역 파이프라인 (Content Script)
+## 4. 번역 파이프라인 (Background Script)
 
 ```
-DOM Traversal
+start-translate 수신
     │
     ▼
-┌─────────────────────┐
-│  요소 필터링         │  script, style, noscript, pre, code,
-│                     │  textarea, input, button, [translate="no"],
-│                     │  .already-translated 제외
-└──────────┬──────────┘
+┌─────────────────────────────┐
+│  translationInProgress 저장  │  storage.local
+│  popup/progress 초기화       │  progress 0%, Cancel 버튼 표시
+└──────────┬──────────────────┘
            │
            ▼
-┌─────────────────────┐
-│  텍스트 추출         │  textNode.textContent 저장
-│                     │  원본을 originalText Map에 저장
-│                     │  (CSS selector 기반 복구용)
-└──────────┬──────────┘
+┌─────────────────────────────┐
+│  extract-units (content)    │  DOM 탐색 → 블록 단위 추출
+│                             │  classifyElement → collectRuns →
+│                             │  serializeRun → 마커 문자열 생성
+└──────────┬──────────────────┘
            │
            ▼
-┌─────────────────────┐
-│  텍스트 결합         │  연속 textNode를 배치 단위로 결합
-│                     │  최대 N개 segment (배치 크기)
-└──────────┬──────────┘
+┌─────────────────────────────┐
+│  filterUnits (background)   │  번역 불필요 단위 제거
+│                             │  동일한 LLM 모델에 YES/NO 질문:
+│                             │  "이 단위에 번역할 내용이 있는가?"
+│                             │  prompt: 0: text\n1: text\n...
+│                             │  응답: 0: YES\n1: NO\n...
+│                             │  인터페이스 고정 → 구현 교체 용이
+│                             │  (LLM YES/NO → ...)
+└──────────┬──────────────────┘
            │
            ▼
-┌─────────────────────┐
-│  언어 감지           │  휴리스틱: 유니코드 범위,
-│                     │  n-gram 빈도, 첫 단어들
-└──────────┬──────────┘
+    units = [{id, text}]
+    (텍스트 + 마커 태그)
            │
            ▼
-┌─────────────────────┐
-│  LM Studio 호출       │  POST /v1/chat/completions
-│  (반복, 배치 단위)    │  system: "Korean translator"
-│                     │  user: 원문 텍스트
-│                     │  progress 메시지 → Popup
-└──────────┬──────────┘
+┌─────────────────────────────┐
+│  언어 감지                  │  휴리스틱 (유니코드 범위 비율)
+│                             │  첫 단위 텍스트로 판정
+│                             │  sourceLang: 'auto'일 때만
+└──────────┬──────────────────┘
            │
            ▼
-┌─────────────────────┐
-│  DOM 주입            │  textNode.textContent = 번역문
-│                     │  data-translated="true" 플래그 설정
-│                     │  undo를 위한 원본 저장
-└──────────┬──────────┘
+┌─────────────────────────────┐
+│  packUnits: 그룹화           │  maxSegmentChars(기본 1500)까지
+│                             │  greedy 패킹 (batch 모드)
+│                             │  full 모드: 전체 한 그룹
+└──────────┬──────────────────┘
            │
            ▼
-       완료
+┌─────────────────────────────┐
+│  callLMStudioApi (반복)      │  POST /v1/chat/completions
+│  그룹 수만큼 호출             │  system: 번역 프롬프트 +
+│                             │  reasoning_effort 지원
+│                             │  timeout 자동 계산 +
+│                             │  사용자 취소 AbortSignal
+│                             │  retry 1회
+└──────────┬──────────────────┘
+           │
+           ▼
+┌─────────────────────────────┐
+│  parseLineTranslations       │  markdown 코드 블록 제거
+│                             │  "0: ...\n1: ..." 라인 파싱
+│                             │  누락 인덱스 감지
+└──────────┬──────────────────┘
+           │
+           ▼
+┌─────────────────────────────┐
+│  inject-units (content)      │  마커 문자열 파싱 + 검증
+│                             │  validateAgainstMarkers:
+│                             │  - 번호 정확히 1회 등장
+│                             │  - kind 일치
+│                             │  - 교차 중첩 없음
+└──────────┬──────────────────┘
+           │
+           ▼
+    status: ok | invalid | gone
+           │
+     ┌─────┴──────┐
+     │ invalid    │ ok/gone
+     │ 단위 있음   │
+     ▼            │
+┌─────────────┐  │
+│ 폴백 처리   │  │
+│             │  │
+│ nodeFallback│  │
+│ = true:     │  │
+│  extract-   │  │
+│  fallback-  │  │
+│  nodes →   │  │
+│  재번역     │  │
+│             │  │
+│ nodeFallback│  │
+│ = false:    │  │
+│  plain=true │  │
+│  (마커 벗   │  │
+│   킨 평문) │  │
+└──────┬──────┘  │
+       │         │
+       ▼         ▼
+┌─────────────────────────────┐
+│  translationDone 저장        │
+│  translationInProgress 삭제  │
+│  progress 숨김               │
+│  done 메시지 → popup         │
+└─────────────────────────────┘
 ```
 
 ---
 
-## 5. DOM 주입 전략
+## 5. 블록 단위 번역 (Marker-Based)
 
-### 접근법: 직접 textNode 교체 + 플래그
-
-```
-<p> Hello, <span>world</span>! </p>
-```
+### 직렬화 (Content Script)
 
 ```
-1. textNode "Hello, " → 교체 + data-translated="true" 설정
-2. textNode "world" (span 내) → 교체
-3. textNode "! " → 교체
+DOM 트리를 순회하며 인라인/텍스트 형제를 run으로 묶음
+    │
+    ▼
+각 run → 마커 문자열 직렬화
+    │
+    │  <span>Hello</span> world  →  <span0>Hello</span0> world
+    │  <code>const x = 1;</code> →  <code0/> (보호 태그 — 내용 미노출)
+    │  빈 요소 <i class="icon"/>  →  <i0/> (void로 강등)
+    │
+    ▼
+마커: [{kind: 'pair', el: <span>}, {kind: 'pair', el: <code>}, ...]
+텍스트: "<span0>Hello</span0> world"
 ```
 
-**장점:**
-- HTML 구조를 유지 (태그 중첩 보존)
-- CSS 클래스/스타일 유지
-- undo 시 원본 textNode로 복원 가능
+### 주입 (Content Script)
 
-**undo 구현:**
-- 각 번역된 textNode에 `data-original` attribute에 원본 저장
-- undo 시 `node.textContent = node.dataset.original`, `delete node.dataset.original`
+```
+LLM 응답: "<span0>안녕</span0> 세계"
+    │
+    ▼
+parseMarkerString() → 트리 파싱
+    │  교차 중첩/짝 오류 → null (검증 실패)
+    │
+    ▼
+validateAgainstMarkers(tree, markers)
+    │  각 번호 정확히 1회 등장, kind 일치
+    │
+    ▼
+검증 통과: 원본 요소 재사용 + 텍스트 교체
+    │  → data-translated 플래그 없음 (JS WeakSet로 추적)
+    │  → Undo: 스냅샷 기반 원본 자식 복원
+    │
+검증 실패: DOM 불변 → 폴allback 경로로 이동
+```
 
-**이미 번역된 요소 스킵:**
-- `data-translated="true"` 노드는 스킵
-- 두 번째 번역 시 원문으로 복원 후 다시 번역 (또는 무시)
+### 왜 마커 방식인가?
+
+- **원본 요소 재사용** — 리스너/프레임워크 연결 보존
+- **서식 100% 보존** — 태그 구조가 LLM 응답에 정확히 재현됨
+- **검증으로 안전** — 교차 중첩 등 malformed 응답은 DOM에 반영 안 함
+- **Undo 신뢰성** — 스냅샷 기반 원본 복원
 
 ---
 
-## 6. 언어 감지 (휴리스틱)
+## 6. DOM 주입 전략 (폴백: 레거시 textNode)
+
+긴 텍스트(1500자 초과)는 DOM `splitText`로 분할 → 재조립 (`reassembleParts`).
+분할 노드는 WeakSet + originalMap으로 추적, undo 시 `originalFull`로 전체 복원.
+
+---
+
+## 7. 언어 감지 (휴리스틱)
 
 ```javascript
+// background.js — 첫 번역 단위의 텍스트로 판정 (charCodeAt 순회 — Safari 정규식 CJK 클래스 버그 우회)
 function detectLanguage(text) {
-  // 1. 한글 문자 (ACP) → ko
-  // 2. 일본어 (히라가나/가타나한/한자) → ja
-  // 3. 중국어 (한자 범위) → zh
-  // 4. 키릴 → ru 또는 기타
-  // 5. 라틴 문자 + 특정 n-gram → en, de, fr, es 등
-  // 6. 기본값: en (가장 흔함)
+  // 휴리스틱: 유니코드 범위 비율
+  //  - Hangul (0xAC00-0xD7A3) → ko
+  //  - Hiragana/Katakana → ja
+  //  - CJK Han (Kana 없이) → zh
+  //  - Cyrillic → ru
+  //  - Latin → en
+  // 기본값: en
 }
 ```
 
-**popup에서 수동 선택 가능** — 감지 결과 보여주고 사용자가 재선택 가능.
+**popup에서 수동 선택 가능** — `sourceLang` 설정으로 자동 감지 우회.
+(content.js에도 `<html lang>`/meta를 보는 동명 함수가 남아있지만 호출부 없는 레거시 — 실제 감지는 background.js가 수행)
 
 ---
 
-## 7. LM Studio API 호출
+## 8. LM Studio API 호출
 
-### 가정
-
-LM Studio는 OpenAI 호환 API를 제공한다:
+### 요청 형식
 
 ```
 POST {lmStudioUrl}/v1/chat/completions
@@ -195,83 +309,128 @@ Content-Type: application/json
   "messages": [
     {
       "role": "system",
-      "content": "You are a professional translator. Translate the following text to Korean. Preserve HTML tags and formatting. Output ONLY the translated text, nothing else."
+      "content": "You are a professional translator. Translate the following numbered text strings to Korean. ..."
     },
     {
       "role": "user",
-      "content": "{textSegment}"
+      "content": "0: text0\n1: text1\n2: text2"
     }
   ],
   "temperature": 0.3,
-  "max_tokens": 1024
+  "max_tokens": 2048,          // 자동 계산 또는 사용자 설정
+  "reasoning_effort": "medium" // 선택적 (reasoning 모델용)
 }
 ```
 
-### Content Script에서 직접 호출
+### 자동 계산
 
-- `localhost`/`127.0.0.1` 요청은 브라우저가 CORS 허용
-- `chrome.storage.local`에서 URL 읽어서 호출
-- 에러 시 (타임아웃, 404, 500) → Popup에 `error` 메시지 전송
+| 파라미터 | 자동 공식 | 최대 |
+|----------|-----------|------|
+| `max_tokens` | `max(2048, 1024 + ceil(totalChars * 20))` | 사용자 설정 우선 |
+| `timeout` | `min(600000, 20000 + totalChars * 500)` | 10분 |
 
-### 배치 처리
+### 취소 (AbortController)
 
-- `settings.batchSize` (기본값: 5)개의 textSegment를 한 번에 전송
-- 각 배치 완료마다 `progress` 메시지 전송
-- 모든 배치 완료 후 `done` 메시지 전송
+```
+start-translate → abortController = new AbortController()
+    │
+    ▼
+fetch에서 AbortSignal.any([timeoutSignal, userSignal]) 사용
+    │
+    ▼
+Cancel 클릭 → abortController.abort()
+    → fetch 즉시 AbortError
+    → retry 루프 즉시 탈출 (isUserCancel 체크)
+    → "번역이 취소되었습니다." 메시지 → popup
+```
+
+### Safari 구버전 호환
+
+`AbortSignal.any()` 미지원 Safari를 위해 `combineSignals()` polyfill 제공:
+1. `AbortSignal.any()` 시도
+2. 실패 → `addEventListener('abort')` 시도
+3. 실패 → `setInterval` 폴백 (50ms마다 abort 상태 확인)
 
 ---
 
-## 8. Popup UI 레이아웃
+## 9. Popup UI 레이아웃
 
 ```
 ┌──────────────────────────┐
 │  🌐 Local Translate       │
 ├──────────────────────────┤
-│  [Translate to Korean]    │  ← 메인 버튼 (크기 80%)
+│  [Translate to Korean]    │  ← 메인 버튼 (80% 너비)
+│  [↩ Undo Translation]     │  ← 완료 후 표시 (80%)
+│  [✕ Cancel Translation]   │  ← 번역 중 표시 (80%, 빨강)
 │                           │
 │  Progress: ████░░ 60%     │  ← 진행률 바 (번역 중 표시)
 │                           │
 │  🤖 LM Studio: ● 연결됨    │  ← 상태 (초록/빨강)
 │                           │
 │  ─────────────────────    │
-│  Source: [English ▼]      │  ← 언어 선택 (번역 중 활성화)
-│  ⚙ Settings               │  ← 설정 버튼
+│  Source: [English ▼]      │  ← 언어 선택
+│  Mode: [Batch ▼]          │  ← Batch / Full
+│  ⚙ Settings               │  ← 설정 토글
+│                           │
+│  ┌─ Settings ───────────┐ │
+│  │ LM Studio URL         │ │
+│  │ Model Name            │ │
+│  │ Batch Size (1-15)     │ │
+│  │ Max Tokens (0=자동)   │ │
+│  │ API Timeout ms (0=자동)│ │
+│  │ Reasoning Effort      │ │
+│  │ [Save Settings]       │ │
+│  └──────────────────────┘ │
+│                           │
+│  [에러 메시지]             │  ← 에러 시 표시 (빨강 배경)
 └──────────────────────────┘
 ```
 
 **상태별 UI:**
-- **대기:** 버튼 활성화, progress 숨김, 상태 표시
-- **번역 중:** 버튼 비활성화, progress 표시, 상태 표시
-- **에러:** 버튼 활성화, 에러 메시지 표시, 상태 표시
-- **연결 끊김:** 상태 빨간색, 버튼 클릭 시 "LM Studio가 연결되지 않았습니다" 안내
+| 상태 | Translate | Undo | Cancel | Progress |
+|------|-----------|------|--------|----------|
+| 대기 | 표시 | 숨김 | 숨김 | 숨김 |
+| 번역 중 | 숨김 | 숨김 | 표시 | 표시 |
+| 완료 | 숨김 | 표시 | 숨김 | 숨김 |
+| 에러 | 표시 | 숨김 | 숨김 | 숨김 |
 
 ---
 
-## 9. 설정 (chrome.storage.local)
+## 10. 설정 (chrome.storage.local)
 
 ```json
 {
   "lmStudioUrl": "http://localhost:1234",
   "model": "qwen3:8b",
-  "batchSize": 5,
-  "sourceLang": "auto"
+  "sourceLang": "auto",
+  "translationMode": "batch",
+  "maxTokens": 0,
+  "apiTimeout": 0,
+  "reasoningEffort": "none",
+  "maxSegmentChars": 0,
+  "nodeFallback": true,
+  "filterEnabled": true
 }
 ```
 
-- **lmStudioUrl:** LM Studio 서버 주소
-- **model:** 사용할 모델 이름
-- **batchSize:** 한 번에 보낼 세그먼트 수 (1-20 권장)
-- **sourceLang:** `"auto"` 또는 `"en"`, `"ja"`, `"zh"`, `"de"`, `"fr"`, `"es"` 등
+| 필드 | 기본값 | 설명 |
+|------|--------|------|
+| `lmStudioUrl` | `http://localhost:1234` | LM Studio 서버 주소 |
+| `model` | `qwen3:8b` | 사용할 모델 이름 |
+| `sourceLang` | `auto` | `auto` 또는 `en`, `ja`, `zh`, `de`, `fr`, `es` |
+| `translationMode` | `batch` | `batch`(빠름, 배치 단위 컨텍스트) / `full`(느림, 전체 페이지 컨텍스트) |
+| `maxTokens` | 0 | 최대 토큰 수 (0 = 자동 계산) |
+| `apiTimeout` | 0 | API 타임아웃 ms (0 = 자동 계산) |
+| `reasoningEffort` | `none` | reasoning 모델 설정 (`none`, `low`, `medium`, `high`) |
+| `maxSegmentChars` | 0 | 세그먼트당 최대 글자 수 (0 = 1500, 하한 300) |
+| `nodeFallback` | `true` | 마커 검증 실패 시 노드별 폴백 (false = 마커 벗긴 평문 주입) |
+| `filterEnabled` | `true` | 번역 전 LLM 전처리 — 비번역 단위(JS 코드·식별자 등) YES/NO 분류로 제거 |
 
 ---
 
-## 10. Safari Extension 유효성
+## 11. Safari Extension 유효성
 
 ### Manifest 버전
-
-Safari는 Manifest V2를 기본 지원하며, MV3도 Safari 15.4+에서 지원.
-
-**권장: MV2** — 가장 넓은 호환성.
 
 ```json
 {
@@ -279,15 +438,16 @@ Safari는 Manifest V2를 기본 지원하며, MV3도 Safari 15.4+에서 지원.
   "name": "Local Translate - Korean",
   "version": "1.0.0",
   "description": "Translate web pages to Korean using local LM Studio",
-  "permissions": [
-    "activeTab",
-    "storage"
-  ],
+  "permissions": ["activeTab", "storage"],
+  "background": {
+    "page": "background.html",
+    "persistent": true
+  },
   "browser_action": {
     "default_popup": "popup/popup.html"
   },
   "content_scripts": [{
-    "matches": ["<all_urls>"],
+    "matches": ["http://*/*", "https://*/*"],
     "js": ["content.js"],
     "css": ["content.css"],
     "run_at": "document_idle"
@@ -295,33 +455,47 @@ Safari는 Manifest V2를 기본 지원하며, MV3도 Safari 15.4+에서 지원.
 }
 ```
 
+**persistent: true** 필수 — 긴 번역(최대 10분 timeout) 중 Safari가 background page를 suspend하면 fetch/루프가 죽음.
+
 ### Safari 특이사항
 
-- `chrome.storage` → Safari는 `chrome.storage` 네임스페이스로 지원
+- `chrome.storage` → Safari 네임스페이스로 지원
 - `browser_action` (Safari 용어) — popup 연결
-- CSP: Safari extension은 별도 CSP 설정 불필요 (내부 정책 따름)
-- `.safariextension` 대신 `.zip`으로 패키징 (Safari 15+)
-- 개발: Safari Development Extension에서 디렉렉트 로드
+- `content_scripts`의 `matches`: `file://` 제외 (http/https만)
+- `AbortSignal.any()` polyfill 포함 (Safari < 16.4 대응)
+- regex character class에서 CJK/Hangul 범위 사용 금지 (`countAllLetters` 참고)
+- 개발: Safari Develop → Extensions → 디렉토리 로드
 
 ---
 
-## 11. 고려사항 및 트레이드오프
+## 12. 고려사항 및 트레이드오프
 
 | 결정 | 이유 | 대안 |
 |------|------|------|
 | 바닐라 JS | 빌드 도구 불필요, Safari 호환성 좋음 | React/Vue — 필요 이상으로 복잡 |
-| Content script가 번역 로직 전담 | DOM 접근 필요, Popup은 컨트롤만 | Background script로 분리 — 메시지 오버헤드 증가 |
-| `data-original`로 undo | 단순, 구조 보존 | Shadow DOM —过重 |
+| Background script 오케스트레이션 | 팝업 생명주기 문제 해결, fetch 가능 | Content script 전담 — CORS, 팝업 닫힘 시 중단 |
+| Persistent background | 긴 번역 중 suspend 방지 | Service worker (MV3) — Safari MV3는 suspend/restart 정상 |
+| 블록 단위 + 마커 | DOM 구조 보존, 서식 100% | textNode 직접 교체 — 프레임워크 연결 끊어질 수 있음 |
+| WeakSet for translated | GC 자동 정리, 프레임워크 노드 교체 대응 | data-translated attribute — DOM 오염 |
+| Undo: 스냅샷 | 원본 자식 노드 완전 복원 | data-original attribute — 구조 변경 대응 불가 |
+| MutationObserver | SPA/무한스크롤 대응 | 없음 — 수동 재번역 필요 |
 | 배치 단위 프로그레시브 | UX 좋음 (실시간 피드백) | 전체 후 한 번 — 사용자 대기 시간 김 |
-| LM Studio 직접 호출 (content script에서) | 단순 아키텍처 | Background script를 mediator로 — CORS 설정 필요할 수 있음 |
-| MV2 | Safari 호환성 | MV3 — Safari 15.4+만 지원 |
+| 누락 항목 재요청 | LLM이 가끔 줄 건너뜀 대응 | 실패 시 전체 재시도 — 비효율적 |
+| `file://` 제외 | Safari content script 주입 안 됨 | — |
 
 ---
 
-## 12. 다음 단계
+## 13. 로그 구조
 
-1. `manifest.json` 생성
-2. `popup/popup.html`, `popup/popup.js`, `popup/popup.css` 생성
-3. `content.js` — DOM traversal, 텍스트 추출, LM Studio 호출, DOM 주입
-4. `content.css` — 로딩 인디케이터 스타일
-5. Safari에서 테스트 및 디버깅
+```
+[REQUEST JSON]           ← 전체 body JSON dump
+[REQUEST USER MESSAGES]  ← 0: ...\n1: ... 포맷
+... (API 호출) ...
+[RESPONSE JSON]          ← 전체 API 응답 JSON dump
+[RESPONSE TEXT]          ← raw LLM 응답 (0: ...\n1: ... 포맷)
+[parseLineTranslations]  ← expected N, got M, missing: [...] 요약
+```
+
+- `callLMStudioApi`에서 request/response 양쪽 모두 덤프 + 포맷팅
+- `parseLineTranslations`에서 중복 raw 응답 로그 제거
+- popup의 모든 로그는 background로 이동 (popup은 transient하므로)
