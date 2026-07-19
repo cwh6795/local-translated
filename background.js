@@ -4,7 +4,7 @@
  * - popup에서 'start-translate' 수신 → 번역 파이프라인 실행
  * - 오케스트레이션: extract-nodes → callLMStudioApi → parseLineTranslations → inject-translations
  * - progress/done/error 메시지를 popup으로 전송
- * - translationInProgress / translationDone 상태 저장 → Undo 버튼 영속성 지원
+ * - 탭별 sessions Map(메모리) + translationState(storage) — Undo/Cancel 버튼 영속성 지원
  */
 
 // ── 상수 ─────────────────────────────────────────────────
@@ -29,15 +29,45 @@ let settings = {
   filterEnabled: true,
 };
 
-// ── 취소 처리 (AbortController) ──────────────────────────
+// ── 탭별 번역 세션 ───────────────────────────────────────
+// AbortController는 직렬화 불가 → 메모리 Map. UI 상태는 팝업 재오픈에도 보여야 함 → storage.
+// Map에 존재한다 = 그 탭에서 번역 진행 중.
 
-let abortController = null;
+const sessions = new Map(); // tabId → { abortController, cancelled, progress: { percent, text } }
 
-function cancelCurrentTranslation() {
-  if (abortController) {
-    abortController.abort();
-    abortController = null;
+function createSession(tabId) {
+  const session = {
+    abortController: new AbortController(),
+    cancelled: false,
+    progress: { percent: 0, text: '' },
+  };
+  sessions.set(tabId, session);
+  return session;
+}
+
+// 의도적 중단(사용자 취소·탭 닫힘/이동 정리)은 cancelled를 먼저 세움 —
+// 타임아웃 abort와 구분하는 유일한 수단 (옛 "전역이 null이면 취소" 트릭 대체)
+function cancelSession(tabId) {
+  const session = sessions.get(tabId);
+  if (session) {
+    session.cancelled = true;
+    session.abortController.abort();
   }
+}
+
+// translationState = { "<tabId>": "inProgress" | "done" } — background 전용 소유.
+// 동시 세션의 read-modify-write 유실 방지를 위해 쓰기를 promise 체인으로 직렬화
+let stateWriteChain = Promise.resolve();
+function updateTranslationState(mutate) {
+  stateWriteChain = stateWriteChain.then(() => new Promise((resolve) => {
+    chrome.storage.local.get('translationState', (data) => {
+      const current = data.translationState || {};
+      const next = mutate({ ...current });
+      if (JSON.stringify(next) === JSON.stringify(current)) { resolve(); return; }
+      chrome.storage.local.set({ translationState: next }, () => resolve());
+    });
+  }));
+  return stateWriteChain;
 }
 
 // Safari 구버전 fallback: AbortSignal.any() polyfill
@@ -99,13 +129,12 @@ function setupMessageListener() {
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.action === 'start-translate') {
       console.log('[LM Translate Background] start-translate received, settings:', JSON.stringify(message.settings));
-      abortController = new AbortController(); // 취소용
       handleStartTranslate(message.tabId, message.settings);
       return true; // sendResponse 채널 열림 유지
     }
     if (message.action === 'cancel-translate') {
-      console.log('[LM Translate Background] cancel-translate received');
-      cancelCurrentTranslation();
+      console.log(`[LM Translate Background] cancel-translate received for tab ${message.tabId}`);
+      cancelSession(message.tabId);
       return false;
     }
   });
@@ -114,14 +143,17 @@ function setupMessageListener() {
 // ── 메인 핸들러 ──────────────────────────────────────────
 
 async function handleStartTranslate(tabId, incomingSettings) {
+  // 같은 탭 이중 시작 방어 (팝업 UI상 정상 경로론 불가능하지만 메시지 레이스 대비)
+  if (sessions.has(tabId)) {
+    chrome.runtime.sendMessage({ action: 'error', tabId, message: '이미 이 탭에서 번역이 진행 중입니다.' });
+    return;
+  }
+  const session = createSession(tabId);
+
   // 설정 병합 (incoming은 부분 설정일 수 있음)
   const mergedSettings = { ...settings, ...incomingSettings };
 
-  // 번역 상태 저장 (진행중/완료 구분)
-  await chrome.storage.local.set({
-    translationInProgress: { tabId },
-  });
-  await chrome.storage.local.remove('translationDone');
+  await updateTranslationState((state) => { state[tabId] = 'inProgress'; return state; });
 
   // 페이지 progress bar 표시
   chrome.tabs.sendMessage(tabId, { action: 'showProgress' }).catch(() => {});
@@ -135,10 +167,10 @@ async function handleStartTranslate(tabId, incomingSettings) {
     const extractResult = classifyExtractedNodes(units);
     if (extractResult !== 'ok') {
       console.log(`[LM Translate Background] extract-nodes result: ${extractResult} — sending error to popup`);
-      await chrome.storage.local.remove('translationInProgress');
-      await chrome.storage.local.remove('translationDone');
+      await updateTranslationState((state) => { delete state[tabId]; return state; });
       chrome.runtime.sendMessage({
         action: 'error',
+        tabId,
         message: extractResult === 'unreachable'
           ? '이 페이지에서는 번역할 수 없습니다. (http/https 페이지에서만 동작 — file://나 브라우저 내장 페이지는 불가)'
           : '번역할 텍스트가 없습니다.',
@@ -149,7 +181,7 @@ async function handleStartTranslate(tabId, incomingSettings) {
     // 2. 필터링: 번역 불필요 단위 제거 (LLM YES/NO)
     let translateUnits = units;
     if (mergedSettings.filterEnabled !== false) {
-      const { filtered } = await filterUnits(units, mergedSettings, abortController?.signal, tabId);
+      const { filtered } = await filterUnits(units, mergedSettings, session, tabId);
       translateUnits = filtered;
       console.log(`[LM Translate Background] After filter: ${translateUnits.length}/${units.length} units for translation`);
     } else {
@@ -158,12 +190,8 @@ async function handleStartTranslate(tabId, incomingSettings) {
 
     if (translateUnits.length === 0) {
       console.log('[LM Translate Background] No units to translate after filtering');
-      await chrome.storage.local.remove('translationInProgress');
-      await chrome.storage.local.remove('translationDone');
-      chrome.runtime.sendMessage({
-        action: 'error',
-        message: '번역할 텍스트가 없습니다.',
-      });
+      await updateTranslationState((state) => { delete state[tabId]; return state; });
+      chrome.runtime.sendMessage({ action: 'error', tabId, message: '번역할 텍스트가 없습니다.' });
       return;
     }
 
@@ -179,7 +207,7 @@ async function handleStartTranslate(tabId, incomingSettings) {
     }
 
     // 5. 번역 (그룹 요청 + 누락 재요청) + 대표 번역을 중복 유닛에 팬아웃
-    const translations = await translateItems(reps, mergedSettings, effectiveLang, abortController?.signal, tabId);
+    const translations = await translateItems(reps, mergedSettings, effectiveLang, session, tabId);
     fanOutTranslations(translations, groups);
 
     // 6. 주입 — content가 단위별 검증 후 상태 반환
@@ -201,7 +229,7 @@ async function handleStartTranslate(tabId, incomingSettings) {
         }
         if (allSegs.length > 0) {
           const segSettings = { ...mergedSettings, translationMode: 'batch' };
-          const segTranslations = await translateItems(allSegs, segSettings, effectiveLang, abortController?.signal, tabId, true);
+          const segTranslations = await translateItems(allSegs, segSettings, effectiveLang, session, tabId, true);
           const legacy = [];
           segTranslations.forEach((translation, id) => legacy.push({ id, translation }));
           await chrome.tabs.sendMessage(tabId, { action: 'inject-translations', translations: legacy });
@@ -215,36 +243,25 @@ async function handleStartTranslate(tabId, incomingSettings) {
       }
     }
 
-    // 8. 완료 — 진행중 해제 + 완료 표시
-    await chrome.storage.local.remove('translationInProgress');
-    await chrome.storage.local.set({
-      translationDone: { tabId },
-    });
+    // 8. 완료 — done 기록
+    await updateTranslationState((state) => { state[tabId] = 'done'; return state; });
     chrome.tabs.sendMessage(tabId, { action: 'hideProgress' }).catch(() => {});
     console.log(`[LM Translate Background] Translation done, sending to popup: ${results.length} segments`);
-    chrome.runtime.sendMessage({
-      action: 'done',
-      segments: results.length,
-    });
+    chrome.runtime.sendMessage({ action: 'done', tabId, segments: results.length });
 
   } catch (err) {
-    const isUserCancel = err.name === 'AbortError' && abortController === null;
-    await chrome.storage.local.remove('translationInProgress');
-    await chrome.storage.local.remove('translationDone');
+    const isUserCancel = err.name === 'AbortError' && session.cancelled;
+    await updateTranslationState((state) => { delete state[tabId]; return state; });
     chrome.tabs.sendMessage(tabId, { action: 'hideProgress' }).catch(() => {});
     if (isUserCancel) {
       console.log('[LM Translate Background] Translation cancelled by user');
-      chrome.runtime.sendMessage({
-        action: 'error',
-        message: '번역이 취소되었습니다.',
-      });
+      chrome.runtime.sendMessage({ action: 'error', tabId, message: '번역이 취소되었습니다.' });
     } else {
       console.error(`[LM Translate Background] Translation failed, sending error to popup: ${err.message}`);
-      chrome.runtime.sendMessage({
-        action: 'error',
-        message: `번역 실패: ${err.message}`,
-      });
+      chrome.runtime.sendMessage({ action: 'error', tabId, message: `번역 실패: ${err.message}` });
     }
+  } finally {
+    sessions.delete(tabId);
   }
 }
 
@@ -291,7 +308,7 @@ function resolveSessionState(session, storageValue) {
 
 // ── 단위 필터링 모듈 ──────────────────────────────────────
 // extract-units 응답 중 번역 불필요 단위 (JS 코드, 마커만 있는 등) 를 LLM 으로 걸러냄.
-// 인터페이스: filterUnits(units, settings, signal, tabId) → { filtered: [...], skipped: [...] }
+// 인터페이스: filterUnits(units, settings, session, tabId) → { filtered: [...], skipped: [...] }
 // 구현 교체 용이 — heuristic → LLM YES/NO → ...
 // 현재: 동일한 모델에 "번역할 내용인가? (YES/NO)" 질문
 // fail-open 원칙: 파싱 불가·요청 실패·타임아웃은 전부 YES(번역함) — 단, 사용자 취소는 전파
@@ -316,7 +333,7 @@ function parseFilterDecisions(rawResponse, groupSize) {
   return decisions;
 }
 
-async function filterUnits(units, settings, signal, tabId) {
+async function filterUnits(units, settings, session, tabId) {
   if (units.length === 0) return { filtered: [], skipped: [] };
 
   const limit = effectiveMaxSegmentChars(settings);
@@ -371,7 +388,9 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
     const timer = setTimeout(() => controller.abort(), timeout);
 
     try {
-      const fetchSignal = signal ? combineSignals([controller.signal, signal]) : controller.signal;
+      const fetchSignal = session
+        ? combineSignals([controller.signal, session.abortController.signal])
+        : controller.signal;
 
       console.log(`[LM Translate Background] ── FILTER REQUEST JSON ──`);
       console.log(JSON.stringify(body, null, 2));
@@ -410,7 +429,7 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
 
     } catch (err) {
       // 사용자 취소는 fail-open 대상이 아님 — 남은 그룹/번역까지 즉시 중단되도록 전파
-      if (err.name === 'AbortError' && abortController === null) throw err;
+      if (err.name === 'AbortError' && session.cancelled) throw err;
       console.warn(`[LM Translate Background] filterUnits group ${g} FAILED: ${err.message} — passing all units in this group through`);
       // 실패한 그룹의 모든 단위 → YES
       let globalIdx = 0;
@@ -505,7 +524,7 @@ function packUnits(units, limit) {
 // 반환 Map에 없는 id = 재시도까지 실패 (원문 유지가 올바른 처리)
 // silent=true: 진행률 보고 생략 (폴백/회복 라운드에서 메인 진행률 역행 방지)
 
-async function translateItems(items, settings, effectiveLang, signal, tabId, silent) {
+async function translateItems(items, settings, effectiveLang, session, tabId, silent) {
   const limit = effectiveMaxSegmentChars(settings);
   const translations = new Map();
 
@@ -513,7 +532,7 @@ async function translateItems(items, settings, effectiveLang, signal, tabId, sil
     let done = 0;
     for (let i = 0; i < groups.length; i++) {
       const group = groups[i];
-      const rawResponse = await callLMStudioApi(group.map((u) => u.text), effectiveLang, settings, signal);
+      const rawResponse = await callLMStudioApi(group.map((u) => u.text), effectiveLang, settings, session);
       const { results } = parseLineTranslations(rawResponse, group.length);
       group.forEach((u, j) => {
         if (results[j] !== undefined && results[j].trim() !== '') translations.set(u.id, results[j]);
@@ -521,16 +540,20 @@ async function translateItems(items, settings, effectiveLang, signal, tabId, sil
       done += group.length;
       if (phase === 'main' && !silent) {
         const pct = Math.round((done / items.length) * 100);
+        const text = `${i + 1}/${groups.length} 요청 완료`;
+        session.progress = { percent: pct, text };
         chrome.runtime.sendMessage({
           action: 'progress',
+          tabId,
+          percent: pct,
           current: done,
           total: items.length,
-          segment: `${i + 1}/${groups.length} 요청 완료`,
+          segment: text,
         });
         chrome.tabs.sendMessage(tabId, {
           action: 'setProgress',
           percent: pct,
-          text: `${i + 1}/${groups.length} 요청 완료`,
+          text,
         }).catch(() => {});
       }
     }
@@ -551,7 +574,7 @@ async function translateItems(items, settings, effectiveLang, signal, tabId, sil
 
 // ── LM Studio API 호출 ──────────────────────────────────
 
-async function callLMStudioApi(texts, sourceLang, settings, userSignal) {
+async function callLMStudioApi(texts, sourceLang, settings, session) {
   const url = settings.lmStudioUrl.replace(/\/$/, '');
   const apiUrl = `${url}/v1/chat/completions`;
 
@@ -624,8 +647,8 @@ CRITICAL: You MUST return exactly ${texts.length} lines, indexed 0 through ${tex
       const timer = setTimeout(() => controller.abort(), timeout);
 
       // 타임아웃 + 사용자 취소 신호 결합 (Safari 구버전 fallback 포함)
-      const combinedSignal = userSignal
-        ? combineSignals([controller.signal, userSignal])
+      const combinedSignal = session
+        ? combineSignals([controller.signal, session.abortController.signal])
         : controller.signal;
 
       const response = await fetch(apiUrl, {
@@ -659,7 +682,7 @@ CRITICAL: You MUST return exactly ${texts.length} lines, indexed 0 through ${tex
 
     } catch (err) {
       const isAbort = err.name === 'AbortError';
-      const isUserCancel = isAbort && userSignal?.aborted;
+      const isUserCancel = isAbort && session?.cancelled;
       if (isUserCancel) {
         console.log('[LM Translate Background] request aborted by user, stopping retries');
         throw err; // 즉시 throw → retry 루프 탈출

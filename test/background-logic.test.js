@@ -184,7 +184,7 @@ test('filterUnits 배선: 사용자 취소 전파 + fail-open 통과 (문자열 
   assert.ok(src.includes('function filterUnits('), '필터 모듈 존재');
   assert.ok(src.includes('parseFilterDecisions(rawResponse, groupSize)'),
     'filterUnits가 파싱을 순수 함수에 위임해야 함');
-  assert.ok(src.includes("if (err.name === 'AbortError' && abortController === null) throw err;"),
+  assert.ok(src.includes("if (err.name === 'AbortError' && session.cancelled) throw err;"),
     '사용자 취소는 그룹 fail-open으로 삼키지 말고 전파해야 함');
 });
 
@@ -263,12 +263,32 @@ test('resolveSessionState: 세션 우선, 유령이면 null', () => {
 });
 
 test('배치 폴백 + silent 회복 배선 (문자열 수준)', () => {
-  assert.ok(src.includes('function translateItems(items, settings, effectiveLang, signal, tabId, silent)'),
-    'translateItems가 6번째 인자 silent를 받아야 함');
+  assert.ok(src.includes('function translateItems(items, settings, effectiveLang, session, tabId, silent)'),
+    'translateItems가 signal 대신 session을 받아야 함');
   assert.ok(src.includes("phase === 'main' && !silent"),
     'silent일 때 진행률 보고를 생략해야 함 (회복 라운드 진행률 역행 방지)');
   assert.ok(src.includes("results[j].trim() !== ''"),
     '빈 줄 번역은 누락으로 취급해야 함');
+});
+
+test('탭별 세션: 전역 abortController 폐지 + 세션 배선 (문자열 수준)', () => {
+  assert.ok(src.includes('const sessions = new Map()'), '세션 Map 존재');
+  assert.ok(src.includes('function createSession('), '세션 생성 헬퍼');
+  assert.ok(src.includes('function cancelSession('), '세션 취소 헬퍼');
+  assert.ok(src.includes('function updateTranslationState('), 'storage 쓰기 뮤텍스');
+  assert.ok(src.includes("err.name === 'AbortError' && session.cancelled"),
+    '취소 판별은 session.cancelled');
+  assert.ok(!src.includes('abortController === null'),
+    '옛 null 트릭이 소스에서 완전히 사라져야 함');
+  assert.ok(!src.includes('let abortController'), '전역 abortController 변수 폐지');
+  assert.ok(src.includes('sessions.delete(tabId)'), '세션 수명 관리');
+});
+
+test('탭별 세션: popup 메시지에 tabId/percent 포함 (문자열 수준)', () => {
+  assert.ok(/action: 'progress',\s+tabId,\s+percent: pct,/.test(src),
+    'progress에 tabId와 percent (공백 무관 매치)');
+  assert.ok(src.includes("action: 'done', tabId,"), 'done에 tabId');
+  assert.ok(!src.includes('translationInProgress: { tabId }'), '단일 슬롯 storage 쓰기 폐지');
 });
 
 // ── 실행 ─────────────────────────────────────────────────
