@@ -172,16 +172,23 @@ async function handleStartTranslate(tabId, incomingSettings) {
     const effectiveLang = mergedSettings.sourceLang === 'auto' ? detectedLang : mergedSettings.sourceLang;
     console.log(`[LM Translate Background] Detected language: ${detectedLang}, effective: ${effectiveLang}`);
 
-    // 4. 번역 (그룹 요청 + 누락 재요청)
-    const translations = await translateItems(translateUnits, mergedSettings, effectiveLang, abortController?.signal, tabId);
+    // 4. run 내 dedup — 직렬화 문자열이 완전히 같은 유닛은 대표 1회만 번역
+    const { reps, groups } = dedupeUnits(translateUnits);
+    if (reps.length < translateUnits.length) {
+      console.log(`[LM Translate Background] Dedup: ${translateUnits.length} units → ${reps.length} representatives`);
+    }
 
-    // 5. 주입 — content가 단위별 검증 후 상태 반환
+    // 5. 번역 (그룹 요청 + 누락 재요청) + 대표 번역을 중복 유닛에 팬아웃
+    const translations = await translateItems(reps, mergedSettings, effectiveLang, abortController?.signal, tabId);
+    fanOutTranslations(translations, groups);
+
+    // 6. 주입 — content가 단위별 검증 후 상태 반환
     const results = [];
     translations.forEach((translated, id) => results.push({ id, translated }));
     console.log(`[LM Translate Background] Injecting ${results.length} units`);
     const statuses = await chrome.tabs.sendMessage(tabId, { action: 'inject-units', results });
 
-    // 6. 마커 검증 실패 단위 회복
+    // 7. 마커 검증 실패 단위 회복
     const invalidIds = (statuses || []).filter((s) => s.status === 'invalid').map((s) => s.id);
     if (invalidIds.length > 0) {
       console.log(`[LM Translate Background] ${invalidIds.length} units failed marker validation`);
@@ -208,7 +215,7 @@ async function handleStartTranslate(tabId, incomingSettings) {
       }
     }
 
-    // 6. 완료 — 진행중 해제 + 완료 표시
+    // 8. 완료 — 진행중 해제 + 완료 표시
     await chrome.storage.local.remove('translationInProgress');
     await chrome.storage.local.set({
       translationDone: { tabId },
@@ -398,6 +405,40 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
 
   console.log(`[LM Translate Background] filterUnits: ${skipped.length}/${units.length} skipped, ${filtered.length} kept`);
   return { filtered, skipped };
+}
+
+// ── run 내 dedup (동일 유닛 1회 번역) ────────────────────
+// 직렬화 문자열이 완전히 같은 유닛("Reply" 버튼 26개 등 보일러플레이트)은 대표 1개만 번역.
+// 비교는 마커 포함 원문 그대로 — 마커 번호가 유닛별 0부터의 등장 순서라 구조+텍스트가 같으면
+// 문자열도 정확히 같고, 구조가 다르면(평문 "Reply" vs <a0>Reply</a0>) 묶이지 않아 검증도 안전.
+// NOTE: 나중에 문맥 주입(앞뒤 요약) 기능이 들어오면 dedup 범위를 재검토할 것 —
+// 그룹(배치) 내로 좁히거나 "짧은 유닛만" 게이트를 추가 (산문은 문맥의 지배를 받게)
+
+function dedupeUnits(units) {
+  const firstByText = new Map(); // text → 대표 unit id
+  const groups = new Map();      // 대표 id → 나머지 중복 id들
+  const reps = [];
+  for (const u of units) {
+    const repId = firstByText.get(u.text);
+    if (repId === undefined) {
+      firstByText.set(u.text, u.id);
+      reps.push(u);
+    } else {
+      if (!groups.has(repId)) groups.set(repId, []);
+      groups.get(repId).push(u.id);
+    }
+  }
+  return { reps, groups };
+}
+
+// 대표 번역을 중복 유닛 id들에 복사. 대표가 누락(재시도 후에도 응답 없음)이면
+// 중복들도 그대로 두어 "원문 유지"로 일관되게 처리
+function fanOutTranslations(translations, groups) {
+  for (const [repId, dupIds] of groups) {
+    const translated = translations.get(repId);
+    if (translated === undefined) continue;
+    for (const id of dupIds) translations.set(id, translated);
+  }
 }
 
 // ── 단위 패킹 (batch 모드 요청 구성) ─────────────────────

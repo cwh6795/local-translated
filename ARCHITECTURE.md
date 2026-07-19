@@ -157,6 +157,13 @@ start-translate 수신
            │
            ▼
 ┌─────────────────────────────┐
+│  dedupeUnits: run 내 dedup   │  동일 직렬화 문자열 유닛은
+│                             │  대표 1회만 번역, 번역 후
+│                             │  fanOutTranslations로 복사
+└──────────┬──────────────────┘
+           │
+           ▼
+┌─────────────────────────────┐
 │  packUnits: 그룹화           │  maxSegmentChars(기본 1500)까지
 │                             │  greedy 패킹 (batch 모드)
 │                             │  full 모드: 전체 한 그룹

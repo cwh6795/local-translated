@@ -188,6 +188,49 @@ test('filterUnits 배선: 사용자 취소 전파 + fail-open 통과 (문자열 
     '사용자 취소는 그룹 fail-open으로 삼키지 말고 전파해야 함');
 });
 
+test('dedupeUnits: 직렬화 문자열이 완전히 같은 유닛은 대표 1개로 축약', () => {
+  const { dedupeUnits } = load(['dedupeUnits']);
+  const units = [
+    { id: 'u1', text: '<span0>Reply</span0>' },
+    { id: 'u2', text: 'Hello world' },
+    { id: 'u3', text: '<span0>Reply</span0>' },
+    { id: 'u4', text: '<span0>Reply</span0>' },
+    { id: 'u5', text: 'Reply' }, // 마커 없는 평문은 구조가 다르므로 별개 유닛
+  ];
+  const { reps, groups } = dedupeUnits(units);
+  assert.strictEqual(reps.length, 3, '중복 3개가 대표 1개로');
+  assert.strictEqual(reps.map((r) => r.id).join(','), 'u1,u2,u5', '대표는 첫 등장, 순서 유지');
+  assert.strictEqual(groups.get('u1').join(','), 'u3,u4', '대표 id → 나머지 중복 id들');
+  assert.strictEqual(groups.has('u2'), false, '중복 없는 유닛은 groups에 없음');
+});
+
+test('dedupeUnits: 중복 없으면 원본 그대로', () => {
+  const { dedupeUnits } = load(['dedupeUnits']);
+  const units = [{ id: 'a', text: 'x' }, { id: 'b', text: 'y' }];
+  const { reps, groups } = dedupeUnits(units);
+  assert.strictEqual(reps.length, 2);
+  assert.strictEqual(groups.size, 0);
+});
+
+test('fanOutTranslations: 대표 번역을 중복 유닛들에 복사, 누락 대표는 팬아웃 안 함', () => {
+  const fns = load(['dedupeUnits', 'fanOutTranslations']);
+  const translations = new Map([['u1', '<span0>답글</span0>']]);
+  const groups = new Map([['u1', ['u3', 'u4']], ['u9', ['u10']]]); // u9는 번역 누락(재시도 후에도 없음)
+  fns.fanOutTranslations(translations, groups);
+  assert.strictEqual(translations.get('u3'), '<span0>답글</span0>');
+  assert.strictEqual(translations.get('u4'), '<span0>답글</span0>');
+  assert.strictEqual(translations.has('u10'), false, '대표가 누락이면 중복도 원문 유지로 남아야 함');
+});
+
+test('handleStartTranslate가 dedup을 배선함 (문자열 수준)', () => {
+  assert.ok(src.includes('dedupeUnits(translateUnits)'), '메인 번역 전에 dedup');
+  assert.ok(src.includes('fanOutTranslations('), '번역 후 팬아웃');
+  const dedupIdx = src.indexOf('dedupeUnits(translateUnits)');
+  const translateIdx = src.indexOf('await translateItems(', dedupIdx);
+  assert.ok(dedupIdx !== -1 && translateIdx !== -1 && dedupIdx < translateIdx,
+    'dedup은 translateItems 호출 전이어야 함');
+});
+
 test('배치 폴백 + silent 회복 배선 (문자열 수준)', () => {
   assert.ok(src.includes('function translateItems(items, settings, effectiveLang, signal, tabId, silent)'),
     'translateItems가 6번째 인자 silent를 받아야 함');
