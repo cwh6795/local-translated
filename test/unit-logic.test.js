@@ -467,6 +467,29 @@ test('stripMarkers: 하이픈 마커도 벗겨냄 — 마커뿐 유닛이 추출
   assert.strictEqual(stripMarkers('<faceplate-timeago0>1개월 전</faceplate-timeago0>'), '1개월 전');
 });
 
+test('isAlreadyKorean: 타깃 언어(한국어) 유닛 스킵 판정 — 글자 중 한글 비율 30%', () => {
+  const { isAlreadyKorean } = load(['isAlreadyKorean', 'countAllLetters', 'countUnicodeRange']);
+  assert.strictEqual(isAlreadyKorean('1개월 전'), true, '짧아도 한글이면 스킵 (detectLanguage의 10자 가드와 다름)');
+  assert.strictEqual(isAlreadyKorean('답글 달기'), true);
+  assert.strictEqual(isAlreadyKorean('Lmstudio가 최고입니다.'), true, '라틴 용어 섞인 한국어 번역문 (재전송 누수 회귀)');
+  assert.strictEqual(isAlreadyKorean('1 month ago'), false, '영어는 번역 대상');
+  assert.strictEqual(isAlreadyKorean('I love 김치 so much'), false, '영문 속 한국어 단어는 번역 대상');
+  assert.strictEqual(isAlreadyKorean('3日前'), false, '일본어/한자는 번역 대상');
+  assert.strictEqual(isAlreadyKorean('•'), false, '글자 없는 유닛은 스킵 아님 (기존 동작 유지)');
+  assert.strictEqual(isAlreadyKorean(''), false);
+});
+
+test('extractUnits가 한국어 스킵을 배선함 (문자열 수준)', () => {
+  assert.ok(src.includes('isAlreadyKorean(plain)'),
+    'extractUnits가 마커 벗긴 평문으로 한국어 스킵을 판정해야 함');
+  const fnStart = src.indexOf('function extractUnits');
+  const fnEnd = src.indexOf('\n}', fnStart);
+  const body = src.slice(fnStart, fnEnd);
+  assert.ok(body.includes('isAlreadyKorean'), '스킵 판정이 extractUnits 안에 있어야 함');
+  assert.ok(body.indexOf('isAlreadyKorean') < body.indexOf('unitMap.set'),
+    '스킵은 unitMap 등록 전이어야 함 (하류 전체가 혜택)');
+});
+
 test('hasVisibleText: script/style 서브트리는 보이는 텍스트가 아님', () => {
   const { hasVisibleText } = load(['hasVisibleText']);
   const loader = makeEl('faceplate-loader', [makeText(' '), makeEl('script', [makeText('SML.load(["x"]);')])]);

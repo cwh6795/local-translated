@@ -476,7 +476,11 @@ function extractUnits() {
     for (const piece of cutRun(prepared, maxLen, measureItem)) {
       const { text, markers } = serializeRun(piece, ctx.isProtected);
       const trimmed = text.trim();
-      if (!trimmed || stripMarkers(trimmed).trim() === '') continue; // 공백/마커뿐인 조각 제외
+      const plain = stripMarkers(trimmed).trim();
+      if (!trimmed || plain === '') continue; // 공백/마커뿐인 조각 제외
+      // 이미 타깃 언어(한국어)인 조각 제외 — WeakSet(노드 실체)이 못 잡는 두 경우를 받아냄:
+      // 사이트가 노드를 복제해 기번역 텍스트가 새 노드로 재등장 / 사이트가 처음부터 한국어로 준 UI 문자열
+      if (isAlreadyKorean(plain)) continue;
       const id = `unit_${translationId}_${Math.random().toString(36).slice(2, 8)}`;
       unitMap.set(id, {
         nodes: piece.map((item) => item.kind === 'text' ? item.node : item.el),
@@ -547,6 +551,17 @@ function detectLanguage(text) {
   if (latinRatio > 0.5) return 'en';
 
   return 'en';
+}
+
+// 유닛이 이미 타깃 언어(한국어)인지 판정 — 마커 벗긴 평문 기준으로 호출할 것.
+// 글자(라틴+한글+가나+한자+키릴) 중 한글 비율 30% 이상이면 한국어로 간주.
+// detectLanguage의 10자 미만 가드를 안 두는 이유: 한글은 한국어 전용 문자라 짧아도 신호가 명확하고,
+// 오판 비용도 비대칭 (잘못 스킵 = 그 조각 원문 유지, 잘못 통과 = ko→ko 토큰 낭비)
+function isAlreadyKorean(text) {
+  const letters = countAllLetters(text);
+  if (letters === 0) return false;
+  const hangul = countUnicodeRange(text, 0xAC00, 0xD7A3);
+  return hangul / letters >= 0.3;
 }
 
 function countUnicodeRange(text, start, end) {
