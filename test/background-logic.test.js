@@ -291,6 +291,16 @@ test('탭별 세션: popup 메시지에 tabId/percent 포함 (문자열 수준)'
   assert.ok(!src.includes('translationInProgress: { tabId }'), '단일 슬롯 storage 쓰기 폐지');
 });
 
+test('탭 수명주기: onRemoved/onUpdated 정리 + 기동 sweep 배선 (문자열 수준)', () => {
+  assert.ok(src.includes('chrome.tabs.onRemoved.addListener'), '탭 닫힘 정리');
+  assert.ok(src.includes('chrome.tabs.onUpdated.addListener'), '페이지 이동 정리');
+  assert.ok(src.includes("changeInfo.status === 'loading'"), '새 문서 로드 시작 시 정리');
+  assert.ok(src.includes('function cleanupTab('), '정리 헬퍼');
+  assert.ok(src.includes('sweepTranslationState(state, openIds'), '기동 sweep이 순수 함수 사용');
+  assert.ok(src.includes("chrome.storage.local.remove(['translationInProgress', 'translationDone'])"),
+    '폐지된 단일 슬롯 키 제거');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

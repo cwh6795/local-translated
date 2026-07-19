@@ -93,10 +93,38 @@ function combineSignals(signals) {
   return ac.signal;
 }
 
+// ── 탭 수명주기 정리 ─────────────────────────────────────
+// 유령 상태 3원천: 탭 닫힘 / 페이지 이동(새 문서 = content 상태 소멸) / background 재기동
+
+function cleanupTab(tabId) {
+  cancelSession(tabId); // 진행 중이면 abort(cancelled=true) — handleStartTranslate의 finally가 sessions.delete
+  updateTranslationState((state) => { delete state[tabId]; return state; });
+}
+
+function setupTabLifecycleListeners() {
+  chrome.tabs.onRemoved.addListener((tabId) => cleanupTab(tabId));
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (changeInfo.status === 'loading') cleanupTab(tabId);
+  });
+}
+
+// 기동 sweep: storage에 남은 엔트리를 열린 탭/살아있는 세션과 대조해 정리.
+// 폐지된 옛 단일 슬롯 키 2개도 이때 제거 (마이그레이션 없음 — 옛 값은 버려도 무해)
+function sweepOnStartup() {
+  chrome.storage.local.remove(['translationInProgress', 'translationDone']);
+  chrome.tabs.query({}, (tabs) => {
+    const openIds = tabs.map((t) => t.id);
+    updateTranslationState((state) => sweepTranslationState(state, openIds, [...sessions.keys()]));
+  });
+}
+
+
 // ── 초기화 ───────────────────────────────────────────────
 
 loadSettings();
 setupMessageListener();
+setupTabLifecycleListeners();
+sweepOnStartup();
 
 // ── 설정 ─────────────────────────────────────────────────
 
