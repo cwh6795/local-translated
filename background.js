@@ -532,6 +532,64 @@ function fanOutTranslations(translations, groups) {
   }
 }
 
+// ── 문맥 주입: 순수 함수 (JSC 테스트 가능) ───────────────
+// 문서 전역 컨텍스트 블록(메타데이터 + LLM 브리프)의 파싱/조립.
+// 스펙: docs/superpowers/specs/2026-07-19-context-injection-design.md
+
+// content.js의 동명 함수와 동일 구현 (countUnicodeRange와 같은 의도적 중복 —
+// 공유 모듈로 리팩터링 시 함께 정리)
+function stripMarkers(text) {
+  return text.replace(/<\/?[a-z][a-z-]*[0-9]+\/?>/g, '');
+}
+
+// 브리프 생성용 샘플: 유닛 평문(마커 제거)을 앞에서부터 누적 1500자 도달까지 수집
+function buildBriefSample(units) {
+  const parts = [];
+  let size = 0;
+  for (const u of units) {
+    const plain = stripMarkers(u.text).trim();
+    if (!plain) continue;
+    parts.push(plain);
+    size += plain.length;
+    if (size >= 1500) break;
+  }
+  return parts.join('\n');
+}
+
+// 브리프 응답 파싱: Genre/Tone 라인 필수, "- term = 역어" 글로서리 최대 15개로 재조립.
+// 검증 실패·재조립 800자 초과는 null — 호출부가 메타데이터 층만으로 강등 (fail-open)
+function parseBrief(rawResponse) {
+  if (!rawResponse) return null;
+  let text = rawResponse.trim();
+  const fence = text.match(/^```[a-z]*\n([\s\S]*?)\n?```$/);
+  if (fence) text = fence[1].trim();
+  const lines = text.split('\n').map((l) => l.trim());
+  const genre = lines.find((l) => /^Genre\s*:/i.test(l));
+  const tone = lines.find((l) => /^Tone\s*:/i.test(l));
+  if (!genre || !tone) return null;
+  const glossary = lines.filter((l) => /^-\s+.+=.+$/.test(l)).slice(0, 15);
+  const parts = [genre, tone];
+  if (glossary.length > 0) parts.push('Glossary:', ...glossary);
+  const brief = parts.join('\n');
+  if (brief.length > 800) return null;
+  return brief;
+}
+
+// 컨텍스트 블록 조립: 메타데이터 층 + 브리프 층. 층이 하나도 없으면 null —
+// null이면 시스템 프롬프트는 기존과 바이트 단위로 동일해야 함 (off 시 무회귀)
+function composeContextBlock(meta, brief) {
+  const layers = [];
+  if (meta && (meta.title || meta.host)) {
+    const lines = ['[Document info]'];
+    if (meta.title) lines.push(`Title: ${meta.title}`);
+    if (meta.host) lines.push(`Site: ${meta.host}`);
+    layers.push(lines.join('\n'));
+  }
+  if (brief) layers.push('[Translation brief]\n' + brief);
+  if (layers.length === 0) return null;
+  return layers.join('\n\n');
+}
+
 // ── 단위 패킹 (batch 모드 요청 구성) ─────────────────────
 
 // content.js의 getMaxSegmentChars와 동일 규칙을 유지해야 함

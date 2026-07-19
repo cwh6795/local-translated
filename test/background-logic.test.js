@@ -311,6 +311,96 @@ test('undone 수신 시 background가 done 엔트리 정리 (문자열 수준)',
   assert.ok(src.includes('sender.tab'), 'tabId는 sender.tab에서 — 위조 불가');
 });
 
+// ── 문맥 주입: 순수 함수 ─────────────────────────────────
+
+test('stripMarkers(bg): pair/void/하이픈 마커 제거, 평문 유지', () => {
+  const { stripMarkers } = load(['stripMarkers']);
+  assert.strictEqual(stripMarkers('<a0>Hello</a0> <code1/> world'), 'Hello  world');
+  assert.strictEqual(stripMarkers('<faceplate-timeago0><time1>1 month ago</time1></faceplate-timeago0>'), '1 month ago');
+  assert.strictEqual(stripMarkers('plain text < 5 > 3'), 'plain text < 5 > 3');
+});
+
+test('buildBriefSample: 마커 벗긴 평문을 개행 연결', () => {
+  const { stripMarkers, buildBriefSample } = load(['stripMarkers', 'buildBriefSample']);
+  const units = [
+    { id: 'u1', text: '<a0>Docker</a0> is a container platform.' },
+    { id: 'u2', text: 'It ships images.' },
+  ];
+  assert.strictEqual(buildBriefSample(units), 'Docker is a container platform.\nIt ships images.');
+});
+
+test('buildBriefSample: 1500자 도달 시 중단, 빈 평문 유닛 건너뜀', () => {
+  const { stripMarkers, buildBriefSample } = load(['stripMarkers', 'buildBriefSample']);
+  const big = 'x'.repeat(800);
+  const units = [
+    { id: 'u1', text: big },
+    { id: 'u2', text: '<code0/>' },      // 마커 벗기면 빈 문자열 — 건너뜀
+    { id: 'u3', text: big },              // 여기서 누적 1600 ≥ 1500 — 포함 후 중단
+    { id: 'u4', text: 'MUST NOT APPEAR' },
+  ];
+  const sample = buildBriefSample(units);
+  assert.strictEqual(sample, big + '\n' + big);
+  assert.ok(!sample.includes('MUST NOT APPEAR'));
+  assert.strictEqual(buildBriefSample([]), '');
+});
+
+test('parseBrief: 정상 Genre/Tone/Glossary 파싱', () => {
+  const { parseBrief } = load(['parseBrief']);
+  const raw = 'Genre: technical documentation\nTone: 격식체 문어체\nGlossary:\n- container = 컨테이너\n- image = 이미지';
+  assert.strictEqual(parseBrief(raw),
+    'Genre: technical documentation\nTone: 격식체 문어체\nGlossary:\n- container = 컨테이너\n- image = 이미지');
+});
+
+test('parseBrief: 코드펜스 감싼 응답도 파싱 (parseLineTranslations와 동일 요구)', () => {
+  const { parseBrief } = load(['parseBrief']);
+  const raw = '```\nGenre: news article\nTone: 문어체\n```';
+  assert.strictEqual(parseBrief(raw), 'Genre: news article\nTone: 문어체');
+});
+
+test('parseBrief: Genre 또는 Tone 없으면 null (fail-open 강등)', () => {
+  const { parseBrief } = load(['parseBrief']);
+  assert.strictEqual(parseBrief('Tone: 문어체\nGlossary:\n- a = 가'), null);
+  assert.strictEqual(parseBrief('Genre: blog'), null);
+  assert.strictEqual(parseBrief('I cannot determine the genre, sorry.'), null);
+  assert.strictEqual(parseBrief(''), null);
+  assert.strictEqual(parseBrief(null), null);
+});
+
+test('parseBrief: 글로서리 15개 초과분 절단', () => {
+  const { parseBrief } = load(['parseBrief']);
+  const gloss = Array.from({ length: 20 }, (_, i) => `- term${i} = 역어${i}`).join('\n');
+  const brief = parseBrief(`Genre: docs\nTone: 문어체\nGlossary:\n${gloss}`);
+  assert.ok(brief.includes('- term14 = 역어14'), '15번째(인덱스 14)까지는 유지');
+  assert.ok(!brief.includes('- term15 = 역어15'), '16번째부터 절단');
+});
+
+test('parseBrief: 재조립 결과 800자 초과면 통째 폐기(null)', () => {
+  const { parseBrief } = load(['parseBrief']);
+  const raw = `Genre: ${'g'.repeat(500)}\nTone: ${'t'.repeat(400)}`;
+  assert.strictEqual(parseBrief(raw), null);
+});
+
+test('composeContextBlock: 메타+브리프 2층 조립', () => {
+  const { composeContextBlock } = load(['composeContextBlock']);
+  const block = composeContextBlock(
+    { title: 'Docker Docs', host: 'docs.docker.com' },
+    'Genre: docs\nTone: 문어체');
+  assert.strictEqual(block,
+    '[Document info]\nTitle: Docker Docs\nSite: docs.docker.com\n\n[Translation brief]\nGenre: docs\nTone: 문어체');
+});
+
+test('composeContextBlock: 브리프 실패 시 메타만 (우아한 강등)', () => {
+  const { composeContextBlock } = load(['composeContextBlock']);
+  assert.strictEqual(composeContextBlock({ title: 'T', host: '' }, null), '[Document info]\nTitle: T');
+  assert.strictEqual(composeContextBlock({ title: '', host: 'a.com' }, null), '[Document info]\nSite: a.com');
+});
+
+test('composeContextBlock: 층이 하나도 없으면 null', () => {
+  const { composeContextBlock } = load(['composeContextBlock']);
+  assert.strictEqual(composeContextBlock(null, null), null);
+  assert.strictEqual(composeContextBlock({ title: '', host: '' }, null), null);
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;
