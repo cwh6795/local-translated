@@ -479,14 +479,25 @@ test('isAlreadyKorean: 타깃 언어(한국어) 유닛 스킵 판정 — 글자 
   assert.strictEqual(isAlreadyKorean(''), false);
 });
 
-test('extractUnits가 한국어 스킵을 배선함 (문자열 수준)', () => {
-  assert.ok(src.includes('isAlreadyKorean(plain)'),
-    'extractUnits가 마커 벗긴 평문으로 한국어 스킵을 판정해야 함');
+test('shouldSkipUnit: 글자 없음 + 한국어 두 규칙의 합성', () => {
+  const { shouldSkipUnit } = load(['shouldSkipUnit', 'isAlreadyKorean', 'countAllLetters', 'countUnicodeRange']);
+  assert.strictEqual(shouldSkipUnit('•'), true, '기호뿐 — 번역할 글자 없음');
+  assert.strictEqual(shouldSkipUnit('3:42'), true, '숫자/구두점뿐');
+  assert.strictEqual(shouldSkipUnit('$1,234'), true);
+  assert.strictEqual(shouldSkipUnit('1개월 전'), true, '한국어 규칙 경유');
+  assert.strictEqual(shouldSkipUnit('1 month ago'), false, '영어는 번역 대상');
+  assert.strictEqual(shouldSkipUnit('42 km'), false, '글자가 하나라도 있으면 번역 대상');
+  assert.strictEqual(shouldSkipUnit('3日前'), false, '한자는 글자로 집계 — 일본어 페이지 보호');
+});
+
+test('extractUnits가 스킵 판정을 배선함 (문자열 수준)', () => {
+  assert.ok(src.includes('shouldSkipUnit(plain)'),
+    'extractUnits가 마커 벗긴 평문으로 스킵을 판정해야 함');
   const fnStart = src.indexOf('function extractUnits');
   const fnEnd = src.indexOf('\n}', fnStart);
   const body = src.slice(fnStart, fnEnd);
-  assert.ok(body.includes('isAlreadyKorean'), '스킵 판정이 extractUnits 안에 있어야 함');
-  assert.ok(body.indexOf('isAlreadyKorean') < body.indexOf('unitMap.set'),
+  assert.ok(body.includes('shouldSkipUnit'), '스킵 판정이 extractUnits 안에 있어야 함');
+  assert.ok(body.indexOf('shouldSkipUnit') < body.indexOf('unitMap.set'),
     '스킵은 unitMap 등록 전이어야 함 (하류 전체가 혜택)');
 });
 

@@ -478,9 +478,9 @@ function extractUnits() {
       const trimmed = text.trim();
       const plain = stripMarkers(trimmed).trim();
       if (!trimmed || plain === '') continue; // 공백/마커뿐인 조각 제외
-      // 이미 타깃 언어(한국어)인 조각 제외 — WeakSet(노드 실체)이 못 잡는 두 경우를 받아냄:
-      // 사이트가 노드를 복제해 기번역 텍스트가 새 노드로 재등장 / 사이트가 처음부터 한국어로 준 UI 문자열
-      if (isAlreadyKorean(plain)) continue;
+      // 글자 없는 조각(•, 숫자뿐)과 이미 한국어인 조각 제외 — 후자는 WeakSet(노드 실체)이 못 잡는
+      // 두 경우를 받아냄: 사이트가 노드를 복제해 기번역 텍스트가 새 노드로 재등장 / 처음부터 한국어인 UI 문자열
+      if (shouldSkipUnit(plain)) continue;
       const id = `unit_${translationId}_${Math.random().toString(36).slice(2, 8)}`;
       unitMap.set(id, {
         nodes: piece.map((item) => item.kind === 'text' ? item.node : item.el),
@@ -562,6 +562,13 @@ function isAlreadyKorean(text) {
   if (letters === 0) return false;
   const hangul = countUnicodeRange(text, 0xAC00, 0xD7A3);
   return hangul / letters >= 0.3;
+}
+
+// 번역 요청에서 제외할 조각인지 — 규칙 2개의 합성:
+// 1) 번역할 글자 자체가 없음 (•, 숫자/기호/이모지뿐 — 모델이 에코만 하거나 마커를 깨는 소음원)
+// 2) 이미 타깃 언어(한국어)
+function shouldSkipUnit(text) {
+  return countAllLetters(text) === 0 || isAlreadyKorean(text);
 }
 
 function countUnicodeRange(text, start, end) {

@@ -128,8 +128,9 @@ start-translate 수신
 │  extract-units (content)    │  DOM 탐색 → 블록 단위 추출
 │                             │  classifyElement → collectRuns →
 │                             │  serializeRun → 마커 문자열 생성
-│                             │  isAlreadyKorean → 한국어 조각 스킵
-│                             │  (기번역 복제 노드·한국어 UI 제외)
+│                             │  shouldSkipUnit → 글자 없는 조각 +
+│                             │  한국어 조각 스킵 (기번역 복제
+│                             │  노드·한국어 UI·기호뿐 유닛 제외)
 └──────────┬──────────────────┘
            │
            ▼
