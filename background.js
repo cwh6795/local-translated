@@ -259,6 +259,36 @@ function classifyExtractedNodes(nodes) {
   return 'ok';
 }
 
+// ── 탭별 세션: 순수 결정 로직 (JSC 테스트 가능) ──────────
+
+// 기동 sweep: 닫힌 탭 엔트리와 세션 없는 'inProgress'(background 재기동으로 죽은 유령)를
+// 정리한 새 state를 반환. 'done'은 세션이 없어도 유지 — DOM 번역이 살아있을 수 있음
+function sweepTranslationState(state, openTabIds, sessionTabIds) {
+  const open = new Set(openTabIds.map(String));
+  const active = new Set(sessionTabIds.map(String));
+  const next = {};
+  for (const [tabId, status] of Object.entries(state || {})) {
+    if (!open.has(tabId)) continue;
+    if (status === 'inProgress' && !active.has(tabId)) continue;
+    next[tabId] = status;
+  }
+  return next;
+}
+
+// get-session-state 응답 조립: 메모리 세션이 진실의 원천(inProgress),
+// 없으면 storage의 done만 인정 — storage에 inProgress가 남아있으면 유령이므로 null
+function resolveSessionState(session, storageValue) {
+  if (session) {
+    return {
+      status: 'inProgress',
+      percent: session.progress ? session.progress.percent : 0,
+      text: session.progress ? session.progress.text : '',
+    };
+  }
+  if (storageValue === 'done') return { status: 'done', percent: null, text: null };
+  return { status: null, percent: null, text: null };
+}
+
 // ── 단위 필터링 모듈 ──────────────────────────────────────
 // extract-units 응답 중 번역 불필요 단위 (JS 코드, 마커만 있는 등) 를 LLM 으로 걸러냄.
 // 인터페이스: filterUnits(units, settings, signal, tabId) → { filtered: [...], skipped: [...] }

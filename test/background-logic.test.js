@@ -231,6 +231,37 @@ test('handleStartTranslate가 dedup을 배선함 (문자열 수준)', () => {
     'dedup은 translateItems 호출 전이어야 함');
 });
 
+test('sweepTranslationState: 닫힌 탭/유령 inProgress 삭제, done은 유지', () => {
+  const { sweepTranslationState } = load(['sweepTranslationState']);
+  const state = { '1': 'inProgress', '2': 'done', '3': 'inProgress', '4': 'done' };
+  // 열린 탭: 1,2,3 (4는 닫힘). 살아있는 세션: 1만.
+  const next = sweepTranslationState(state, [1, 2, 3], [1]);
+  assert.strictEqual(next['1'], 'inProgress', '세션 살아있는 inProgress 유지');
+  assert.strictEqual(next['2'], 'done', '세션 없어도 done은 유지 (DOM 번역이 살아있을 수 있음)');
+  assert.strictEqual('3' in next, false, '세션 없는 inProgress는 유령 — 삭제');
+  assert.strictEqual('4' in next, false, '닫힌 탭 엔트리 삭제');
+});
+
+test('sweepTranslationState: 빈/누락 state는 빈 객체', () => {
+  const { sweepTranslationState } = load(['sweepTranslationState']);
+  assert.strictEqual(Object.keys(sweepTranslationState({}, [1], [])).length, 0);
+  assert.strictEqual(Object.keys(sweepTranslationState(undefined, [1], [])).length, 0);
+});
+
+test('resolveSessionState: 세션 우선, 유령이면 null', () => {
+  const { resolveSessionState } = load(['resolveSessionState']);
+  const s = resolveSessionState({ progress: { percent: 40, text: '3/7 요청 완료' } }, 'inProgress');
+  assert.strictEqual(s.status, 'inProgress');
+  assert.strictEqual(s.percent, 40);
+  assert.strictEqual(s.text, '3/7 요청 완료');
+  const d = resolveSessionState(null, 'done');
+  assert.strictEqual(d.status, 'done');
+  const ghost = resolveSessionState(null, 'inProgress');
+  assert.strictEqual(ghost.status, null, '세션 없는 inProgress는 유령 — 없음으로 응답');
+  const none = resolveSessionState(null, undefined);
+  assert.strictEqual(none.status, null);
+});
+
 test('배치 폴백 + silent 회복 배선 (문자열 수준)', () => {
   assert.ok(src.includes('function translateItems(items, settings, effectiveLang, signal, tabId, silent)'),
     'translateItems가 6번째 인자 silent를 받아야 함');
