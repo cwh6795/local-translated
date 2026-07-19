@@ -665,7 +665,7 @@ Tone: <recommended Korean register, e.g. 격식체 문어체 or 자연스러운 
 Glossary:
 - <source term> = <Korean rendering>
 
-List up to 15 key terms in the Glossary that must be translated consistently across the document. If there are none, omit the Glossary section.`;
+List up to 15 key terms in the Glossary that must be translated consistently across the document. If there are none, omit the Glossary section. Keep every value short — no explanations, no parentheses.`;
 
     const url = settings.lmStudioUrl.replace(/\/$/, '');
     const body = {
