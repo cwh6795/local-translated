@@ -50,7 +50,8 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 
 **popup → background**
 - `{action: 'start-translate', tabId, settings}` — 번역 시작
-- `{action: 'cancel-translate'}` — 진행 중인 번역 취소
+- `{action: 'cancel-translate', tabId}` — 해당 탭의 진행 중인 번역만 취소
+- `{action: 'get-session-state', tabId}` → `{status: 'inProgress'|'done'|null, percent, text}` `sendResponse` — 팝업 오픈 시 버튼 상태·진행률 복원용 단일 질의(popup은 `translationState`에 직접 접근 안 함)
 
 **background → content** (`chrome.tabs.sendMessage`, content script 없으면 `.catch(() => {})`으로 무시)
 - `{action: 'extract-units'}` → content가 블록 단위 배열(`{id, text}[]`, text는 마커 문자열) `sendResponse`
@@ -61,13 +62,14 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 - `{action: 'showProgress' | 'hideProgress'}`, `{action: 'setProgress', percent, text}` — 페이지 하단 progress bar
 - `{action: 'undo'}` — 원문 복원 (블록 단위 + 레거시 노드 단위 모두 복원)
 
-**background → popup** (`chrome.runtime.sendMessage`, 팝업 닫혀있으면 그냥 안 옴)
-- `{action: 'progress', current, total, segment}`
-- `{action: 'done', segments}`
-- `{action: 'error', message}` — 사용자 취소도 이 채널로 옴 (`message: '번역이 취소되었습니다.'`)
+**background → popup** (`chrome.runtime.sendMessage`, 팝업 닫혀있으면 그냥 안 옴). 전부 `tabId` 포함 — popup은 `message.tabId !== currentTabId`면 무시(다른 탭 진행률이 새지 않도록)
+- `{action: 'progress', tabId, percent, current, total, segment}`
+- `{action: 'done', tabId, segments}`
+- `{action: 'error', tabId, message}` — 사용자 취소도 이 채널로 옴 (`message: '번역이 취소되었습니다.'`), 이중 시작 거부도 이 채널
+- 세션의 `progress` 필드(`{percent, text}`)는 진행 중 `session.progress`에도 매 라운드 기록됨 — `get-session-state` 응답이 여기서 값을 읽어 팝업 재오픈 시 진행률을 복원
 
-**content → popup**
-- `{action: 'undone'}`
+**content → popup / background**
+- `{action: 'undone'}` — popup은 `sender.tab.id !== currentTabId`면 무시. **background도 같은 메시지를 수신**(`sender.tab` 존재 시)해서 `translationState`의 해당 탭 `done` 엔트리를 정리함(popup이 닫혀있어도 상태 정합성 유지)
 
 ## 번역 파이프라인
 
@@ -79,7 +81,7 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
    - **`cutRun()`**: 노드 경계에서만 자르는 greedy 절단 — 마커쌍이 구조적으로 갈라질 수 없음
    - **`serializeRun()`**: 마커 문자열 생성. 서식 인라인 요소는 등장 순서 번호가 붙은 태그쌍 `<a0>…</a0>`(속성 미노출, 중첩은 재귀 직렬화), 보호 요소·**보이는 텍스트 없는** pair(아이콘 `<i>`, script만 품은 커스텀 요소 등)는 self-closing void `<code1/>` — 판정은 `hasVisibleText()`(script/style/noscript/template 서브트리 제외 재귀). `textContent` 기준이면 `<faceplate-loader><script>…</script></faceplate-loader>`의 JS가 "내용 있음"으로 오판되어 LLM에 노출됨(Reddit 회귀). 마커 태그명은 하이픈 허용(`[a-z][a-z-]*`) — 커스텀 엘리먼트 마커를 `parseMarkerString`/`stripMarkers`가 못 읽으면 완벽한 에코도 invalid로 떨어지고 마커뿐 유닛도 안 버려짐. **태그 체크는 전부 `tagName.toUpperCase()` 정규화** — SVG 등 외래 네임스페이스 요소는 tagName이 소문자라, 정규화 없이는 `<svg>` 안 `<style>`의 base64 폰트 CSS가 제외/보호/hasVisibleText 체크를 전부 우회해 LLM에 노출됨 (Reddit 회귀). 텍스트는 `normalizeWhitespace()`로 연속 공백/줄바꿈을 스페이스 1개로 정규화(HTML 인라인 렌더링과 동치, 예전 라인 포맷의 "텍스트 내 줄바꿈이 라인 파서를 깨는" 잠복 버그도 함께 해소)
    각 단위는 `unitMap`에 `{nodes, markers, text}`로 저장하고 `unit_<id>_<random>` ID 부여. 공백/마커뿐인 조각은 버리고, `shouldSkipUnit()`(마커 벗긴 평문 기준)이 **번역할 글자가 없는 조각**(`•`·숫자·이모지뿐 — `countAllLetters() === 0`), **유닛 전체가 비번역 형식인 조각**(URL·`data:` URI·이메일·`@유저명`·숫자+단위·시간 — kiss-translator BUILTIN_SKIP_PATTERNS에서 선별한 `^...$` 앵커드 정규식이라 문장 속 URL은 안 걸림), **이미 한국어인 조각**도 버림 — 후자는 `isAlreadyKorean()`(글자 중 한글 비율 ≥ 30%, 최소 길이 가드 없음)이 WeakSet이 못 잡는 두 경우를 받아냄: 사이트가 노드를 복제해 기번역 텍스트가 새 노드로 재등장(Reddit 무한스크롤), 사이트가 처음부터 한국어로 준 UI 문자열("답글 달기"). kiss-translator의 "감지 언어 == 타깃 → 스킵"과 같은 메커니즘.
-2. `background.js#filterUnits()` — **번역 전 LLM 전처리** (`settings.filterEnabled`, 기본 true): 추출된 단위를 `packUnits`로 그룹핑해 같은 모델에 "번역할 내용인가?" YES/NO 분류를 요청 (`temperature: 0`, `reasoning_effort: 'none'` 고정, 타임아웃은 `apiTimeout` 설정값 또는 30초). 응답 파싱은 순수 함수 `parseFilterDecisions(rawResponse, groupSize)` — 비매칭 라인(프리앰블/빈 줄)은 파싱 예산을 소모하지 않고, 범위 밖 인덱스는 버리고, 모델이 응답을 반복하면 첫 블록이 이김. **fail-open 원칙**: 미분류·파싱 불가·그룹 요청 실패·타임아웃 전부 YES(번역함)로 처리 — 최악의 경우가 "불필요한 번역"이지 "번역 누락"이 아니도록. 단, 사용자 취소(AbortError + 전역 `abortController === null`)는 삼키지 않고 전파해 즉시 중단. NO로 분류된 단위는 번역 요청에서 제외. 필터 중엔 페이지 하단 바에 "번역 전 전처리 중… (g/G)" 텍스트만 갱신(percent 0 고정 — 메인 진행률 바가 두 번 도는 것 방지). LLM 왕복이 통째로 한 번 더 도는 구조라 큰 페이지에선 전처리 시간이 체감될 수 있음
+2. `background.js#filterUnits()` — **번역 전 LLM 전처리** (`settings.filterEnabled`, 기본 true): 추출된 단위를 `packUnits`로 그룹핑해 같은 모델에 "번역할 내용인가?" YES/NO 분류를 요청 (`temperature: 0`, `reasoning_effort: 'none'` 고정, 타임아웃은 `apiTimeout` 설정값 또는 30초). 응답 파싱은 순수 함수 `parseFilterDecisions(rawResponse, groupSize)` — 비매칭 라인(프리앰블/빈 줄)은 파싱 예산을 소모하지 않고, 범위 밖 인덱스는 버리고, 모델이 응답을 반복하면 첫 블록이 이김. **fail-open 원칙**: 미분류·파싱 불가·그룹 요청 실패·타임아웃 전부 YES(번역함)로 처리 — 최악의 경우가 "불필요한 번역"이지 "번역 누락"이 아니도록. 단, 사용자 취소(`AbortError` + `session.cancelled`)는 fail-open 대상이 아니라 삼키지 않고 전파해 즉시 중단. NO로 분류된 단위는 번역 요청에서 제외. 필터 중엔 페이지 하단 바에 "번역 전 전처리 중… (g/G)" 텍스트만 갱신(percent 0 고정 — 메인 진행률 바가 두 번 도는 것 방지). LLM 왕복이 통째로 한 번 더 도는 구조라 큰 페이지에선 전처리 시간이 체감될 수 있음
 3. `background.js#detectLanguage()` — (필터 통과한) 첫 단위 텍스트로 휴리스틱 언어 감지(유니코드 범위 비율). `sourceLang: 'auto'`일 때만 사용. 로직은 이전과 동일
 4. `background.js#translateItems()` — batch/full 공통 루프 (블록 단위든 §8의 폴백 노드 세그먼트든 `{id, text}` 형태면 동일하게 처리). 메인 패스는 호출 전에 `dedupeUnits()`로 **직렬화 문자열이 완전히 같은 유닛을 대표 1개로 축약**하고(마커 포함 원문 비교 — 마커 번호가 유닛별 ordinal이라 구조+텍스트가 같으면 문자열도 동일, 구조가 다르면 안 묶여 마커 검증도 안전), 호출 후 `fanOutTranslations()`로 대표 번역을 중복 유닛에 복사(대표 누락 시 중복도 원문 유지). **문맥 주입(앞뒤 요약) 기능을 도입할 때 dedup 범위 재검토 필수** — 그룹 내로 좁히거나 짧은 유닛만 게이트:
    - **batch**: `packUnits()`가 `effectiveMaxSegmentChars(settings)`(=`getMaxSegmentChars()`와 동일 규칙, 기본 1500·하한 300) 글자 예산까지 단위를 greedy로 채워 그룹을 구성, 그룹별 순차 요청·progress 보고. 예산을 초과하는 단독 단위도 버리지 않고 단독 그룹으로 보냄(절단은 이미 §1에서 끝남)
@@ -130,21 +132,18 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 - **LM Studio는 현재 이 필드를 안정적으로 지원 안 함** (공식 문서 미기재, gpt-oss 한정 지원도 API 값이 무시되고 UI 설정값이 우선되는 미해결 버그 있음 — `lmstudio-bug-tracker#988`). 지금 당장은 켜도 눈에 띄는 효과가 없을 수 있음. vLLM/Ollama로 백엔드를 바꾸면 그때부터 제대로 작동하는 "미래 배선"으로 넣어둔 것.
 - Gemma 4는 아예 다른 메커니즘(`<|think|>` 토큰을 system 프롬프트 맨 앞에 직접 삽입 — JSON 파라미터 아님)이라 `reasoning_effort`로 커버 안 됨. 아직 미구현.
 
-## 상태 관리 (Undo/취소 버튼 영속성)
+## 상태 관리 (탭별 세션)
 
-팝업이 닫히면 JS 컨텍스트가 사라지므로, 버튼 상태를 `chrome.storage.local`에 별도 보관:
-- `translationInProgress: {tabId}` — 번역 진행 중. 팝업 재오픈 시 Cancel 버튼 표시
-- `translationDone: {tabId}` — 번역 완료(되돌리기 가능). 팝업 재오픈 시 Undo 버튼 표시 — **Translate 버튼도 함께 유지됨** (번역 후 동적 추가된 콘텐츠의 추가 번역 허용; 이미 번역된 노드는 content.js의 `translatedNodes` WeakSet이 걸러줌)
-- 두 키는 상호 배타적으로 관리됨 (배치 시작 시 `Done` 제거, 완료 시 `InProgress` 제거)
+background 메모리의 `sessions` Map(tabId → `{abortController, cancelled, progress}`)이 진행 중 세션의 진실의 원천. UI 영속 상태는 `chrome.storage.local`의 단일 키 `translationState = { "<tabId>": "inProgress" | "done" }` — **background만 접근**(popup은 `get-session-state` 질의만), 쓰기는 `updateTranslationState()` promise 체인 뮤텍스로 직렬화(동시 세션 RMW 유실 방지). 수명주기: 탭 닫힘(`onRemoved`)·페이지 이동(`onUpdated` `status: 'loading'`) 시 `cleanupTab()`, background 기동 시 `sweepOnStartup()`이 닫힌 탭/유령 `inProgress` 정리(`'done'`은 유지). 옛 단일 슬롯 키(`translationInProgress`/`translationDone`)는 폐지됨 — `sweepOnStartup()`이 기동 시 해당 키를 `chrome.storage.local.remove()`로 청소만 함(마이그레이션 없음, 옛 값은 버려도 무해).
 
-## 취소 흐름 (AbortController)
+## 취소 흐름 (탭별 세션)
 
-- `background.js` 전역 `abortController` 변수 — `start-translate`마다 새로 생성
-- `cancel-translate` 수신 시 `.abort()` 호출 후 즉시 `abortController = null`
-- 타임아웃용 로컬 `AbortController`와 사용자 취소용 전역 signal을 `combineSignals()`로 결합해서 `fetch`에 전달
-- 사용자 취소 여부 판별: `err.name === 'AbortError' && abortController === null` (타임아웃이면 전역 `abortController`는 null이 안 됨 — 로컬 타임아웃 controller만 abort됨)
+- `start-translate` → `createSession(tabId)`. 같은 탭 이중 시작(`sessions.has(tabId)`)은 `action: 'error'`로 거부
+- `cancel-translate {tabId}` → `cancelSession(tabId)`: `cancelled = true` 세운 뒤 `.abort()` — **의도적 중단은 반드시 cancelled를 먼저 세움** (타임아웃과 구분하는 유일한 수단; 옛 "전역 abortController가 null이면 취소" 트릭은 폐지)
+- 취소 판별은 `err.name === 'AbortError' && session.cancelled` — `handleStartTranslate`의 catch, `filterUnits`의 catch(fail-open 예외로 전파), `callLMStudioApi`의 retry 탈출 세 곳에서 이 조건으로 판별
+- 탭 닫힘/이동 정리(`cleanupTab()`)도 `cancelSession()`을 통해 `cancelled = true`를 세움 — retry 없이 즉시 종료됨(의도)
+- 타임아웃용 로컬 `AbortController`와 세션의 `abortController.signal`은 `combineSignals()`로 결합해서 `fetch`에 전달 (기존과 동일)
 - `combineSignals()`는 `AbortSignal.any()` 우선 사용, 미지원 구버전 Safari는 `addEventListener` → 그것도 안 되면 50ms `setInterval` 폴링까지 단계적 폴백
-- 사용자 취소 감지 시 `callLMStudioApi`의 retry 루프를 즉시 `throw`로 탈출 (재시도 대기 없이 바로 종료)
 
 ## Safari 특유의 이슈 (재발 방지용 기록)
 
@@ -157,7 +156,7 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 
 - **취소 완료 메시지가 에러 UI로 표시됨**: `'번역이 취소되었습니다.'`가 `action: 'error'` + 빨간 에러박스로 뜸. 사용자가 직접 취소한 건데 에러처럼 보임 — 별도 상태(success 스타일)로 분리하면 UX 개선됨
 - **Cancel 버튼에 중복클릭 방지 가드 없음**: `btnUndo`는 `disabled` 체크가 있는데 `btnCancel`은 없음. 기능적으로는 무해(background의 `cancelCurrentTranslation()`이 idempotent)하지만 스타일 불일치
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 세 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 14개, `test/background-logic.test.js` 22개, 총 81개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시), background 오케스트레이션 순수 로직(필터 파싱 포함)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 세 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 14개, `test/background-logic.test.js` 30개, 총 89개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시), background 오케스트레이션 순수 로직(필터 파싱, 탭별 세션 배선 포함)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 
 ## 커밋 컨벤션

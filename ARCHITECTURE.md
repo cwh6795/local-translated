@@ -46,9 +46,9 @@ icons/icon*.png        # 익스텐션 아이콘
 │  │  • callLMStudioApi → fetch()              │           │
 │  │  • parseLineTranslations → 라인 파싱      │           │
 │  │  • inject-units → content script          │           │
-│  │  • progress/done/error → popup            │           │
-│  │  • translationInProgress/Done 상태 저장   │           │
-│  │  • AbortController 기반 취소              │           │
+│  │  • progress/done/error → popup (tabId 포함)│           │
+│  │  • sessions Map(탭별) + translationState  │           │
+│  │  • 탭별 AbortController 기반 취소          │           │
 │  └──────────────────────────────────────────┘           │
 │                                                         │
 │  ┌──────────────────────────────────────────┐           │
@@ -65,7 +65,7 @@ icons/icon*.png        # 익스텐션 아이콘
 - **Background ↔ Popup** — `chrome.runtime.sendMessage()` (단방향 push)
 - **Background ↔ Content** — `chrome.tabs.sendMessage()` (양방향, sendResponse 지원)
 - **Content ↔ LM Studio** — ❌ 안 함. Background가 fetch() 호출 (CORS, 팝업 생명주기 문제 해결)
-- **chrome.storage.local** — 상태 지속성 (translationInProgress, translationDone, settings)
+- **chrome.storage.local** — 상태 지속성 (translationState, settings). 진행 중 세션의 진실의 원천은 background 메모리의 `sessions` Map(탭별) — storage는 UI 영속용 미러
 
 ---
 
@@ -76,15 +76,18 @@ icons/icon*.png        # 익스텐션 아이콘
 | action | payload | 설명 |
 |--------|---------|------|
 | `start-translate` | `{ tabId, settings }` | 번역 시작 |
-| `cancel-translate` | `{}` | 번역 취소 |
+| `cancel-translate` | `{ tabId }` | 해당 탭의 진행 중인 번역만 취소 |
+| `get-session-state` | `{ tabId }` → `{ status, percent, text }` | 팝업 오픈 시 버튼 상태/진행률 복원 질의 (`status`: `'inProgress'`\|`'done'`\|`null`) |
 
 ### Background → Popup
 
+전부 `tabId` 포함 (popup은 `message.tabId !== currentTabId`면 무시)
+
 | action | payload | 설명 |
 |--------|---------|------|
-| `progress` | `{ current, total, segment }` | 번역 진행률 |
-| `done` | `{ segments: number }` | 번역 완료 |
-| `error` | `{ message: string }` | 에러 발생 |
+| `progress` | `{ tabId, percent, current, total, segment }` | 번역 진행률 |
+| `done` | `{ tabId, segments: number }` | 번역 완료 |
+| `error` | `{ tabId, message: string }` | 에러 발생 (사용자 취소·이중 시작 거부도 이 채널) |
 
 ### Background ↔ Content
 
@@ -101,14 +104,14 @@ icons/icon*.png        # 익스텐션 아이콘
 | B→C | `showProgress` | `{}` | progress bar 표시 |
 | B→C | `hideProgress` | `{}` | progress bar 숨김 |
 | P→C | `undo` | `{}` | 마지막 번역 되돌리기 |
+| C→P, C→B | `undone` | `{}` | 원문 복원 완료. popup은 `sender.tab.id !== currentTabId`면 무시. background도 수신해 `translationState`의 해당 탭 `done` 엔트리를 정리 |
 
 ### Storage Keys
 
 | key | value | 설명 |
 |-----|-------|------|
 | `settings` | `{ lmStudioUrl, model, sourceLang, translationMode, maxTokens, apiTimeout, reasoningEffort, maxSegmentChars, nodeFallback, filterEnabled }` | 사용자 설정 |
-| `translationInProgress` | `{ tabId }` | 진행 중인 번역 탭 ID |
-| `translationDone` | `{ tabId }` | 완료된 번역 탭 ID (Undo 버튼 표시용) |
+| `translationState` | `{ "<tabId>": "inProgress" \| "done" }` | 탭별 UI 영속 상태. **background만 접근**(popup은 `get-session-state` 질의), 쓰기는 `updateTranslationState()`로 직렬화. 진행 중 세션 자체(AbortController 등)의 진실의 원천은 background 메모리의 `sessions` Map — 이 키는 미러일 뿐. 옛 단일 슬롯 키 `translationInProgress`/`translationDone`은 폐지(기동 시 청소만 함) |
 
 ---
 
@@ -119,7 +122,9 @@ start-translate 수신
     │
     ▼
 ┌─────────────────────────────┐
-│  translationInProgress 저장  │  storage.local
+│  createSession(tabId)        │  sessions Map(메모리)
+│  translationState[tabId]=    │  storage.local
+│    'inProgress'               │
 │  popup/progress 초기화       │  progress 0%, Cancel 버튼 표시
 └──────────┬──────────────────┘
            │
@@ -221,10 +226,11 @@ start-translate 수신
        │         │
        ▼         ▼
 ┌─────────────────────────────┐
-│  translationDone 저장        │
-│  translationInProgress 삭제  │
+│  translationState[tabId]=    │
+│    'done'                     │
+│  sessions.delete(tabId)      │  (finally, 항상 실행)
 │  progress 숨김               │
-│  done 메시지 → popup         │
+│  done 메시지 → popup (tabId) │
 └─────────────────────────────┘
 ```
 
@@ -341,20 +347,26 @@ Content-Type: application/json
 | `max_tokens` | `max(2048, 1024 + ceil(totalChars * 20))` | 사용자 설정 우선 |
 | `timeout` | `min(600000, 20000 + totalChars * 500)` | 10분 |
 
-### 취소 (AbortController)
+### 취소 (탭별 sessions Map)
+
+전역 `abortController` 변수는 없음 — 탭마다 `sessions.get(tabId)`가 독립된 `{abortController, cancelled, progress}`를 가짐. 한 탭 취소가 다른 탭 번역에 영향 없음.
 
 ```
-start-translate → abortController = new AbortController()
+start-translate(tabId) → createSession(tabId)
+    │  sessions.set(tabId, { abortController: new AbortController(), cancelled: false, progress })
+    ▼
+fetch에서 combineSignals([timeoutSignal, session.abortController.signal]) 사용
     │
     ▼
-fetch에서 AbortSignal.any([timeoutSignal, userSignal]) 사용
-    │
-    ▼
-Cancel 클릭 → abortController.abort()
+cancel-translate({tabId}) → cancelSession(tabId)
+    → session.cancelled = true (먼저 세움 — 타임아웃과 구분하는 유일한 수단)
+    → session.abortController.abort()
     → fetch 즉시 AbortError
-    → retry 루프 즉시 탈출 (isUserCancel 체크)
-    → "번역이 취소되었습니다." 메시지 → popup
+    → retry 루프 즉시 탈출 (err.name === 'AbortError' && session.cancelled 체크)
+    → "번역이 취소되었습니다." 메시지 → popup (tabId 포함)
 ```
+
+탭 닫힘(`onRemoved`)·페이지 이동(`onUpdated` loading)도 `cleanupTab()` → `cancelSession()` 경유로 동일하게 처리됨 (retry 없이 즉시 종료).
 
 ### Safari 구버전 호환
 
