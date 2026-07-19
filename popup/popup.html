@@ -82,6 +82,13 @@
       <span class="setting-hint">JS 코드·마커·식별자 등 비번역 단위 제거 (모델과 동일, temp=0)</span>
     </div>
     <div class="setting-group">
+      <label for="contextEnabled">
+        <input type="checkbox" id="contextEnabled" checked>
+        문맥 주입 (문서 전역 컨텍스트)
+      </label>
+      <span class="setting-hint">시작 시 장르·톤·용어 글로서리 브리프를 1회 생성해 모든 요청에 주입</span>
+    </div>
+    <div class="setting-group">
       <label for="maxTokens">Max Tokens (0=자동)</label>
       <input type="number" id="maxTokens" min="0" value="0" placeholder="0=자동 계산">
     </div>

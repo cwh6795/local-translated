@@ -110,7 +110,7 @@ icons/icon*.png        # 익스텐션 아이콘
 
 | key | value | 설명 |
 |-----|-------|------|
-| `settings` | `{ lmStudioUrl, model, sourceLang, translationMode, maxTokens, apiTimeout, reasoningEffort, maxSegmentChars, nodeFallback, filterEnabled }` | 사용자 설정 |
+| `settings` | `{ lmStudioUrl, model, sourceLang, translationMode, maxTokens, apiTimeout, reasoningEffort, maxSegmentChars, nodeFallback, filterEnabled, contextEnabled }` | 사용자 설정 |
 | `translationState` | `{ "<tabId>": "inProgress" \| "done" }` | 탭별 UI 영속 상태. **background만 접근**(popup은 `get-session-state` 질의), 쓰기는 `updateTranslationState()`로 직렬화. 진행 중 세션 자체(AbortController 등)의 진실의 원천은 background 메모리의 `sessions` Map — 이 키는 미러일 뿐. 옛 단일 슬롯 키 `translationInProgress`/`translationDone`은 폐지(기동 시 청소만 함) |
 
 ---
@@ -155,6 +155,27 @@ start-translate 수신
            │
            ▼
 ┌─────────────────────────────┐
+│  buildContextBlock          │  세션당 1회, 필터 통과 단위 대상
+│  (background)               │  메타데이터층: chrome.tabs.get
+│                             │  (title+hostname, 실패 시 생략)
+│                             │  브리프층: LLM 1왕복(temp=0)
+│                             │  샘플 1500자 → Genre/Tone/
+│                             │  글로서리≤15 파싱, 800자 초과
+│                             │  시 통째 폐기 → null
+│                             │  fail-open(filterUnits와 동형),
+│                             │  취소는 전파. contextEnabled=
+│                             │  false 또는 두 층 다 없으면 null
+│                             │  → 이하 무회귀. 페이지 바:
+│                             │  "문서 분석 중…"
+└──────────┬──────────────────┘
+           │
+           ▼
+    contextBlock (string | null)
+    → 이후 모든 그룹 요청의
+      시스템 프롬프트에 동일 주입
+           │
+           ▼
+┌─────────────────────────────┐
 │  언어 감지                  │  휴리스틱 (유니코드 범위 비율)
 │                             │  첫 단위 텍스트로 판정
 │                             │  sourceLang: 'auto'일 때만
@@ -165,6 +186,10 @@ start-translate 수신
 │  dedupeUnits: run 내 dedup   │  동일 직렬화 문자열 유닛은
 │                             │  대표 1회만 번역, 번역 후
 │                             │  fanOutTranslations로 복사
+│                             │  (문맥 주입은 전역 컨텍스트라
+│                             │  모든 유닛에 동일 적용 — dedup
+│                             │  규칙 무변경. 그룹별 상이 문맥
+│                             │  도입 시 재검토)
 └──────────┬──────────────────┘
            │
            ▼
@@ -340,6 +365,26 @@ Content-Type: application/json
 }
 ```
 
+### 시스템 프롬프트 구조 (`buildSystemPrompt()`)
+
+```
+[스타일 지시 1문장] + [마커(<a0>…</a0>/<code1/>) 보존 규칙 4문장]
+    │
+    ▼  (contextBlock이 null이 아닐 때만)
+[문맥 섹션] "Context about the document (REFERENCE ONLY — never
+             translate or output this section):" +
+            {메타데이터층: title/hostname} + {브리프층: Genre/Tone/글로서리} +
+            "Use the glossary renderings consistently whenever these terms appear."
+    │
+    ▼
+[포맷 규칙 단락] (라인 수/인덱스 형식)
+    │
+    ▼
+[CRITICAL: 정확히 N줄 재강조]  ← 항상 프롬프트 맨 끝, 위치/문구 불변
+```
+
+`contextBlock`은 `buildContextBlock()`이 세션당 1회 계산해 메인 패스·§4 다이어그램의 폴백 처리 라운드 양쪽 모든 그룹 요청에 동일하게 주입됨(그룹마다 바뀌는 값은 카운트 `N`뿐이라 KV 캐시 재사용에도 유리). `contextBlock === null`(설정 off 또는 두 층 다 실패)이면 문맥 섹션이 통째로 빠져 문맥 주입 도입 이전 프롬프트 문자열과 완전히 동일 — 이 무회귀는 테스트로 박제되어 있음.
+
 ### 자동 계산
 
 | 파라미터 | 자동 공식 | 최대 |
@@ -433,7 +478,8 @@ cancel-translate({tabId}) → cancelSession(tabId)
   "reasoningEffort": "none",
   "maxSegmentChars": 0,
   "nodeFallback": true,
-  "filterEnabled": true
+  "filterEnabled": true,
+  "contextEnabled": true
 }
 ```
 
@@ -449,6 +495,7 @@ cancel-translate({tabId}) → cancelSession(tabId)
 | `maxSegmentChars` | 0 | 세그먼트당 최대 글자 수 (0 = 1500, 하한 300) |
 | `nodeFallback` | `true` | 마커 검증 실패 시 노드별 폴백 (false = 마커 벗긴 평문 주입) |
 | `filterEnabled` | `true` | 번역 전 LLM 전처리 — 비번역 단위(JS 코드·식별자 등) YES/NO 분류로 제거 |
+| `contextEnabled` | `true` | 문맥 주입 — 문서 전역 컨텍스트(메타데이터+브리프)를 모든 요청에 주입 (fail-open) |
 
 ---
 

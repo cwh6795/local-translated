@@ -17,6 +17,7 @@ const DEFAULT_SETTINGS = {
   maxSegmentChars: 0,
   nodeFallback: true,
   filterEnabled: true,       // LLM-based pre-filter for non-translatable units
+  contextEnabled: true,      // document-wide context block (metadata + LLM brief)
   sourceLang: 'auto',
   translationMode: 'batch',  // 'batch' | 'full'
   maxTokens: 0,              // 0 = auto-calculate
@@ -44,6 +45,7 @@ const model = $('#model');
 const maxSegmentChars = $('#maxSegmentChars');
 const nodeFallback = $('#nodeFallback');
 const filterEnabled = $('#filterEnabled');
+const contextEnabled = $('#contextEnabled');
 const maxTokens = $('#maxTokens');
 const apiTimeout = $('#apiTimeout');
 const reasoningEffort = $('#reasoningEffort');
@@ -95,6 +97,7 @@ function loadSettings() {
     maxSegmentChars.value = settings.maxSegmentChars ?? 0;
     nodeFallback.checked = settings.nodeFallback !== false;
     filterEnabled.checked = settings.filterEnabled !== false;
+    contextEnabled.checked = settings.contextEnabled !== false;
     maxTokens.value = settings.maxTokens ?? 0;
     apiTimeout.value = settings.apiTimeout ?? 0;
     sourceLang.value = settings.sourceLang || 'auto';
@@ -109,6 +112,7 @@ function saveSettings() {
   settings.maxSegmentChars = parseInt(maxSegmentChars.value) || 0;
   settings.nodeFallback = nodeFallback.checked;
   settings.filterEnabled = filterEnabled.checked;
+  settings.contextEnabled = contextEnabled.checked;
   settings.sourceLang = sourceLang.value;
   settings.translationMode = translationMode.value;
   settings.maxTokens = parseInt(maxTokens.value) || 0;
