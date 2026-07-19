@@ -116,14 +116,16 @@ function loadSettings() {
 // 요소 분류: 'skip'(통째로 제외) | 'inline'(묶음 멤버 후보) | 'container'(재귀)
 // computeDisplay(el)는 CSS display 문자열 또는 null(판정 불가 → 태그 목록 폴백)
 function classifyElement(el, computeDisplay) {
-  if (EXCLUDED_CONTAINER_TAGS.has(el.tagName)) return 'skip';
+  // SVG 등 외래 네임스페이스 요소는 tagName이 소문자 — 대문자로 정규화해야 태그 Set에 걸림
+  const tag = el.tagName.toUpperCase();
+  if (EXCLUDED_CONTAINER_TAGS.has(tag)) return 'skip';
   if (el.getAttribute && el.getAttribute('translate') === 'no') return 'skip';
   const display = computeDisplay ? computeDisplay(el) : null;
   if (display === 'none') return 'skip';
   if (display !== null) {
     return display.indexOf('inline') === 0 ? 'inline' : 'container';
   }
-  return INLINE_TAGS.has(el.tagName) ? 'inline' : 'container';
+  return INLINE_TAGS.has(tag) ? 'inline' : 'container';
 }
 
 // 인라인 요소 내부에 비인라인 자손이 있는가 (카드 링크 감지 — 있으면 컨테이너 취급)
@@ -204,7 +206,7 @@ function normalizeWhitespace(s) {
 function hasVisibleText(node) {
   if (node.nodeType === 3) return node.textContent.trim() !== '';
   if (node.nodeType !== 1) return false;
-  if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(node.tagName)) return false;
+  if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(node.tagName)) return false; // i: SVG 소문자 tagName 대응
   for (let child = node.firstChild; child; child = child.nextSibling) {
     if (hasVisibleText(child)) return true;
   }
@@ -464,7 +466,7 @@ function extractUnits() {
   const classify = (el) => classifyElement(el, computeDisplayReal);
   const ctx = {
     classify,
-    isProtected: (el) => PROTECTED_INLINE_TAGS.has(el.tagName),
+    isProtected: (el) => PROTECTED_INLINE_TAGS.has(el.tagName.toUpperCase()),
     hasNonInline: (el) => hasNonInlineContent(el, classify),
     isOversized: (el) => measureItem({ kind: 'pair', el }) > maxLen,
     isTranslated: (node) => translatedNodes.has(node),
@@ -510,7 +512,7 @@ function extractFallbackNodes(unitId) {
       return;
     }
     if (node.nodeType !== 1) return;
-    if (EXCLUDED_CONTAINER_TAGS.has(node.tagName) || PROTECTED_INLINE_TAGS.has(node.tagName)) return;
+    if (EXCLUDED_CONTAINER_TAGS.has(node.tagName.toUpperCase()) || PROTECTED_INLINE_TAGS.has(node.tagName.toUpperCase())) return;
     for (let c = node.firstChild; c; c = c.nextSibling) visit(c);
   }
   for (const n of unit.nodes) visit(n);
@@ -564,11 +566,23 @@ function isAlreadyKorean(text) {
   return hangul / letters >= 0.3;
 }
 
-// 번역 요청에서 제외할 조각인지 — 규칙 2개의 합성:
+// 번역 요청에서 제외할 조각인지 — 규칙 3개의 합성:
 // 1) 번역할 글자 자체가 없음 (•, 숫자/기호/이모지뿐 — 모델이 에코만 하거나 마커를 깨는 소음원)
 // 2) 이미 타깃 언어(한국어)
+// 3) 유닛 전체가 비번역 형식 (kiss-translator BUILTIN_SKIP_PATTERNS에서 선별 이식)
+//    — 전부 ^...$ 앵커드: 문장 속에 URL 등이 섞인 경우는 절대 매치되지 않음
 function shouldSkipUnit(text) {
-  return countAllLetters(text) === 0 || isAlreadyKorean(text);
+  if (countAllLetters(text) === 0) return true;
+  if (isAlreadyKorean(text)) return true;
+  const patterns = [
+    /^(?:https?:\/\/|www\.)\S+$/i,                      // URL만 있는 유닛 (링크 텍스트가 URL 그대로)
+    /^(?:url\()?data:\S+\)?$/i,                         // data: URI (base64 폰트/이미지)
+    /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/, // 이메일
+    /^@[\w.-]+$/,                                       // @사용자명
+    /^[$\u00A2-\u00A5\u20A0-\u20CF]?\s?-?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?\s?(?:px|%|em|rem|pt|vw|vh|deg|s|ms)?$/, // 숫자(+단위·통화)
+    /^\d{1,2}:\d{2}(:\d{2})?$/,                         // 시간 (12:30)
+  ];
+  return patterns.some((re) => re.test(text));
 }
 
 function countUnicodeRange(text, start, end) {
@@ -615,7 +629,7 @@ function extractTextNodes() {
         }
 
         // 제외 태그
-        if (EXCLUDED_TAGS.has(parent.tagName)) {
+        if (EXCLUDED_TAGS.has(parent.tagName.toUpperCase())) {
           console.log(`[LM Translate] REJECT: excluded tag <${parent.tagName}> — "${node.textContent.trim().slice(0, 50)}"`);
           return NodeFilter.FILTER_REJECT;
         }

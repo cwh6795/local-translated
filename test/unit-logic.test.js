@@ -490,6 +490,45 @@ test('shouldSkipUnit: 글자 없음 + 한국어 두 규칙의 합성', () => {
   assert.strictEqual(shouldSkipUnit('3日前'), false, '한자는 글자로 집계 — 일본어 페이지 보호');
 });
 
+test('classifyElement: SVG 네임스페이스의 소문자 tagName도 제외/인라인 판정 (base64 폰트 노출 회귀)', () => {
+  const { classifyElement } = load(['classifyElement'], tagSets());
+  const svgStyle = makeEl('style', [makeText('url(data:font/woff;base64,AAAA)')]);
+  svgStyle.tagName = 'style'; // SVG 네임스페이스 요소는 tagName이 소문자
+  assert.strictEqual(classifyElement(svgStyle, () => 'block'), 'skip',
+    '소문자 style도 제외 컨테이너로 스킵돼야 함');
+  const svgA = makeEl('a', [makeText('link')]);
+  svgA.tagName = 'a';
+  assert.strictEqual(classifyElement(svgA, () => null), 'inline', '소문자 a도 태그 목록 폴백에서 인라인');
+});
+
+test('hasVisibleText: SVG 네임스페이스 소문자 style의 CSS는 보이는 텍스트가 아님', () => {
+  const { hasVisibleText } = load(['hasVisibleText']);
+  const style = makeEl('style', [makeText('url(data:font/woff;base64,AAAA)')]);
+  style.tagName = 'style';
+  const svg = makeEl('svg', [style]);
+  svg.tagName = 'svg';
+  assert.strictEqual(hasVisibleText(svg), false,
+    'svg 안 style의 CSS가 보이는 텍스트로 집계되면 base64가 LLM에 노출됨');
+});
+
+test('태그 체크의 대소문자 정규화 배선 (문자열 수준)', () => {
+  assert.ok(src.includes('PROTECTED_INLINE_TAGS.has(el.tagName.toUpperCase())'),
+    'extractUnits의 isProtected가 SVG 소문자 tagName을 정규화해야 함');
+});
+
+test('shouldSkipUnit: 앵커드 형식 패턴 — URL/data URI/이메일/유저명/숫자단위/시간', () => {
+  const { shouldSkipUnit } = load(['shouldSkipUnit', 'isAlreadyKorean', 'countAllLetters', 'countUnicodeRange']);
+  assert.strictEqual(shouldSkipUnit('https://ollama.com/library'), true, 'URL만 있는 유닛');
+  assert.strictEqual(shouldSkipUnit('url(data:application/x-font-woff;charset=utf-8;base64,d09GRgABAAAA'), true, 'base64 data URI (2차 방어)');
+  assert.strictEqual(shouldSkipUnit('user@example.com'), true, '이메일');
+  assert.strictEqual(shouldSkipUnit('@freia_pr_fr'), true, '@유저명');
+  assert.strictEqual(shouldSkipUnit('42px'), true, '숫자+단위');
+  assert.strictEqual(shouldSkipUnit('12:30'), true, '시간');
+  assert.strictEqual(shouldSkipUnit('Check out https://ollama.com for details'), false,
+    '문장 속 URL은 번역 대상 (앵커 덕분에 안전)');
+  assert.strictEqual(shouldSkipUnit('1 month ago'), false);
+});
+
 test('extractUnits가 스킵 판정을 배선함 (문자열 수준)', () => {
   assert.ok(src.includes('shouldSkipUnit(plain)'),
     'extractUnits가 마커 벗긴 평문으로 스킵을 판정해야 함');
