@@ -471,6 +471,7 @@ test('배선: buildContextBlock — off 가드, 세션 신호 결합, 취소 전
   assert.ok(fn.includes('session.abortController.signal'), '사용자 취소 신호 결합');
   assert.ok(fn.includes("err.name === 'AbortError' && session.cancelled"), '사용자 취소는 fail-open 대상이 아님 — 전파');
   assert.ok(fn.includes('문서 분석 중…'), '브리프 생성 중 페이지 바 표시');
+  assert.ok(fn.includes("(tab.title || '').slice(0, 200)"), '제목 200자 캡 — 무제한 프롬프트 주입 방지');
 });
 
 // ── 실행 ─────────────────────────────────────────────────

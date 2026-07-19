@@ -144,7 +144,7 @@ background 메모리의 `sessions` Map(tabId → `{abortController, cancelled, p
 
 - `start-translate` → `createSession(tabId)`. 같은 탭 이중 시작(`sessions.has(tabId)`)은 `action: 'error'`로 거부
 - `cancel-translate {tabId}` → `cancelSession(tabId)`: `cancelled = true` 세운 뒤 `.abort()` — **의도적 중단은 반드시 cancelled를 먼저 세움** (타임아웃과 구분하는 유일한 수단; 옛 "전역 abortController가 null이면 취소" 트릭은 폐지)
-- 취소 판별은 `err.name === 'AbortError' && session.cancelled` — `handleStartTranslate`의 catch, `filterUnits`의 catch(fail-open 예외로 전파), `callLMStudioApi`의 retry 탈출 세 곳에서 이 조건으로 판별
+- 취소 판별은 `err.name === 'AbortError' && session.cancelled` — `handleStartTranslate`의 catch, `filterUnits`의 catch(fail-open 예외로 전파), `buildContextBlock`의 catch(동일), `callLMStudioApi`의 retry 탈출 네 곳에서 이 조건으로 판별
 - 탭 닫힘/이동 정리(`cleanupTab()`)도 `cancelSession()`을 통해 `cancelled = true`를 세움 — retry 없이 즉시 종료됨(의도)
 - 타임아웃용 로컬 `AbortController`와 세션의 `abortController.signal`은 `combineSignals()`로 결합해서 `fetch`에 전달 (기존과 동일)
 - `combineSignals()`는 `AbortSignal.any()` 우선 사용, 미지원 구버전 Safari는 `addEventListener` → 그것도 안 되면 50ms `setInterval` 폴링까지 단계적 폴백

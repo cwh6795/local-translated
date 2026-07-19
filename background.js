@@ -642,7 +642,7 @@ async function buildContextBlock(units, settings, session, tabId) {
     const tab = await chrome.tabs.get(tabId);
     let host = '';
     try { host = new URL(tab.url).hostname; } catch (e) { /* about: 등 파싱 불가 — host 생략 */ }
-    meta = { title: tab.title || '', host };
+    meta = { title: (tab.title || '').slice(0, 200), host };
   } catch (err) {
     console.warn(`[LM Translate Background] buildContextBlock: tabs.get failed — ${err.message}`);
   }
