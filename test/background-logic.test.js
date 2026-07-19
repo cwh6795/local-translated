@@ -263,8 +263,8 @@ test('resolveSessionState: 세션 우선, 유령이면 null', () => {
 });
 
 test('배치 폴백 + silent 회복 배선 (문자열 수준)', () => {
-  assert.ok(src.includes('function translateItems(items, settings, effectiveLang, session, tabId, silent)'),
-    'translateItems가 signal 대신 session을 받아야 함');
+  assert.ok(src.includes('function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock)'),
+    'translateItems가 signal 대신 session을 받아야 함 (contextBlock 추가)');
   assert.ok(src.includes("phase === 'main' && !silent"),
     'silent일 때 진행률 보고를 생략해야 함 (회복 라운드 진행률 역행 방지)');
   assert.ok(src.includes("results[j].trim() !== ''"),
@@ -399,6 +399,56 @@ test('composeContextBlock: 층이 하나도 없으면 null', () => {
   const { composeContextBlock } = load(['composeContextBlock']);
   assert.strictEqual(composeContextBlock(null, null), null);
   assert.strictEqual(composeContextBlock({ title: '', host: '' }, null), null);
+});
+
+test('buildSystemPrompt: contextBlock=null이면 기존 프롬프트와 완전 일치 (off 시 무회귀 박제)', () => {
+  const { buildSystemPrompt } = load(['buildSystemPrompt']);
+  const expected = `You are a professional translator. Translate the following numbered text strings to Korean (from en).
+
+Translate naturally, the way a native Korean speaker would write it — not a literal word-for-word conversion. Strings may contain numbered tags like <a0>…</a0> or <b1>…</b1>, and self-closing placeholders like <code2/> or <img3/>. Keep every tag pair in your translation, wrapped around the words that correspond to its original content. Keep self-closing placeholders where they naturally belong in the translated sentence. Never add, drop, or renumber tags.
+
+Return the translations in the EXACT same format: one line per input string, with the same index and colon prefix. If a string cannot be translated, repeat the original text.
+
+Format:
+0: <translation of input 0>
+1: <translation of input 1>
+2: <translation of input 2>
+
+Example:
+0: 안녕하세요
+1: 세계
+2: 안녕하세요
+
+CRITICAL: You MUST return exactly 3 lines, indexed 0 through 2, with no gaps. Before answering, recount your lines against the input count. Even if a translation feels awkward or repetitive, NEVER omit, merge, or skip a line.`;
+  assert.strictEqual(buildSystemPrompt(' (from en)', null, 3), expected);
+});
+
+test('buildSystemPrompt: 컨텍스트는 스타일 단락 뒤·포맷 규칙 앞, CRITICAL은 맨 끝 유지', () => {
+  const { buildSystemPrompt } = load(['buildSystemPrompt']);
+  const p = buildSystemPrompt('(auto-detect)', '[Document info]\nTitle: T', 5);
+  const iStyle = p.indexOf('Never add, drop, or renumber tags.');
+  const iCtx = p.indexOf('Context about the document (REFERENCE ONLY — never translate or output this section):');
+  const iBlock = p.indexOf('[Document info]\nTitle: T');
+  const iGloss = p.indexOf('Use the glossary renderings consistently whenever these terms appear.');
+  const iFormat = p.indexOf('Return the translations in the EXACT same format');
+  assert.ok(iStyle !== -1 && iCtx !== -1 && iBlock !== -1 && iGloss !== -1 && iFormat !== -1, '모든 섹션 존재');
+  assert.ok(iStyle < iCtx && iCtx < iBlock && iBlock < iGloss && iGloss < iFormat, '섹션 순서: 스타일 → 컨텍스트 → 포맷 규칙');
+  assert.ok(p.endsWith('NEVER omit, merge, or skip a line.'), 'CRITICAL 재강조가 맨 끝 (recency 절충 구조 유지)');
+  assert.ok(p.includes('CRITICAL: You MUST return exactly 5 lines, indexed 0 through 4'));
+});
+
+test('배선: callLMStudioApi가 contextBlock을 받아 buildSystemPrompt로 조립', () => {
+  assert.ok(src.includes('function callLMStudioApi(texts, sourceLang, settings, session, contextBlock)'),
+    'callLMStudioApi 시그니처에 contextBlock');
+  assert.ok(src.includes('buildSystemPrompt(sourceLangLabel, contextBlock, texts.length)'),
+    '시스템 프롬프트가 buildSystemPrompt 호출로 조립');
+});
+
+test('배선: translateItems가 contextBlock을 받아 callLMStudioApi에 전달', () => {
+  assert.ok(src.includes('function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock)'),
+    'translateItems 시그니처에 contextBlock');
+  assert.ok(src.includes('callLMStudioApi(group.map((u) => u.text), effectiveLang, settings, session, contextBlock)'),
+    '그룹 요청에 contextBlock 전달');
 });
 
 // ── 실행 ─────────────────────────────────────────────────

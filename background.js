@@ -590,6 +590,37 @@ function composeContextBlock(meta, brief) {
   return layers.join('\n\n');
 }
 
+// 번역 시스템 프롬프트 조립. contextBlock=null이면 추출 전 인라인 프롬프트와 문자열이
+// 완전히 같아야 함 (off 시 무회귀 — 테스트로 박제). 포맷 규칙 단락과 CRITICAL 재강조는
+// recency 절충 구조라 문구·위치 불변 (CLAUDE.md "시스템 프롬프트 설계" 참고) —
+// 컨텍스트 블록은 그 앞에만 삽입. 이 위치는 KV 캐시로도 최적 (세션 중 가변값은 count뿐)
+function buildSystemPrompt(sourceLangLabel, contextBlock, count) {
+  const contextSection = contextBlock
+    ? `Context about the document (REFERENCE ONLY — never translate or output this section):
+${contextBlock}
+Use the glossary renderings consistently whenever these terms appear.
+
+`
+    : '';
+  return `You are a professional translator. Translate the following numbered text strings to Korean${sourceLangLabel}.
+
+Translate naturally, the way a native Korean speaker would write it — not a literal word-for-word conversion. Strings may contain numbered tags like <a0>…</a0> or <b1>…</b1>, and self-closing placeholders like <code2/> or <img3/>. Keep every tag pair in your translation, wrapped around the words that correspond to its original content. Keep self-closing placeholders where they naturally belong in the translated sentence. Never add, drop, or renumber tags.
+
+${contextSection}Return the translations in the EXACT same format: one line per input string, with the same index and colon prefix. If a string cannot be translated, repeat the original text.
+
+Format:
+0: <translation of input 0>
+1: <translation of input 1>
+2: <translation of input 2>
+
+Example:
+0: 안녕하세요
+1: 세계
+2: 안녕하세요
+
+CRITICAL: You MUST return exactly ${count} lines, indexed 0 through ${count - 1}, with no gaps. Before answering, recount your lines against the input count. Even if a translation feels awkward or repetitive, NEVER omit, merge, or skip a line.`;
+}
+
 // ── 단위 패킹 (batch 모드 요청 구성) ─────────────────────
 
 // content.js의 getMaxSegmentChars와 동일 규칙을 유지해야 함
@@ -624,7 +655,7 @@ function packUnits(units, limit) {
 // 반환 Map에 없는 id = 재시도까지 실패 (원문 유지가 올바른 처리)
 // silent=true: 진행률 보고 생략 (폴백/회복 라운드에서 메인 진행률 역행 방지)
 
-async function translateItems(items, settings, effectiveLang, session, tabId, silent) {
+async function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock) {
   const limit = effectiveMaxSegmentChars(settings);
   const translations = new Map();
 
@@ -632,7 +663,7 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
     let done = 0;
     for (let i = 0; i < groups.length; i++) {
       const group = groups[i];
-      const rawResponse = await callLMStudioApi(group.map((u) => u.text), effectiveLang, settings, session);
+      const rawResponse = await callLMStudioApi(group.map((u) => u.text), effectiveLang, settings, session, contextBlock);
       const { results } = parseLineTranslations(rawResponse, group.length);
       group.forEach((u, j) => {
         if (results[j] !== undefined && results[j].trim() !== '') translations.set(u.id, results[j]);
@@ -674,7 +705,7 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
 
 // ── LM Studio API 호출 ──────────────────────────────────
 
-async function callLMStudioApi(texts, sourceLang, settings, session) {
+async function callLMStudioApi(texts, sourceLang, settings, session, contextBlock) {
   const url = settings.lmStudioUrl.replace(/\/$/, '');
   const apiUrl = `${url}/v1/chat/completions`;
 
@@ -702,23 +733,7 @@ async function callLMStudioApi(texts, sourceLang, settings, session) {
     messages: [
       {
         role: 'system',
-        content: `You are a professional translator. Translate the following numbered text strings to Korean${sourceLangLabel}.
-
-Translate naturally, the way a native Korean speaker would write it — not a literal word-for-word conversion. Strings may contain numbered tags like <a0>…</a0> or <b1>…</b1>, and self-closing placeholders like <code2/> or <img3/>. Keep every tag pair in your translation, wrapped around the words that correspond to its original content. Keep self-closing placeholders where they naturally belong in the translated sentence. Never add, drop, or renumber tags.
-
-Return the translations in the EXACT same format: one line per input string, with the same index and colon prefix. If a string cannot be translated, repeat the original text.
-
-Format:
-0: <translation of input 0>
-1: <translation of input 1>
-2: <translation of input 2>
-
-Example:
-0: 안녕하세요
-1: 세계
-2: 안녕하세요
-
-CRITICAL: You MUST return exactly ${texts.length} lines, indexed 0 through ${texts.length - 1}, with no gaps. Before answering, recount your lines against the input count. Even if a translation feels awkward or repetitive, NEVER omit, merge, or skip a line.`,
+        content: buildSystemPrompt(sourceLangLabel, contextBlock, texts.length),
       },
       {
         role: 'user',
