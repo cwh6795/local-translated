@@ -5,7 +5,7 @@
  * - 번역 버튼 클릭 → background script에 start-translate 메시지 전송
  * - progress / done / error / undone 메시지 수신 (background script에서)
  * - 연결 상태 체크
- * - Undo 버튼 영속성 (translationDone 체크) / 진행 중 표시 (translationInProgress 체크)
+ * - Undo 버튼 영속성 / 진행 중 표시 (get-session-state 질의)
  *
  * NOTE: 디버깅 로그는 background.js로 옮김. popup은 transient하므로
  * persistent console에서 로그를 확인할 수 있어야 함.
@@ -55,40 +55,30 @@ let settings = { ...DEFAULT_SETTINGS };
 // ── 초기화 ──────────────────────────────────────────────
 
 console.log('[LM Translate Popup] init');
+let currentTabId = null;
 loadSettings();
 checkConnection();
-checkUndoState();
-checkTranslationProgress();
+chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+  currentTabId = tabs[0] ? tabs[0].id : null;
+  restoreSessionState();
+});
 
-function checkUndoState() {
-  // 완료된 번역이 있으면 Undo 버튼 표시.
-  // Translate는 숨기지 않음 — 번역 후 동적으로 추가된 콘텐츠(더보기/무한스크롤)를
-  // 추가 번역할 수 있어야 함. 이미 번역된 노드는 content.js의 translatedNodes(WeakSet)가 걸러줌
-  chrome.storage.local.get('translationDone', (data) => {
-    if (data.translationDone) {
-      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        if (tabs[0] && tabs[0].id === data.translationDone.tabId) {
-          btnUndo.style.display = '';
-        }
-      });
-    }
-  });
-}
-
-function checkTranslationProgress() {
-  // 진행 중인 번역이 있으면 팝업에 진행 중 표시
-  chrome.storage.local.get('translationInProgress', (data) => {
-    if (data.translationInProgress) {
-      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        if (tabs[0] && tabs[0].id === data.translationInProgress.tabId) {
-          btnTranslate.style.display = 'none';
-          btnUndo.style.display = 'none';
-          btnCancel.style.display = '';
-          progressContainer.classList.add('visible');
-          progressFill.style.width = '0%';
-          progressText.textContent = '번역 중...';
-        }
-      });
+// 팝업 오픈 시 background에 단일 질의로 버튼 상태+진행률 복원.
+// storage 직접 접근 없음 — translationState는 background 전용 소유
+function restoreSessionState() {
+  if (currentTabId === null) return;
+  chrome.runtime.sendMessage({ action: 'get-session-state', tabId: currentTabId }, (state) => {
+    if (!state) return;
+    if (state.status === 'inProgress') {
+      btnTranslate.style.display = 'none';
+      btnUndo.style.display = 'none';
+      btnCancel.style.display = '';
+      progressContainer.classList.add('visible');
+      progressFill.style.width = `${state.percent || 0}%`;
+      progressText.textContent = state.text ? `${state.percent || 0}% — ${state.text}` : '번역 중...';
+    } else if (state.status === 'done') {
+      // Translate는 숨기지 않음 — 번역 후 동적 추가 콘텐츠의 추가 번역 허용
+      btnUndo.style.display = '';
     }
   });
 }
@@ -195,27 +185,32 @@ btnTranslate.addEventListener('click', () => {
   progressText.textContent = '0%';
   hideError();
 
-  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    if (!tabs[0]) {
-      resetToIdle();
-      showError('활성 탭을 찾을 수 없습니다.');
-      return;
-    }
-
-    chrome.runtime.sendMessage({
-      action: 'start-translate',
-      tabId: tabs[0].id,
-      settings: { ...settings },
-    });
+  if (currentTabId === null) {
+    resetToIdle();
+    showError('활성 탭을 찾을 수 없습니다.');
+    return;
+  }
+  chrome.runtime.sendMessage({
+    action: 'start-translate',
+    tabId: currentTabId,
+    settings: { ...settings },
   });
 });
 
 // ── 메시지 수신 (background script → popup) ──────────────
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  // 자기 탭 것만 반영 — background 메시지는 message.tabId, content의 undone은 sender.tab.id로 판별
+  if (['progress', 'done', 'error'].includes(message.action) && message.tabId !== currentTabId) {
+    return false;
+  }
+  if (message.action === 'undone' && sender.tab && sender.tab.id !== currentTabId) {
+    return false;
+  }
+
   switch (message.action) {
     case 'progress':
-      updateProgress(message.current, message.total, message.segment);
+      updateProgress(message.percent, message.segment);
       break;
 
     case 'status':
@@ -230,8 +225,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       resetToIdle();
       btnUndo.style.display = '';
       progressContainer.classList.remove('visible');
-      // translationDone은 background가 이미 storage에 설정함
-      chrome.storage.local.remove('translationInProgress');
       showStatus(`번역 완료 (${message.segments}개 세그먼트)`);
       setTimeout(() => hideStatus(), 3000);
       break;
@@ -240,8 +233,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       resetToIdle();
       btnUndo.style.display = 'none';
       progressContainer.classList.remove('visible');
-      chrome.storage.local.remove('translationInProgress');
-      chrome.storage.local.remove('translationDone');
       showError(message.message);
       break;
 
@@ -249,8 +240,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       resetToIdle();
       btnUndo.style.display = 'none';
       progressContainer.classList.remove('visible');
-      chrome.storage.local.remove('translationDone');
-      chrome.storage.local.remove('translationInProgress');
       showStatus('원문으로 복원됨');
       setTimeout(() => hideStatus(), 3000);
       break;
@@ -271,8 +260,8 @@ function resetToIdle() {
   btnCancel.style.display = 'none';
 }
 
-function updateProgress(current, total, segment) {
-  const pct = total > 0 ? Math.round((current / total) * 100) : 0;
+function updateProgress(percent, segment) {
+  const pct = percent || 0;
   progressFill.style.width = `${pct}%`;
   progressText.textContent = `${pct}% — ${segment || ''}`;
 }
@@ -289,18 +278,15 @@ function hideError() {
 // ── 이벤트 리스너 ───────────────────────────────────────
 
 btnCancel.addEventListener('click', () => {
-  chrome.runtime.sendMessage({ action: 'cancel-translate' });
+  chrome.runtime.sendMessage({ action: 'cancel-translate', tabId: currentTabId });
 });
 
 btnUndo.addEventListener('click', () => {
   if (btnUndo.disabled) return;
   btnUndo.disabled = true;
-
-  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    if (tabs[0]) {
-      chrome.tabs.sendMessage(tabs[0].id, { action: 'undo' });
-    }
-  });
+  if (currentTabId !== null) {
+    chrome.tabs.sendMessage(currentTabId, { action: 'undo' });
+  }
 });
 
 btnSettings.addEventListener('click', () => {
