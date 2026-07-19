@@ -41,6 +41,55 @@ const sessions = new Map(); // tabId → { abortController, cancelled, progress:
 // (세션 간 드리프트). tabId는 탭 일생 동안 고정 — 무효화는 cleanupTab(닫힘/이동)에 편승
 const contextCache = new Map(); // tabId → { url, block }
 
+// ── 전역 LLM 요청 세마포어 ───────────────────────────────
+// LM Studio로 나가는 모든 fetch(번역 그룹·필터 그룹·브리프)의 동시 실행 총량을 제한 —
+// 탭(세션) 수와 무관한 전역 예산. 기본 1 = FIFO 순차라 기존 동작과 동등, 서버의 병렬
+// 처리 설정과 맞출 때만 올리는 opt-in (maxConcurrentRequests 설정).
+// acquire(cb)는 슬롯 확보 시점에 cb(release)를 동기 호출 — 프로미스·타이머 없는 순수
+// 동기 상태 전이라 JSC 하니스의 동기 러너로 그대로 테스트 가능.
+
+function createLlmSemaphore(initialLimit) {
+  let limit = Math.max(1, initialLimit || 1);
+  let inUse = 0;
+  const waiters = []; // FIFO — 먼저 acquire한 쪽이 먼저 슬롯을 받음
+
+  function makeRelease() {
+    let released = false; // 중복 호출 방어 — 이중 반납으로 한도 초과 실행되는 사고 방지
+    return function release() {
+      if (released) return;
+      released = true;
+      inUse--;
+      dispatch();
+    };
+  }
+
+  function dispatch() {
+    while (inUse < limit && waiters.length > 0) {
+      inUse++;
+      waiters.shift()(makeRelease());
+    }
+  }
+
+  return {
+    acquire(cb) {
+      waiters.push(cb);
+      dispatch();
+    },
+    // 상향 시 대기자 즉시 깨움, 하향 시 새 배정만 축소 (이미 잡힌 슬롯은 자연 반납)
+    setLimit(n) {
+      limit = Math.max(1, n);
+      dispatch();
+    },
+  };
+}
+
+const llmSemaphore = createLlmSemaphore(1);
+
+// 호출부 편의 래퍼 — 사용법: const releaseSlot = await acquireLlmSlot(); try { … } finally { releaseSlot(); }
+function acquireLlmSlot() {
+  return new Promise((resolve) => llmSemaphore.acquire(resolve));
+}
+
 function createSession(tabId) {
   const session = {
     abortController: new AbortController(),
@@ -761,6 +810,12 @@ List up to 15 key terms in the Glossary that must be translated consistently acr
 function effectiveMaxSegmentChars(settings) {
   const v = settings.maxSegmentChars > 0 ? settings.maxSegmentChars : 1500;
   return Math.max(300, v);
+}
+
+// 동시 요청 한도 클램프 — 0 이하/미설정은 1(순차), 상한 16 (로컬 서버 보호)
+function effectiveMaxConcurrent(settings) {
+  const v = settings.maxConcurrentRequests > 0 ? settings.maxConcurrentRequests : 1;
+  return Math.min(16, v);
 }
 
 // 단위들을 글자 예산까지 greedy로 채워 요청 그룹 구성.

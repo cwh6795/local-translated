@@ -515,6 +515,63 @@ test('배선: contextCache — 같은 URL 재사용, 브리프 성공 시에만 
   assert.ok(cleanupFn.includes('contextCache.delete(tabId)'), '탭 닫힘/페이지 이동 시 캐시 무효화');
 });
 
+// ── 배치 동시 처리: 세마포어 ─────────────────────────────
+
+test('createLlmSemaphore: 한도 내 즉시 배정, 초과분 FIFO 대기, release로 승계', () => {
+  const { createLlmSemaphore } = load(['createLlmSemaphore']);
+  const sem = createLlmSemaphore(2);
+  const got = [];
+  const releases = [];
+  sem.acquire((r) => { got.push('a'); releases.push(r); });
+  sem.acquire((r) => { got.push('b'); releases.push(r); });
+  sem.acquire((r) => { got.push('c'); releases.push(r); });
+  assert.strictEqual(got.join(''), 'ab', '한도 2 — 세 번째는 대기');
+  releases[0]();
+  assert.strictEqual(got.join(''), 'abc', 'release 시 FIFO로 대기자 승계');
+});
+
+test('createLlmSemaphore: setLimit 상향은 대기자 즉시 깨움, 하향은 기존 슬롯 유지', () => {
+  const { createLlmSemaphore } = load(['createLlmSemaphore']);
+  const sem = createLlmSemaphore(1);
+  const got = [];
+  const rel = [];
+  sem.acquire((r) => { got.push(1); rel.push(r); });
+  sem.acquire((r) => { got.push(2); rel.push(r); });
+  sem.acquire((r) => { got.push(3); rel.push(r); });
+  assert.strictEqual(got.length, 1, '한도 1 — 나머지 대기');
+  sem.setLimit(3);
+  assert.strictEqual(got.length, 3, '상향 시 대기자 즉시 깨움');
+  sem.setLimit(1);
+  sem.acquire((r) => { got.push(4); rel.push(r); });
+  rel[0]();
+  assert.strictEqual(got.length, 3, '하향 후엔 inUse가 한도 위인 동안 새 배정 없음');
+  rel[1]();
+  rel[2]();
+  assert.strictEqual(got.length, 4, 'inUse가 한도 아래로 내려오면 재개');
+});
+
+test('createLlmSemaphore: release 중복 호출은 이중 반납되지 않음', () => {
+  const { createLlmSemaphore } = load(['createLlmSemaphore']);
+  const sem = createLlmSemaphore(1);
+  const got = [];
+  let release1;
+  sem.acquire((r) => { release1 = r; });
+  sem.acquire(() => { got.push('w1'); });
+  sem.acquire(() => { got.push('w2'); });
+  release1();
+  release1(); // 중복 — 무시돼야 함
+  assert.strictEqual(got.join(''), 'w1', '중복 release가 두 번째 대기자까지 깨우면 한도 초과 실행 사고');
+});
+
+test('effectiveMaxConcurrent: 미설정/0/음수 → 1, 상한 16 클램프', () => {
+  const { effectiveMaxConcurrent } = load(['effectiveMaxConcurrent']);
+  assert.strictEqual(effectiveMaxConcurrent({}), 1);
+  assert.strictEqual(effectiveMaxConcurrent({ maxConcurrentRequests: 0 }), 1);
+  assert.strictEqual(effectiveMaxConcurrent({ maxConcurrentRequests: -2 }), 1);
+  assert.strictEqual(effectiveMaxConcurrent({ maxConcurrentRequests: 4 }), 4);
+  assert.strictEqual(effectiveMaxConcurrent({ maxConcurrentRequests: 99 }), 16);
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;
