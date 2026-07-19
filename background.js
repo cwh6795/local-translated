@@ -579,11 +579,27 @@ function parseBrief(rawResponse) {
   const fence = text.match(/^```[a-z]*\n([\s\S]*?)\n?```$/);
   if (fence) text = fence[1].trim();
   const lines = text.split('\n').map((l) => l.trim());
-  const genre = lines.find((l) => /^Genre\s*:/i.test(l));
-  const tone = lines.find((l) => /^Tone\s*:/i.test(l));
-  if (!genre || !tone) return null;
-  const glossary = lines.filter((l) => /^-\s+.+=.+$/.test(l)).slice(0, 15);
-  const parts = [genre, tone];
+  const genreIdx = lines.findIndex((l) => /^Genre\s*:/i.test(l));
+  const toneIdx = lines.findIndex((l) => /^Tone\s*:/i.test(l));
+  if (genreIdx === -1 || toneIdx === -1) return null;
+
+  // 첫 블록 승리: temp 0 작은 모델이 브리프를 통째로 반복하는 퇴행(gemma-4-e2b 실측) 방어 —
+  // 첫 Genre/Tone 이후 라인 시작에 Genre/Tone이 다시 나오면 반복 블록 시작으로 보고 수집 중단
+  // (parseFilterDecisions의 "반복 응답은 첫 블록이 이김"과 같은 원칙). 같은 term은 첫 등장만 유지
+  const glossary = [];
+  const seenTerms = new Set();
+  for (let i = Math.max(genreIdx, toneIdx) + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^(Genre|Tone)\s*:/i.test(line)) break;
+    if (!/^-\s+.+=.+$/.test(line)) continue;
+    const term = line.slice(1, line.indexOf('=')).trim().toLowerCase();
+    if (seenTerms.has(term)) continue;
+    seenTerms.add(term);
+    glossary.push(line);
+    if (glossary.length >= 15) break;
+  }
+
+  const parts = [lines[genreIdx], lines[toneIdx]];
   if (glossary.length > 0) parts.push('Glossary:', ...glossary);
   const brief = parts.join('\n');
   if (brief.length > 800) return null;

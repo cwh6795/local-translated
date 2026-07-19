@@ -380,6 +380,31 @@ test('parseBrief: 재조립 결과 800자 초과면 통째 폐기(null)', () => 
   assert.strictEqual(parseBrief(raw), null);
 });
 
+test('parseBrief: 반복 응답은 첫 블록이 이김 (gemma temp0 퇴행 방어)', () => {
+  const { parseBrief } = load(['parseBrief']);
+  const raw = 'Genre: forum thread\nTone: 구어체\nGlossary:\n- weight = 가중치\n- API = API\nGenre: forum thread\nTone: 구어체\nGlossary:\n- weight = 가중치\n- model = 모델';
+  assert.strictEqual(parseBrief(raw),
+    'Genre: forum thread\nTone: 구어체\nGlossary:\n- weight = 가중치\n- API = API',
+    '두 번째 Genre 라인부터 수집 중단 — 반복 블록의 "- model"이 새 항목으로 들어오면 안 됨');
+});
+
+test('parseBrief: 같은 term 글로서리 중복 제거 (대소문자 무시, 첫 등장 유지)', () => {
+  const { parseBrief } = load(['parseBrief']);
+  const raw = 'Genre: docs\nTone: 문어체\nGlossary:\n- weight = 가중치\n- Weight = 무게\n- api = API\n- weight = 웨이트';
+  assert.strictEqual(parseBrief(raw),
+    'Genre: docs\nTone: 문어체\nGlossary:\n- weight = 가중치\n- api = API',
+    'term이 같으면 첫 등장 역어가 이김');
+});
+
+test('parseBrief: 줄바꿈 없이 붙은 반복(실측 로그 형태)도 이후 블록 차단', () => {
+  const { parseBrief } = load(['parseBrief']);
+  // gemma-4-e2b 실측: 첫 블록 마지막 글로서리 라인 꼬리에 반복 블록의 Genre가 줄바꿈 없이 붙음
+  const raw = 'Genre: forum thread\nTone: 구어체\nGlossary:\n- open weights = 오픈 가중치Genre: forum thread\nTone: 구어체\nGlossary:\n- local = 로컬';
+  assert.strictEqual(parseBrief(raw),
+    'Genre: forum thread\nTone: 구어체\nGlossary:\n- open weights = 오픈 가중치Genre: forum thread',
+    '오염 라인 자체는 남지만(값 가드 미채택 트레이드오프) 뒤따르는 반복 블록 항목은 라인 시작 Tone/Genre에서 차단');
+});
+
 test('composeContextBlock: 메타+브리프 2층 조립', () => {
   const { composeContextBlock } = load(['composeContextBlock']);
   const block = composeContextBlock(
