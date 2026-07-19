@@ -476,6 +476,20 @@ test('배선: buildContextBlock — off 가드, 세션 신호 결합, 취소 전
     '브리프 값 간결 지시 — 영어 해설이 글로서리 값에 붙어 토큰 낭비·800자 캡 조기 도달하는 것 방지');
 });
 
+test('배선: contextCache — 같은 URL 재사용, 브리프 성공 시에만 저장, cleanupTab 무효화', () => {
+  assert.ok(src.includes('const contextCache = new Map('), 'contextCache Map 선언');
+  const fnStart = src.indexOf('async function buildContextBlock(units, settings, session, tabId)');
+  const fn = src.slice(fnStart, src.indexOf('\n}', fnStart));
+  assert.ok(fn.includes('contextCache.get(tabId)'), '캐시 조회');
+  assert.ok(fn.includes('cached.url === tabUrl'), 'URL 일치 시에만 재사용 — SPA 이동으로 다른 글의 글로서리를 들고 가는 것 방어');
+  assert.ok(fn.includes('return cached.block'), '히트 시 브리프 왕복 생략');
+  assert.ok(fn.includes('if (brief && tabUrl) contextCache.set(tabId, { url: tabUrl, block })'),
+    '브리프 성공 시에만 저장 — 실패(메타만) 세션은 다음 세션이 재시도');
+  const cleanupStart = src.indexOf('function cleanupTab(tabId)');
+  const cleanupFn = src.slice(cleanupStart, src.indexOf('\n}', cleanupStart));
+  assert.ok(cleanupFn.includes('contextCache.delete(tabId)'), '탭 닫힘/페이지 이동 시 캐시 무효화');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

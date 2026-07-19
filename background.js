@@ -36,6 +36,11 @@ let settings = {
 
 const sessions = new Map(); // tabId → { abortController, cancelled, progress: { percent, text } }
 
+// 탭별 컨텍스트 블록 캐시 — 같은 페이지(URL)의 재번역 세션은 첫 세션의 브리프를 재사용.
+// 재생성하면 샘플(새 유닛뿐)이 빈약해 글로서리가 달라지고, 기번역 본문과 역어가 어긋남
+// (세션 간 드리프트). tabId는 탭 일생 동안 고정 — 무효화는 cleanupTab(닫힘/이동)에 편승
+const contextCache = new Map(); // tabId → { url, block }
+
 function createSession(tabId) {
   const session = {
     abortController: new AbortController(),
@@ -99,6 +104,7 @@ function combineSignals(signals) {
 
 function cleanupTab(tabId) {
   cancelSession(tabId); // 진행 중이면 abort(cancelled=true) — handleStartTranslate의 finally가 sessions.delete
+  contextCache.delete(tabId);
   updateTranslationState((state) => { delete state[tabId]; return state; });
 }
 
@@ -638,13 +644,23 @@ async function buildContextBlock(units, settings, session, tabId) {
   if (settings.contextEnabled === false) return null;
 
   let meta = null;
+  let tabUrl = null;
   try {
     const tab = await chrome.tabs.get(tabId);
+    tabUrl = tab.url || null;
     let host = '';
     try { host = new URL(tab.url).hostname; } catch (e) { /* about: 등 파싱 불가 — host 생략 */ }
     meta = { title: (tab.title || '').slice(0, 200), host };
   } catch (err) {
     console.warn(`[LM Translate Background] buildContextBlock: tabs.get failed — ${err.message}`);
+  }
+
+  // 캐시 히트: 같은 탭 + 같은 URL이면 첫 세션의 블록 재사용 (왕복 0회 + 글로서리 드리프트 방지).
+  // URL이 다르면 SPA 이동 — 캐시 무시하고 새로 생성 (아래 set이 덮어씀)
+  const cached = contextCache.get(tabId);
+  if (cached && tabUrl && cached.url === tabUrl) {
+    console.log('[LM Translate Background] buildContextBlock: cache hit — reusing previous context block');
+    return cached.block;
   }
 
   let brief = null;
@@ -716,7 +732,10 @@ List up to 15 key terms in the Glossary that must be translated consistently acr
     }
   }
 
-  return composeContextBlock(meta, brief);
+  const block = composeContextBlock(meta, brief);
+  // 브리프 성공 시에만 캐시 — 실패(메타만) 세션을 캐시하면 재시도 기회가 사라짐
+  if (brief && tabUrl) contextCache.set(tabId, { url: tabUrl, block });
+  return block;
 }
 
 // ── 단위 패킹 (batch 모드 요청 구성) ─────────────────────

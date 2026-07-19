@@ -155,7 +155,7 @@ start-translate 수신
            │
            ▼
 ┌─────────────────────────────┐
-│  buildContextBlock          │  세션당 1회, 필터 통과 단위 대상
+│  buildContextBlock          │  페이지당 1회(contextCache 재사용), 필터 통과 단위 대상
 │  (background)               │  메타데이터층: chrome.tabs.get
 │                             │  (title+hostname, 실패 시 생략)
 │                             │  브리프층: LLM 1왕복(temp=0)
@@ -383,7 +383,7 @@ Content-Type: application/json
 [CRITICAL: 정확히 N줄 재강조]  ← 항상 프롬프트 맨 끝, 위치/문구 불변
 ```
 
-`contextBlock`은 `buildContextBlock()`이 세션당 1회 계산해 메인 패스·§4 다이어그램의 폴백 처리 라운드 양쪽 모든 그룹 요청에 동일하게 주입됨(그룹마다 바뀌는 값은 카운트 `N`뿐이라 KV 캐시 재사용에도 유리). `contextBlock === null`(설정 off 또는 두 층 다 실패)이면 문맥 섹션이 통째로 빠져 문맥 주입 도입 이전 프롬프트 문자열과 완전히 동일 — 이 무회귀는 테스트로 박제되어 있음.
+`contextBlock`은 `buildContextBlock()`이 페이지당 1회 계산해(탭별 `contextCache`가 같은 URL의 재번역 세션에 첫 블록을 재사용 — 세션 간 글로서리 드리프트 방지, 무효화는 `cleanupTab()`과 URL 불일치) 메인 패스·§4 다이어그램의 폴백 처리 라운드 양쪽 모든 그룹 요청에 동일하게 주입됨(그룹마다 바뀌는 값은 카운트 `N`뿐이라 KV 캐시 재사용에도 유리). `contextBlock === null`(설정 off 또는 두 층 다 실패)이면 문맥 섹션이 통째로 빠져 문맥 주입 도입 이전 프롬프트 문자열과 완전히 동일 — 이 무회귀는 테스트로 박제되어 있음.
 
 ### 자동 계산
 
