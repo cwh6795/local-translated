@@ -301,6 +301,16 @@ test('탭 수명주기: onRemoved/onUpdated 정리 + 기동 sweep 배선 (문자
     '폐지된 단일 슬롯 키 제거');
 });
 
+test('get-session-state: 세션+storage 합성 응답 배선 (문자열 수준)', () => {
+  assert.ok(src.includes("message.action === 'get-session-state'"), '핸들러 존재');
+  assert.ok(src.includes('resolveSessionState(sessions.get('), '순수 함수로 응답 조립');
+});
+
+test('undone 수신 시 background가 done 엔트리 정리 (문자열 수준)', () => {
+  assert.ok(src.includes("message.action === 'undone'"), 'background도 undone 수신');
+  assert.ok(src.includes('sender.tab'), 'tabId는 sender.tab에서 — 위조 불가');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

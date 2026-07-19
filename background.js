@@ -165,6 +165,20 @@ function setupMessageListener() {
       cancelSession(message.tabId);
       return false;
     }
+    if (message.action === 'get-session-state') {
+      const tabId = message.tabId;
+      chrome.storage.local.get('translationState', (data) => {
+        const storageValue = (data.translationState || {})[tabId];
+        sendResponse(resolveSessionState(sessions.get(tabId) || null, storageValue));
+      });
+      return true; // 비동기 sendResponse
+    }
+    if (message.action === 'undone' && sender.tab) {
+      // content의 undo 완료 브로드캐스트 — done 엔트리 정리는 background 소관
+      // (popup 경유 없이 sender.tab.id로 어느 탭인지 위조 불가능하게 판별)
+      updateTranslationState((state) => { delete state[sender.tab.id]; return state; });
+      return false;
+    }
   });
 }
 
