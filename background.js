@@ -27,6 +27,7 @@ let settings = {
   maxSegmentChars: 0,
   nodeFallback: true,
   filterEnabled: true,
+  contextEnabled: true,
 };
 
 // ── 탭별 번역 세션 ───────────────────────────────────────
@@ -143,6 +144,7 @@ function loadSettings() {
           maxSegmentChars: 0,
           nodeFallback: true,
           filterEnabled: true,
+          contextEnabled: true,
           ...data.settings,
         };
       }
@@ -237,6 +239,12 @@ async function handleStartTranslate(tabId, incomingSettings) {
       return;
     }
 
+    // 2.5 문서 전역 컨텍스트 블록 조립 (문맥 주입 — off/실패 시 null이면 프롬프트 무변경)
+    const contextBlock = await buildContextBlock(translateUnits, mergedSettings, session, tabId);
+    if (contextBlock) {
+      console.log(`[LM Translate Background] Context block (${contextBlock.length} chars):\n${contextBlock}`);
+    }
+
     // 3. 언어 감지
     const detectedLang = detectLanguage(translateUnits[0].text);
     const effectiveLang = mergedSettings.sourceLang === 'auto' ? detectedLang : mergedSettings.sourceLang;
@@ -249,7 +257,7 @@ async function handleStartTranslate(tabId, incomingSettings) {
     }
 
     // 5. 번역 (그룹 요청 + 누락 재요청) + 대표 번역을 중복 유닛에 팬아웃
-    const translations = await translateItems(reps, mergedSettings, effectiveLang, session, tabId);
+    const translations = await translateItems(reps, mergedSettings, effectiveLang, session, tabId, false, contextBlock);
     fanOutTranslations(translations, groups);
 
     // 6. 주입 — content가 단위별 검증 후 상태 반환
@@ -271,7 +279,7 @@ async function handleStartTranslate(tabId, incomingSettings) {
         }
         if (allSegs.length > 0) {
           const segSettings = { ...mergedSettings, translationMode: 'batch' };
-          const segTranslations = await translateItems(allSegs, segSettings, effectiveLang, session, tabId, true);
+          const segTranslations = await translateItems(allSegs, segSettings, effectiveLang, session, tabId, true, contextBlock);
           const legacy = [];
           segTranslations.forEach((translation, id) => legacy.push({ id, translation }));
           await chrome.tabs.sendMessage(tabId, { action: 'inject-translations', translations: legacy });
@@ -619,6 +627,95 @@ Example:
 2: 안녕하세요
 
 CRITICAL: You MUST return exactly ${count} lines, indexed 0 through ${count - 1}, with no gaps. Before answering, recount your lines against the input count. Even if a translation feels awkward or repetitive, NEVER omit, merge, or skip a line.`;
+}
+
+// ── 문맥 주입: 컨텍스트 블록 오케스트레이터 ──────────────
+// 세션당 1회: 메타데이터 층(chrome.tabs.get, 실패 시 층 생략) + 브리프 층(LLM 1왕복,
+// filterUnits와 동형 fail-open). 반환 null이면 프롬프트 무변경. 사용자 취소는 전파.
+
+async function buildContextBlock(units, settings, session, tabId) {
+  if (settings.contextEnabled === false) return null;
+
+  let meta = null;
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    let host = '';
+    try { host = new URL(tab.url).hostname; } catch (e) { /* about: 등 파싱 불가 — host 생략 */ }
+    meta = { title: tab.title || '', host };
+  } catch (err) {
+    console.warn(`[LM Translate Background] buildContextBlock: tabs.get failed — ${err.message}`);
+  }
+
+  let brief = null;
+  const sample = buildBriefSample(units);
+  if (sample) {
+    chrome.tabs.sendMessage(tabId, { action: 'setProgress', percent: 0, text: '문서 분석 중…' }).catch(() => {});
+
+    const prompt = `You are a translation planning assistant. Based on the document sample below, produce a translation brief for translating this document to Korean.
+
+Document title: ${meta && meta.title ? meta.title : '(unknown)'}
+
+Sample:
+${sample}
+
+Respond in EXACTLY this format, with no other text:
+Genre: <document genre, e.g. technical documentation, news article, forum thread>
+Tone: <recommended Korean register, e.g. 격식체 문어체 or 자연스러운 구어체>
+Glossary:
+- <source term> = <Korean rendering>
+
+List up to 15 key terms in the Glossary that must be translated consistently across the document. If there are none, omit the Glossary section.`;
+
+    const url = settings.lmStudioUrl.replace(/\/$/, '');
+    const body = {
+      model: settings.model,
+      messages: [{ role: 'user', content: prompt }],
+      max_tokens: 1024,
+      temperature: 0,
+      reasoning_effort: 'none',
+    };
+
+    const controller = new AbortController();
+    const timeout = settings.apiTimeout > 0 ? settings.apiTimeout : 30000; // 브리프도 필터와 동일 규칙
+    const timer = setTimeout(() => controller.abort(), timeout);
+
+    try {
+      const fetchSignal = session
+        ? combineSignals([controller.signal, session.abortController.signal])
+        : controller.signal;
+
+      console.log(`[LM Translate Background] ── BRIEF REQUEST JSON ──`);
+      console.log(JSON.stringify(body, null, 2));
+
+      const response = await fetch(`${url}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: fetchSignal,
+      });
+
+      if (!response.ok) {
+        const errorBody = await response.text();
+        throw new Error(`HTTP ${response.status}: ${errorBody.slice(0, 200)}`);
+      }
+
+      const data = await response.json();
+      const rawResponse = data.choices?.[0]?.message?.content || '';
+      console.log(`[LM Translate Background] ── BRIEF RESPONSE TEXT ──`);
+      console.log(rawResponse);
+
+      brief = parseBrief(rawResponse);
+      if (!brief) console.warn('[LM Translate Background] buildContextBlock: brief unparsable — metadata only');
+    } catch (err) {
+      // 사용자 취소는 fail-open 대상이 아님 — 남은 파이프라인까지 즉시 중단되도록 전파
+      if (err.name === 'AbortError' && session.cancelled) throw err;
+      console.warn(`[LM Translate Background] buildContextBlock: brief request FAILED: ${err.message} — metadata only`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return composeContextBlock(meta, brief);
 }
 
 // ── 단위 패킹 (batch 모드 요청 구성) ─────────────────────

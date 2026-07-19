@@ -451,6 +451,28 @@ test('배선: translateItems가 contextBlock을 받아 callLMStudioApi에 전달
     '그룹 요청에 contextBlock 전달');
 });
 
+test('배선: handleStartTranslate가 필터 뒤에 buildContextBlock 호출, 메인·폴백 translateItems에 전달', () => {
+  assert.ok(src.includes('const contextBlock = await buildContextBlock(translateUnits, mergedSettings, session, tabId)'),
+    '필터 통과 유닛으로 buildContextBlock 호출');
+  const iCtx = src.indexOf('await buildContextBlock(translateUnits');
+  const iDetect = src.indexOf('const detectedLang = detectLanguage(');
+  assert.ok(iCtx !== -1 && iDetect !== -1 && iCtx < iDetect, '컨텍스트 조립은 언어 감지 앞');
+  assert.ok(src.includes('translateItems(reps, mergedSettings, effectiveLang, session, tabId, false, contextBlock)'),
+    '메인 패스에 contextBlock 전달');
+  assert.ok(src.includes('translateItems(allSegs, segSettings, effectiveLang, session, tabId, true, contextBlock)'),
+    '폴백 회복 라운드에도 같은 contextBlock 전달');
+});
+
+test('배선: buildContextBlock — off 가드, 세션 신호 결합, 취소 전파(fail-open 예외)', () => {
+  const fnStart = src.indexOf('async function buildContextBlock(units, settings, session, tabId)');
+  assert.ok(fnStart !== -1, 'buildContextBlock 시그니처');
+  const fn = src.slice(fnStart, src.indexOf('\n}', fnStart));
+  assert.ok(fn.includes('settings.contextEnabled === false'), 'contextEnabled off 가드');
+  assert.ok(fn.includes('session.abortController.signal'), '사용자 취소 신호 결합');
+  assert.ok(fn.includes("err.name === 'AbortError' && session.cancelled"), '사용자 취소는 fail-open 대상이 아님 — 전파');
+  assert.ok(fn.includes('문서 분석 중…'), '브리프 생성 중 페이지 바 표시');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;
