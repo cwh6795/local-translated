@@ -479,7 +479,11 @@ cancel-translate({tabId}) → cancelSession(tabId)
 │  ┌─ Settings ───────────┐ │
 │  │ LM Studio URL         │ │
 │  │ Model Name            │ │
-│  │ Batch Size (1-15)     │ │
+│  │ Max Chars per Request │ │
+│  │ ☑ 노드별 재번역 폴백    │ │
+│  │ ☑ 번역 전 전처리       │ │
+│  │ ☑ 문맥 주입            │ │
+│  │ 동시 요청 수 (기본 1)  │ │
 │  │ Max Tokens (0=자동)   │ │
 │  │ API Timeout ms (0=자동)│ │
 │  │ Reasoning Effort      │ │
