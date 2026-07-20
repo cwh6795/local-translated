@@ -694,7 +694,7 @@ function buildSystemPrompt(sourceLangLabel, contextBlock, count) {
   const contextSection = contextBlock
     ? `Context about the document (REFERENCE ONLY — never translate or output this section):
 ${contextBlock}
-Use the glossary renderings consistently whenever these terms appear.
+Match the tone and register described above when translating. Use the glossary renderings consistently whenever these terms appear.
 
 `
     : '';
