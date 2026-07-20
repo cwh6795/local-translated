@@ -18,6 +18,7 @@ const DEFAULT_SETTINGS = {
   nodeFallback: true,
   filterEnabled: true,       // LLM-based pre-filter for non-translatable units
   contextEnabled: true,      // document-wide context block (metadata + LLM brief)
+  maxConcurrentRequests: 1,  // 전역 동시 LLM 요청 수 (서버 병렬 설정과 맞출 것)
   sourceLang: 'auto',
   translationMode: 'batch',  // 'batch' | 'full'
   maxTokens: 0,              // 0 = auto-calculate
@@ -46,6 +47,7 @@ const maxSegmentChars = $('#maxSegmentChars');
 const nodeFallback = $('#nodeFallback');
 const filterEnabled = $('#filterEnabled');
 const contextEnabled = $('#contextEnabled');
+const maxConcurrentRequests = $('#maxConcurrentRequests');
 const maxTokens = $('#maxTokens');
 const apiTimeout = $('#apiTimeout');
 const reasoningEffort = $('#reasoningEffort');
@@ -98,6 +100,7 @@ function loadSettings() {
     nodeFallback.checked = settings.nodeFallback !== false;
     filterEnabled.checked = settings.filterEnabled !== false;
     contextEnabled.checked = settings.contextEnabled !== false;
+    maxConcurrentRequests.value = settings.maxConcurrentRequests ?? 1;
     maxTokens.value = settings.maxTokens ?? 0;
     apiTimeout.value = settings.apiTimeout ?? 0;
     sourceLang.value = settings.sourceLang || 'auto';
@@ -113,6 +116,7 @@ function saveSettings() {
   settings.nodeFallback = nodeFallback.checked;
   settings.filterEnabled = filterEnabled.checked;
   settings.contextEnabled = contextEnabled.checked;
+  settings.maxConcurrentRequests = parseInt(maxConcurrentRequests.value) || 1;
   settings.sourceLang = sourceLang.value;
   settings.translationMode = translationMode.value;
   settings.maxTokens = parseInt(maxTokens.value) || 0;

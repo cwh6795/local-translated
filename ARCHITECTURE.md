@@ -110,7 +110,7 @@ icons/icon*.png        # 익스텐션 아이콘
 
 | key | value | 설명 |
 |-----|-------|------|
-| `settings` | `{ lmStudioUrl, model, sourceLang, translationMode, maxTokens, apiTimeout, reasoningEffort, maxSegmentChars, nodeFallback, filterEnabled, contextEnabled }` | 사용자 설정 |
+| `settings` | `{ lmStudioUrl, model, sourceLang, translationMode, maxTokens, apiTimeout, reasoningEffort, maxSegmentChars, nodeFallback, filterEnabled, contextEnabled, maxConcurrentRequests }` | 사용자 설정 |
 | `translationState` | `{ "<tabId>": "inProgress" \| "done" }` | 탭별 UI 영속 상태. **background만 접근**(popup은 `get-session-state` 질의), 쓰기는 `updateTranslationState()`로 직렬화. 진행 중 세션 자체(AbortController 등)의 진실의 원천은 background 메모리의 `sessions` Map — 이 키는 미러일 뿐. 옛 단일 슬롯 키 `translationInProgress`/`translationDone`은 폐지(기동 시 청소만 함) |
 
 ---
@@ -147,6 +147,9 @@ start-translate 수신
 │                             │  응답: 0: YES\n1: NO\n...
 │                             │  인터페이스 고정 → 구현 교체 용이
 │                             │  (LLM YES/NO → ...)
+│                             │  그룹 전부 Promise.allSettled로
+│                             │  동시 발사 (실제 동시 fetch 수는
+│                             │  전역 세마포어가 제한 — §8 참고)
 └──────────┬──────────────────┘
            │
            ▼
@@ -201,12 +204,13 @@ start-translate 수신
            │
            ▼
 ┌─────────────────────────────┐
-│  callLMStudioApi (반복)      │  POST /v1/chat/completions
-│  그룹 수만큼 호출             │  system: 번역 프롬프트 +
-│                             │  reasoning_effort 지원
-│                             │  timeout 자동 계산 +
-│                             │  사용자 취소 AbortSignal
-│                             │  retry 1회
+│  callLMStudioApi             │  POST /v1/chat/completions
+│  워커 풀로 그룹 병렬 호출     │  system: 번역 프롬프트 +
+│  (워커 수 =                  │  reasoning_effort 지원
+│   effectiveMaxConcurrent,   │  timeout 자동 계산 +
+│   실동시량은 전역 세마포어)  │  사용자 취소 AbortSignal
+│  첫 확정 실패 시 새 착수만   │  retry 1회
+│  중단, 완주 후 rethrow      │
 └──────────┬──────────────────┘
            │
            ▼
@@ -392,6 +396,37 @@ Content-Type: application/json
 | `max_tokens` | `max(2048, 1024 + ceil(totalChars * 20))` | 사용자 설정 우선 |
 | `timeout` | `min(600000, 20000 + totalChars * 500)` | 10분 |
 
+### 동시 요청 세마포어 (`llmSemaphore`)
+
+LM Studio로 나가는 모든 fetch(번역 그룹·필터 그룹·브리프)가 공유하는 전역 슬롯 풀. 탭(세션) 수와 무관하게 서버로 나가는 동시 요청 총량을 한도로 제한한다.
+
+```
+createLlmSemaphore(initialLimit)
+    │  FIFO 대기열(waiters), inUse 카운터
+    │  acquire(cb) → 슬롯 있으면 cb(release) 동기 호출
+    │  (프로미스/타이머 없는 순수 동기 전이 — JSC 동기
+    │   테스트 하니스로 그대로 검증 가능하다는 게 선택 이유)
+    ▼
+const llmSemaphore = createLlmSemaphore(1)   ← 전역 싱글턴
+    │
+    ▼
+acquireLlmSlot()  =  new Promise(r => llmSemaphore.acquire(r))
+    │
+    ▼  슬롯 적용 3곳 (fetch 한 번 = 슬롯 한 번, 반납은 무조건 finally)
+    ├─ callLMStudioApi   — retry 루프 안, 시도마다 재획득
+    ├─ filterUnits#runFilterGroup — 그룹마다 획득
+    └─ buildContextBlock — 브리프 fetch 1회
+    │
+    ▼  타이머는 슬롯 확보 후 시작
+       (세마포어 대기가 타임아웃에 포함되면 순차 모드에서
+        뒤쪽 그룹이 자기 차례 오기 전에 타임아웃으로 죽는 오판)
+```
+
+- `setLimit(n)`: 상향 시 대기자 즉시 깨움, 하향 시 새 배정만 축소(이미 잡힌 슬롯은 자연 반납). `handleStartTranslate()`가 세션 생성 직후 `llmSemaphore.setLimit(effectiveMaxConcurrent(mergedSettings))`로 갱신 — 전역 싱글턴 + 전역 storage 설정이라 마지막 시작 세션 값이 현재 한도가 됨
+- `translateItems#requestGroups`의 워커 풀은 슬롯을 직접 획득하지 않음 — 슬롯 획득은 `callLMStudioApi` 내부에서만 일어남(워커가 바깥에서 한 번 더 잡으면 `maxConcurrentRequests: 1`에서 데드락)
+- `release()`는 중복 호출 방어(내부 플래그) — 이중 반납으로 한도 초과 실행되는 사고 방지
+- `effectiveMaxConcurrent(settings)`: 0 이하/미설정 → 1, 상한 16
+
 ### 취소 (탭별 sessions Map)
 
 전역 `abortController` 변수는 없음 — 탭마다 `sessions.get(tabId)`가 독립된 `{abortController, cancelled, progress}`를 가짐. 한 탭 취소가 다른 탭 번역에 영향 없음.
@@ -479,7 +514,8 @@ cancel-translate({tabId}) → cancelSession(tabId)
   "maxSegmentChars": 0,
   "nodeFallback": true,
   "filterEnabled": true,
-  "contextEnabled": true
+  "contextEnabled": true,
+  "maxConcurrentRequests": 1
 }
 ```
 
@@ -496,6 +532,7 @@ cancel-translate({tabId}) → cancelSession(tabId)
 | `nodeFallback` | `true` | 마커 검증 실패 시 노드별 폴백 (false = 마커 벗긴 평문 주입) |
 | `filterEnabled` | `true` | 번역 전 LLM 전처리 — 비번역 단위(JS 코드·식별자 등) YES/NO 분류로 제거 |
 | `contextEnabled` | `true` | 문맥 주입 — 문서 전역 컨텍스트(메타데이터+브리프)를 모든 요청에 주입 (fail-open) |
+| `maxConcurrentRequests` | `1` | 전역 동시 LLM 요청 수. `effectiveMaxConcurrent()`가 1~16 클램프. 1(기본) = FIFO 순차로 기존과 동등, 서버가 병렬 추론을 지원할 때만 올릴 것 |
 
 ---
 

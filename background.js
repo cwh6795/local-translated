@@ -28,6 +28,7 @@ let settings = {
   nodeFallback: true,
   filterEnabled: true,
   contextEnabled: true,
+  maxConcurrentRequests: 1,
 };
 
 // ── 탭별 번역 세션 ───────────────────────────────────────
@@ -200,6 +201,7 @@ function loadSettings() {
           nodeFallback: true,
           filterEnabled: true,
           contextEnabled: true,
+          maxConcurrentRequests: 1,
           ...data.settings,
         };
       }
