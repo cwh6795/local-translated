@@ -575,10 +575,10 @@ test('effectiveMaxConcurrent: 미설정/0/음수 → 1, 상한 16 클램프', ()
 test('배선: 슬롯이 fetch를 감싸고 finally에서 반납, 타이머는 슬롯 확보 후 시작', () => {
   const count = (s, sub) => s.split(sub).length - 1;
   assert.ok(src.includes('const llmSemaphore = createLlmSemaphore(1)'), '전역 세마포어 인스턴스');
-  assert.strictEqual(count(src, 'const releaseSlot = await acquireLlmSlot()'), 2,
-    'callLMStudioApi·buildContextBlock 두 곳 (filterUnits는 병렬화 태스크에서 합류)');
-  assert.strictEqual(count(src, 'releaseSlot();'), 2, '반납 호출 수 일치 — 전부 finally 안');
-  for (const fnName of ['async function callLMStudioApi', 'async function buildContextBlock']) {
+  assert.strictEqual(count(src, 'const releaseSlot = await acquireLlmSlot()'), 3,
+    'callLMStudioApi·filterUnits·buildContextBlock 세 곳');
+  assert.strictEqual(count(src, 'releaseSlot();'), 3, '반납 호출 수 일치 — 전부 finally 안');
+  for (const fnName of ['async function callLMStudioApi', 'async function filterUnits', 'async function buildContextBlock']) {
     const start = src.indexOf(fnName);
     const fn = src.slice(start, src.indexOf('\n}', start));
     const iAcq = fn.indexOf('await acquireLlmSlot()');
@@ -586,6 +586,26 @@ test('배선: 슬롯이 fetch를 감싸고 finally에서 반납, 타이머는 �
     assert.ok(iAcq !== -1 && iTimer !== -1 && iAcq < iTimer,
       `${fnName}: 타이머가 슬롯 확보 뒤 — 세마포어 대기가 타임아웃에 포함되면 안 됨`);
   }
+});
+
+test('배선: translateItems 워커 풀 — aborted 중단, 완료 순서 진행률, 워커 수 한도', () => {
+  const start = src.indexOf('async function translateItems(');
+  const fn = src.slice(start, src.indexOf('\n}', start));
+  assert.ok(fn.includes('let aborted = false'), '첫 확정 실패 시 새 착수 중단 플래그');
+  assert.ok(fn.includes('firstError'), '첫 에러 기록 후 전 워커 완주 뒤 rethrow');
+  assert.ok(fn.includes('while (!aborted && next < groups.length)'), '워커가 aborted 확인 후 다음 그룹 착수');
+  assert.ok(fn.includes('Math.min(effectiveMaxConcurrent(settings), groups.length)'), '워커 수 = 동시성 한도');
+  assert.ok(fn.includes('${doneGroups}/${groups.length} 요청 완료'), '진행률 텍스트가 완료 순서 기준');
+  assert.ok(!fn.includes('for (let i = 0; i < groups.length; i++)'), '순차 for 루프 제거');
+});
+
+test('배선: filterUnits allSettled 병렬 + handleStartTranslate setLimit', () => {
+  const start = src.indexOf('async function filterUnits(');
+  const fn = src.slice(start, src.indexOf('\n}', start));
+  assert.ok(fn.includes('Promise.allSettled'), '취소 시 다중 rejection이 unhandled로 새지 않게');
+  assert.ok(fn.includes('runFilterGroup(group, g)'), '그룹 인덱스 캡처 — 완료 순서 무관 병합');
+  assert.ok(!fn.includes('for (let g = 0; g < groups.length; g++)'), '순차 for 루프 제거');
+  assert.ok(src.includes('llmSemaphore.setLimit(effectiveMaxConcurrent(mergedSettings))'), '세션 시작 시 한도 갱신');
 });
 
 // ── 실행 ─────────────────────────────────────────────────

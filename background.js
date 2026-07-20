@@ -252,6 +252,9 @@ async function handleStartTranslate(tabId, incomingSettings) {
   // 설정 병합 (incoming은 부분 설정일 수 있음)
   const mergedSettings = { ...settings, ...incomingSettings };
 
+  // 전역 세마포어 한도 갱신 — 설정은 전역 storage라 마지막 시작 세션 값이 곧 현재 설정값
+  llmSemaphore.setLimit(effectiveMaxConcurrent(mergedSettings));
+
   await updateTranslationState((state) => { state[tabId] = 'inProgress'; return state; });
 
   // 페이지 progress bar 표시
@@ -448,9 +451,11 @@ async function filterUnits(units, settings, session, tabId) {
 
   // 전역 decisions (인덱스 → YES/NO)
   const allDecisions = new Map();
+  let doneGroups = 0;
 
-  for (let g = 0; g < groups.length; g++) {
-    const group = groups[g];
+  // 그룹 인덱스 g 기반 병합이라 완료 순서와 무관하게 정확.
+  // 그룹 실패는 fail-open(전원 YES)으로 태스크가 자체 처리 — 던지는 건 사용자 취소뿐
+  async function runFilterGroup(group, g) {
     const groupSize = group.length;
 
     const prompt = `You are a translator assistant. For each text unit below, decide if it contains user-facing text that should be translated.
@@ -481,15 +486,10 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
       reasoning_effort: 'none',
     };
 
-    // 필터 단계 진행 표시 — 페이지 하단 바 텍스트만 갱신 (메인 번역이 0%부터 시작하므로 percent는 0 고정)
-    chrome.tabs.sendMessage(tabId, {
-      action: 'setProgress',
-      percent: 0,
-      text: `번역 전 전처리 중… (${g + 1}/${groups.length})`,
-    }).catch(() => {});
-
+    const releaseSlot = await acquireLlmSlot();
     const controller = new AbortController();
     const timeout = settings.apiTimeout > 0 ? settings.apiTimeout : 30000; // 필터는 30초
+    // 타이머는 슬롯 확보 후 시작 — 세마포어 대기 시간이 타임아웃에 포함되지 않도록
     const timer = setTimeout(() => controller.abort(), timeout);
 
     try {
@@ -544,8 +544,22 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
       });
     } finally {
       clearTimeout(timer);
+      releaseSlot();
     }
+
+    // 필터 단계 진행 표시 — 완료 순서 기준 카운트 (메인 번역이 0%부터 시작하므로 percent는 0 고정)
+    doneGroups++;
+    chrome.tabs.sendMessage(tabId, {
+      action: 'setProgress',
+      percent: 0,
+      text: `번역 전 전처리 중… (${doneGroups}/${groups.length})`,
+    }).catch(() => {});
   }
+
+  // allSettled: 취소 시 여러 태스크가 동시에 던져도 unhandled rejection 없이 첫 이유만 전파
+  const outcomes = await Promise.allSettled(groups.map((group, g) => runFilterGroup(group, g)));
+  const rejected = outcomes.find((o) => o.status === 'rejected');
+  if (rejected) throw rejected.reason;
 
   const filtered = [];
   const skipped = [];
@@ -852,17 +866,28 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
 
   async function requestGroups(groups, phase) {
     let done = 0;
-    for (let i = 0; i < groups.length; i++) {
-      const group = groups[i];
-      const rawResponse = await callLMStudioApi(group.map((u) => u.text), effectiveLang, settings, session, contextBlock);
+    let doneGroups = 0;
+    let aborted = false;   // 첫 확정 실패 시 새 그룹 착수 중단 — "그룹 실패 = 세션 실패" 의미론 유지
+    let firstError = null;
+
+    async function runGroup(group) {
+      let rawResponse;
+      try {
+        rawResponse = await callLMStudioApi(group.map((u) => u.text), effectiveLang, settings, session, contextBlock);
+      } catch (err) {
+        if (!firstError) firstError = err;
+        aborted = true;
+        return;
+      }
       const { results } = parseLineTranslations(rawResponse, group.length);
       group.forEach((u, j) => {
         if (results[j] !== undefined && results[j].trim() !== '') translations.set(u.id, results[j]);
       });
       done += group.length;
+      doneGroups++;
       if (phase === 'main' && !silent) {
         const pct = Math.round((done / items.length) * 100);
-        const text = `${i + 1}/${groups.length} 요청 완료`;
+        const text = `${doneGroups}/${groups.length} 요청 완료`;
         session.progress = { percent: pct, text };
         chrome.runtime.sendMessage({
           action: 'progress',
@@ -879,6 +904,20 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
         }).catch(() => {});
       }
     }
+
+    // 워커 풀: 동시 착수 수를 한도로 제한 (서버 동시 요청 총량은 전역 세마포어가 최종 보장).
+    // 워커가 aborted를 확인하고 다음 그룹을 안 집는 것이 "첫 실패 시 미발사 중단"의 구현.
+    // runGroup은 던지지 않으므로(firstError 기록) Promise.all이 unhandled rejection 없이 안전
+    let next = 0;
+    async function worker() {
+      while (!aborted && next < groups.length) {
+        const group = groups[next++];
+        await runGroup(group);
+      }
+    }
+    const workerCount = Math.min(effectiveMaxConcurrent(settings), groups.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    if (firstError) throw firstError;
   }
 
   const groups = settings.translationMode === 'full' ? [items] : packUnits(items, limit);
