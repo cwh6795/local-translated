@@ -85,7 +85,7 @@ function createLlmSemaphore(initialLimit) {
 
 const llmSemaphore = createLlmSemaphore(1);
 
-// 호출부 편의 래퍼 — 사용법: const releaseSlot = await acquireLlmSlot(); try { … } finally { releaseSlot(); }
+// 호출부 편의 래퍼 — acquireLlmSlot()로 슬롯 확보 후 finally에서 releaseSlot() 호출
 function acquireLlmSlot() {
   return new Promise((resolve) => llmSemaphore.acquire(resolve));
 }
@@ -757,8 +757,10 @@ List up to 15 key terms in the Glossary that must be translated consistently acr
       reasoning_effort: 'none',
     };
 
+    const releaseSlot = await acquireLlmSlot();
     const controller = new AbortController();
     const timeout = settings.apiTimeout > 0 ? settings.apiTimeout : 30000; // 브리프도 필터와 동일 규칙
+    // 타이머는 슬롯 확보 후 시작 — 세마포어 대기 시간이 타임아웃에 포함되지 않도록
     const timer = setTimeout(() => controller.abort(), timeout);
 
     try {
@@ -794,6 +796,7 @@ List up to 15 key terms in the Glossary that must be translated consistently acr
       console.warn(`[LM Translate Background] buildContextBlock: brief request FAILED: ${err.message} — metadata only`);
     } finally {
       clearTimeout(timer);
+      releaseSlot();
     }
   }
 
@@ -946,43 +949,47 @@ async function callLMStudioApi(texts, sourceLang, settings, session, contextBloc
       console.log(`[LM Translate Background] retry attempt ${attempt}`);
     }
     try {
+      const releaseSlot = await acquireLlmSlot();
       const controller = new AbortController();
+      // 타이머는 슬롯 확보 후 시작 — 세마포어 대기가 타임아웃에 포함되면
+      // N=1에서 뒤쪽 그룹이 자기 차례가 오기 전에 타임아웃으로 죽는 오판이 생김
       const timer = setTimeout(() => controller.abort(), timeout);
+      try {
+        // 타임아웃 + 사용자 취소 신호 결합 (Safari 구버전 fallback 포함)
+        const combinedSignal = session
+          ? combineSignals([controller.signal, session.abortController.signal])
+          : controller.signal;
 
-      // 타임아웃 + 사용자 취소 신호 결합 (Safari 구버전 fallback 포함)
-      const combinedSignal = session
-        ? combineSignals([controller.signal, session.abortController.signal])
-        : controller.signal;
+        const response = await fetch(apiUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: combinedSignal,
+        });
 
-      const response = await fetch(apiUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: combinedSignal,
-      });
+        if (!response.ok) {
+          const errorBody = await response.text();
+          throw new Error(`HTTP ${response.status}: ${response.statusText} (에러 본문: ${errorBody.slice(0, 200)})`);
+        }
 
-      clearTimeout(timer);
+        const data = await response.json();
 
-      if (!response.ok) {
-        const errorBody = await response.text();
-        throw new Error(`HTTP ${response.status}: ${response.statusText} (에러 본문: ${errorBody.slice(0, 200)})`);
+        // ── 응답 덤프 ────────────────────────────────────────
+        const responseText = data.choices?.[0]?.message?.content || '(no content)';
+        console.log(`[LM Translate Background] ── RESPONSE JSON ──`);
+        console.log(JSON.stringify(data, null, 2));
+        console.log(`[LM Translate Background] ── RESPONSE TEXT (${responseText.length} chars) ──`);
+        console.log(responseText);
+
+        if (data.choices && data.choices[0] && data.choices[0].message) {
+          return data.choices[0].message.content;
+        }
+
+        throw new Error('예상과 다른 API 응답 형식 — choices[0].message 없음');
+      } finally {
+        clearTimeout(timer); // 기존엔 성공 경로만 clear — 에러 시 타이머 잔존도 함께 정리
+        releaseSlot();
       }
-
-      const data = await response.json();
-
-      // ── 응답 덤프 ────────────────────────────────────────
-      const responseText = data.choices?.[0]?.message?.content || '(no content)';
-      console.log(`[LM Translate Background] ── RESPONSE JSON ──`);
-      console.log(JSON.stringify(data, null, 2));
-      console.log(`[LM Translate Background] ── RESPONSE TEXT (${responseText.length} chars) ──`);
-      console.log(responseText);
-
-      if (data.choices && data.choices[0] && data.choices[0].message) {
-        return data.choices[0].message.content;
-      }
-
-      throw new Error('예상과 다른 API 응답 형식 — choices[0].message 없음');
-
     } catch (err) {
       const isAbort = err.name === 'AbortError';
       const isUserCancel = isAbort && session?.cancelled;

@@ -572,6 +572,22 @@ test('effectiveMaxConcurrent: 미설정/0/음수 → 1, 상한 16 클램프', ()
   assert.strictEqual(effectiveMaxConcurrent({ maxConcurrentRequests: 99 }), 16);
 });
 
+test('배선: 슬롯이 fetch를 감싸고 finally에서 반납, 타이머는 슬롯 확보 후 시작', () => {
+  const count = (s, sub) => s.split(sub).length - 1;
+  assert.ok(src.includes('const llmSemaphore = createLlmSemaphore(1)'), '전역 세마포어 인스턴스');
+  assert.strictEqual(count(src, 'const releaseSlot = await acquireLlmSlot()'), 2,
+    'callLMStudioApi·buildContextBlock 두 곳 (filterUnits는 병렬화 태스크에서 합류)');
+  assert.strictEqual(count(src, 'releaseSlot();'), 2, '반납 호출 수 일치 — 전부 finally 안');
+  for (const fnName of ['async function callLMStudioApi', 'async function buildContextBlock']) {
+    const start = src.indexOf(fnName);
+    const fn = src.slice(start, src.indexOf('\n}', start));
+    const iAcq = fn.indexOf('await acquireLlmSlot()');
+    const iTimer = fn.indexOf('setTimeout(() => controller.abort(), timeout)');
+    assert.ok(iAcq !== -1 && iTimer !== -1 && iAcq < iTimer,
+      `${fnName}: 타이머가 슬롯 확보 뒤 — 세마포어 대기가 타임아웃에 포함되면 안 됨`);
+  }
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;
