@@ -416,6 +416,24 @@ function resolveSessionState(session, storageValue) {
   return { status: null, percent: null, text: null };
 }
 
+// ── 진행률 보고 ──────────────────────────────────────────
+// 팝업(runtime.sendMessage) + 페이지 하단 바(tabs.sendMessage) + session.progress(재오픈 복원용)
+// 세 채널을 한 번에 동기화. 이전엔 filterUnits/buildContextBlock이 페이지 하단 바만 갱신하고
+// 팝업·session.progress는 건드리지 않아서, 그 단계 중 팝업을 열면(또는 열려있으면) "번역 중..."
+// 이라는 무의미한 문구만 보였음 — 세 곳 모두 이 함수를 거치게 해서 항상 같은 text를 보게 함
+function reportProgress(tabId, session, percent, text, current, total) {
+  session.progress = { percent, text };
+  chrome.runtime.sendMessage({
+    action: 'progress',
+    tabId,
+    percent,
+    current,
+    total,
+    segment: text,
+  });
+  chrome.tabs.sendMessage(tabId, { action: 'setProgress', percent, text }).catch(() => {});
+}
+
 // ── 단위 필터링 모듈 ──────────────────────────────────────
 // extract-units 응답 중 번역 불필요 단위 (JS 코드, 마커만 있는 등) 를 LLM 으로 걸러냄.
 // 인터페이스: filterUnits(units, settings, session, tabId) → { filtered: [...], skipped: [...] }
@@ -551,11 +569,7 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
 
     // 필터 단계 진행 표시 — 완료 순서 기준 카운트 (메인 번역이 0%부터 시작하므로 percent는 0 고정)
     doneGroups++;
-    chrome.tabs.sendMessage(tabId, {
-      action: 'setProgress',
-      percent: 0,
-      text: `번역 전 전처리 중… (${doneGroups}/${groups.length})`,
-    }).catch(() => {});
+    reportProgress(tabId, session, 0, `번역 전 전처리 중… (${doneGroups}/${groups.length})`, doneGroups, groups.length);
   }
 
   // allSettled: 취소 시 여러 태스크가 동시에 던져도 unhandled rejection 없이 첫 이유만 전파
@@ -747,7 +761,7 @@ async function buildContextBlock(units, settings, session, tabId) {
   let brief = null;
   const sample = buildBriefSample(units);
   if (sample) {
-    chrome.tabs.sendMessage(tabId, { action: 'setProgress', percent: 0, text: '문서 분석 중…' }).catch(() => {});
+    reportProgress(tabId, session, 0, '문서 분석 중…');
 
     const prompt = `You are a translation planning assistant. Based on the document sample below, produce a translation brief for translating this document to Korean.
 
@@ -890,20 +904,7 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
       if (phase === 'main' && !silent) {
         const pct = Math.round((done / items.length) * 100);
         const text = `${doneGroups}/${groups.length} 요청 완료`;
-        session.progress = { percent: pct, text };
-        chrome.runtime.sendMessage({
-          action: 'progress',
-          tabId,
-          percent: pct,
-          current: done,
-          total: items.length,
-          segment: text,
-        });
-        chrome.tabs.sendMessage(tabId, {
-          action: 'setProgress',
-          percent: pct,
-          text,
-        }).catch(() => {});
+        reportProgress(tabId, session, pct, text, done, items.length);
       }
     }
 

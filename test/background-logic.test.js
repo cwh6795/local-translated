@@ -285,10 +285,27 @@ test('탭별 세션: 전역 abortController 폐지 + 세션 배선 (문자열 �
 });
 
 test('탭별 세션: popup 메시지에 tabId/percent 포함 (문자열 수준)', () => {
-  assert.ok(/action: 'progress',\s+tabId,\s+percent: pct,/.test(src),
-    'progress에 tabId와 percent (공백 무관 매치)');
   assert.ok(src.includes("action: 'done', tabId,"), 'done에 tabId');
   assert.ok(!src.includes('translationInProgress: { tabId }'), '단일 슬롯 storage 쓰기 폐지');
+});
+
+test('reportProgress: 팝업/페이지 하단 바/session.progress 3채널 동기화', () => {
+  const start = src.indexOf('function reportProgress(');
+  assert.ok(start !== -1, 'reportProgress 헬퍼 존재');
+  const fn = src.slice(start, src.indexOf('\n}', start));
+  assert.ok(fn.includes('session.progress = { percent, text }'), 'session.progress 갱신 — 재오픈 시 get-session-state가 이 값을 읽음');
+  assert.ok(/action: 'progress',[\s\S]*?tabId,[\s\S]*?percent,/.test(fn), '팝업에 action:progress + tabId + percent');
+  assert.ok(fn.includes("action: 'setProgress', percent, text"), '페이지 하단 바에 동일 percent/text 전달');
+
+  assert.ok(src.includes('reportProgress(tabId, session, 0, `번역 전 전처리 중… (${doneGroups}/${groups.length})`, doneGroups, groups.length)'),
+    'filterUnits도 reportProgress를 거쳐 팝업/session.progress까지 갱신 (이전엔 페이지 하단 바만 갱신해 팝업이 "번역 중..."에 머물렀음)');
+  assert.ok(src.includes("reportProgress(tabId, session, 0, '문서 분석 중…')"),
+    'buildContextBlock도 reportProgress를 거쳐야 팝업 재오픈 시 문구가 복원됨');
+
+  const tiStart = src.indexOf('async function translateItems(');
+  const tiFn = src.slice(tiStart, src.indexOf('\n}', tiStart));
+  assert.ok(tiFn.includes('reportProgress(tabId, session, pct, text, done, items.length)'),
+    '메인 번역 진행률도 같은 헬퍼로 통일');
 });
 
 test('탭 수명주기: onRemoved/onUpdated 정리 + 기동 sweep 배선 (문자열 수준)', () => {
