@@ -232,12 +232,18 @@ test('handleStartTranslate가 dedup을 배선함 (문자열 수준)', () => {
 });
 
 test('sweepTranslationState: 닫힌 탭/유령 inProgress 삭제, done은 유지', () => {
-  const { sweepTranslationState } = load(['sweepTranslationState']);
-  const state = { '1': 'inProgress', '2': 'done', '3': 'inProgress', '4': 'done' };
+  const { sweepTranslationState, entryStatus } = load(['sweepTranslationState', 'entryStatus']);
+  const done2 = { status: 'done', segments: 12, elapsedSec: 42 };
+  const state = {
+    '1': { status: 'inProgress' },
+    '2': done2,
+    '3': { status: 'inProgress' },
+    '4': { status: 'done', segments: 3, elapsedSec: 7 },
+  };
   // 열린 탭: 1,2,3 (4는 닫힘). 살아있는 세션: 1만.
   const next = sweepTranslationState(state, [1, 2, 3], [1]);
-  assert.strictEqual(next['1'], 'inProgress', '세션 살아있는 inProgress 유지');
-  assert.strictEqual(next['2'], 'done', '세션 없어도 done은 유지 (DOM 번역이 살아있을 수 있음)');
+  assert.strictEqual(entryStatus(next['1']), 'inProgress', '세션 살아있는 inProgress 유지');
+  assert.strictEqual(next['2'], done2, '세션 없어도 done은 유지 — 소요시간까지 통째로 보존');
   assert.strictEqual('3' in next, false, '세션 없는 inProgress는 유령 — 삭제');
   assert.strictEqual('4' in next, false, '닫힌 탭 엔트리 삭제');
 });
@@ -248,18 +254,46 @@ test('sweepTranslationState: 빈/누락 state는 빈 객체', () => {
   assert.strictEqual(Object.keys(sweepTranslationState(undefined, [1], [])).length, 0);
 });
 
+// 옛 버전은 엔트리를 문자열('inProgress'|'done')로 저장했음 — 마이그레이션 없이 읽히기만 하면 됨
+test('entryStatus: 객체 엔트리와 레거시 문자열 엔트리 둘 다 status를 뽑음', () => {
+  const { entryStatus, sweepTranslationState } = load(['entryStatus', 'sweepTranslationState']);
+  assert.strictEqual(entryStatus({ status: 'done', segments: 1, elapsedSec: 2 }), 'done');
+  assert.strictEqual(entryStatus('inProgress'), 'inProgress');
+  assert.strictEqual(entryStatus(undefined), null);
+  const next = sweepTranslationState({ '1': 'inProgress', '2': 'done' }, [1, 2], []);
+  assert.strictEqual('1' in next, false, '레거시 문자열 유령도 sweep 대상');
+  assert.strictEqual(next['2'], 'done', '레거시 done 문자열은 유지');
+});
+
+test('formatDoneText: 세그먼트 수 + 소요시간(초)', () => {
+  const { formatDoneText } = load(['formatDoneText']);
+  assert.strictEqual(formatDoneText(128, 42), '번역 완료 · 128개 세그먼트 · 42초');
+});
+
 test('resolveSessionState: 세션 우선, 유령이면 null', () => {
-  const { resolveSessionState } = load(['resolveSessionState']);
-  const s = resolveSessionState({ progress: { percent: 40, text: '3/7 요청 완료' } }, 'inProgress');
+  const { resolveSessionState } = load(['resolveSessionState', 'entryStatus', 'formatDoneText']);
+  const s = resolveSessionState({ progress: { percent: 40, text: '번역 중… (3/7)' } }, { status: 'inProgress' });
   assert.strictEqual(s.status, 'inProgress');
   assert.strictEqual(s.percent, 40);
-  assert.strictEqual(s.text, '3/7 요청 완료');
-  const d = resolveSessionState(null, 'done');
-  assert.strictEqual(d.status, 'done');
-  const ghost = resolveSessionState(null, 'inProgress');
+  assert.strictEqual(s.text, '번역 중… (3/7)');
+  const ghost = resolveSessionState(null, { status: 'inProgress' });
   assert.strictEqual(ghost.status, null, '세션 없는 inProgress는 유령 — 없음으로 응답');
   const none = resolveSessionState(null, undefined);
   assert.strictEqual(none.status, null);
+});
+
+// 완료 문구는 팝업이 닫혔다 열려도 복원돼야 함 — storage 엔트리에서 그대로 재조립
+test('resolveSessionState: done은 percent 100 + 완료 문구, 레거시 문자열은 문구 없음', () => {
+  const { resolveSessionState } = load(['resolveSessionState', 'entryStatus', 'formatDoneText']);
+  const d = resolveSessionState(null, { status: 'done', segments: 128, elapsedSec: 42 });
+  assert.strictEqual(d.status, 'done');
+  assert.strictEqual(d.percent, 100);
+  assert.strictEqual(d.text, '번역 완료 · 128개 세그먼트 · 42초');
+
+  const legacy = resolveSessionState(null, 'done');
+  assert.strictEqual(legacy.status, 'done', 'Undo 버튼 복원은 되어야 함');
+  assert.strictEqual(legacy.text, null, '소요시간이 없으므로 진행률 줄은 안 띄움');
+  assert.strictEqual(legacy.percent, null);
 });
 
 test('배치 폴백 + silent 회복 배선 (문자열 수준)', () => {
@@ -285,8 +319,21 @@ test('탭별 세션: 전역 abortController 폐지 + 세션 배선 (문자열 �
 });
 
 test('탭별 세션: popup 메시지에 tabId/percent 포함 (문자열 수준)', () => {
-  assert.ok(src.includes("action: 'done', tabId,"), 'done에 tabId');
+  assert.ok(/action: 'done',\s+tabId,/.test(src), 'done에 tabId');
   assert.ok(!src.includes('translationInProgress: { tabId }'), '단일 슬롯 storage 쓰기 폐지');
+});
+
+// 소요시간은 세션 시작(createSession) 기준 — 사용자가 버튼 누르고 기다린 전체 시간
+test('소요시간 배선: startedAt 기록 → storage 저장 → done 메시지 문구 (문자열 수준)', () => {
+  assert.ok(/startedAt: Date\.now\(\)/.test(src), 'createSession이 시작 시각 기록');
+  const hsStart = src.indexOf('async function handleStartTranslate(');
+  const hsFn = src.slice(hsStart, src.indexOf('\n}', hsStart));
+  assert.ok(hsFn.includes('Math.max(1, Math.round((Date.now() - session.startedAt) / 1000))'),
+    '초 단위 반올림, 1초 미만도 0초가 아닌 1초');
+  assert.ok(hsFn.includes("state[tabId] = { status: 'done', segments: results.length, elapsedSec }"),
+    'storage에 소요시간까지 저장해야 팝업 재오픈 시 복원됨');
+  assert.ok(hsFn.includes('text: formatDoneText(results.length, elapsedSec)'),
+    'done 메시지도 같은 포맷터를 거쳐 팝업/재오픈 문구가 일치');
 });
 
 test('reportProgress: 팝업/페이지 하단 바/session.progress 3채널 동기화', () => {

@@ -96,6 +96,7 @@ function createSession(tabId) {
     abortController: new AbortController(),
     cancelled: false,
     progress: { percent: 0, text: '' },
+    startedAt: Date.now(), // 완료 시 소요시간 표시용 — 사용자가 버튼 누르고 기다린 전체 시간 기준
   };
   sessions.set(tabId, session);
   return session;
@@ -257,7 +258,7 @@ async function handleStartTranslate(tabId, incomingSettings) {
   // 전역 세마포어 한도 갱신 — 설정은 전역 storage라 마지막 시작 세션 값이 곧 현재 설정값
   llmSemaphore.setLimit(effectiveMaxConcurrent(mergedSettings));
 
-  await updateTranslationState((state) => { state[tabId] = 'inProgress'; return state; });
+  await updateTranslationState((state) => { state[tabId] = { status: 'inProgress' }; return state; });
 
   // 페이지 progress bar 표시
   chrome.tabs.sendMessage(tabId, { action: 'showProgress' }).catch(() => {});
@@ -357,11 +358,21 @@ async function handleStartTranslate(tabId, incomingSettings) {
       }
     }
 
-    // 8. 완료 — done 기록
-    await updateTranslationState((state) => { state[tabId] = 'done'; return state; });
+    // 8. 완료 — done 기록 (소요시간까지 storage에 남겨 팝업 재오픈 시에도 복원)
+    const elapsedSec = Math.max(1, Math.round((Date.now() - session.startedAt) / 1000));
+    await updateTranslationState((state) => {
+      state[tabId] = { status: 'done', segments: results.length, elapsedSec };
+      return state;
+    });
     chrome.tabs.sendMessage(tabId, { action: 'hideProgress' }).catch(() => {});
-    console.log(`[LM Translate Background] Translation done, sending to popup: ${results.length} segments`);
-    chrome.runtime.sendMessage({ action: 'done', tabId, segments: results.length });
+    console.log(`[LM Translate Background] Translation done in ${elapsedSec}s, sending to popup: ${results.length} segments`);
+    chrome.runtime.sendMessage({
+      action: 'done',
+      tabId,
+      segments: results.length,
+      elapsedSec,
+      text: formatDoneText(results.length, elapsedSec),
+    });
 
   } catch (err) {
     const isUserCancel = err.name === 'AbortError' && session.cancelled;
@@ -398,16 +409,29 @@ function sweepTranslationState(state, openTabIds, sessionTabIds) {
   const open = new Set(openTabIds.map(String));
   const active = new Set(sessionTabIds.map(String));
   const next = {};
-  for (const [tabId, status] of Object.entries(state || {})) {
+  for (const [tabId, entry] of Object.entries(state || {})) {
     if (!open.has(tabId)) continue;
-    if (status === 'inProgress' && !active.has(tabId)) continue;
-    next[tabId] = status;
+    if (entryStatus(entry) === 'inProgress' && !active.has(tabId)) continue;
+    next[tabId] = entry;
   }
   return next;
 }
 
+// 엔트리는 `{status, segments?, elapsedSec?}` 객체. 옛 버전이 저장한 문자열('inProgress'|'done')도
+// 그대로 읽힘 — 마이그레이션 없이 status만 뽑아 쓰고, 소요시간은 없는 셈 치면 됨
+function entryStatus(entry) {
+  if (typeof entry === 'string') return entry;
+  return entry && entry.status ? entry.status : null;
+}
+
+function formatDoneText(segments, elapsedSec) {
+  return `번역 완료 · ${segments}개 세그먼트 · ${elapsedSec}초`;
+}
+
 // get-session-state 응답 조립: 메모리 세션이 진실의 원천(inProgress),
-// 없으면 storage의 done만 인정 — storage에 inProgress가 남아있으면 유령이므로 null
+// 없으면 storage의 done만 인정 — storage에 inProgress가 남아있으면 유령이므로 null.
+// done은 percent 100 + 완료 문구를 실어 보내 팝업이 진행률 줄을 그대로 복원함
+// (옛 문자열 엔트리는 소요시간이 없으므로 text: null → 팝업이 진행률 줄을 안 띄움)
 function resolveSessionState(session, storageValue) {
   if (session) {
     return {
@@ -416,7 +440,14 @@ function resolveSessionState(session, storageValue) {
       text: session.progress ? session.progress.text : '',
     };
   }
-  if (storageValue === 'done') return { status: 'done', percent: null, text: null };
+  if (entryStatus(storageValue) === 'done') {
+    const hasDetail = storageValue && typeof storageValue === 'object' && storageValue.elapsedSec !== undefined;
+    return {
+      status: 'done',
+      percent: hasDetail ? 100 : null,
+      text: hasDetail ? formatDoneText(storageValue.segments, storageValue.elapsedSec) : null,
+    };
+  }
   return { status: null, percent: null, text: null };
 }
 

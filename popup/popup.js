@@ -83,6 +83,9 @@ function restoreSessionState() {
     } else if (state.status === 'done') {
       // Translate는 숨기지 않음 — 번역 후 동적 추가 콘텐츠의 추가 번역 허용
       btnUndo.style.display = '';
+      // 완료 문구(세그먼트 수 + 소요시간)는 storage에 남아있어 재오픈해도 복원됨.
+      // 옛 문자열 엔트리는 text가 없으므로 진행률 줄을 띄우지 않음
+      if (state.text) showDoneProgress(state.text);
     }
   });
 }
@@ -232,9 +235,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     case 'done':
       resetToIdle();
       btnUndo.style.display = '';
-      progressContainer.classList.remove('visible');
-      showStatus(`번역 완료 (${message.segments}개 세그먼트)`);
-      setTimeout(() => hideStatus(), 3000);
+      // 진행률 줄을 숨기지 않고 완료 문구로 바꿔 남김 — 상태 표시줄은 LM Studio 연결 상태 전용으로 유지.
+      // Undo/재번역/페이지 이동 전까지 유지되고, 팝업을 닫았다 열어도 restoreSessionState가 복원
+      showDoneProgress(message.text);
       break;
 
     case 'error':
@@ -272,6 +275,13 @@ function updateProgress(percent, segment) {
   const pct = percent || 0;
   progressFill.style.width = `${pct}%`;
   progressText.textContent = `${pct}% — ${segment || ''}`;
+}
+
+// 완료 상태의 진행률 줄 — 바는 100%로 채운 채 문구만 완료 내용으로 교체
+function showDoneProgress(text) {
+  progressContainer.classList.add('visible');
+  progressFill.style.width = '100%';
+  progressText.textContent = `100% — ${text}`;
 }
 
 function showError(msg) {

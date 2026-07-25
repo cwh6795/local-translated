@@ -64,7 +64,7 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 
 **background → popup** (`chrome.runtime.sendMessage`, 팝업 닫혀있으면 그냥 안 옴). 전부 `tabId` 포함 — popup은 `message.tabId !== currentTabId`면 무시(다른 탭 진행률이 새지 않도록)
 - `{action: 'progress', tabId, percent, current, total, segment}`
-- `{action: 'done', tabId, segments}`
+- `{action: 'done', tabId, segments, elapsedSec, text}` — `text`는 `formatDoneText(segments, elapsedSec)` 결과(`"번역 완료 · 128개 세그먼트 · 42초"`). popup은 이걸 그대로 진행률 줄에 씀 — 문구 조립을 background 한 곳에만 두어 재오픈 복원 문구와 항상 일치시키기 위함
 - `{action: 'error', tabId, message}` — 사용자 취소도 이 채널로 옴 (`message: '번역이 취소되었습니다.'`), 이중 시작 거부도 이 채널
 - 세션의 `progress` 필드(`{percent, text}`)는 진행 중 `session.progress`에도 매 라운드 기록됨 — `get-session-state` 응답이 여기서 값을 읽어 팝업 재오픈 시 진행률을 복원
 
@@ -122,11 +122,14 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 | 동 retry 패스 진입 | 시작 | 직전값 유지 | `누락분 재요청 중…` |
 | `inject-units` 직전 | 시작 | 100 | `번역 결과 적용 중…` |
 | invalid 단위 회복 패스 진입 | 시작 | 100 | `서식 복구 중…` |
+| 완료(`action: 'done'`) | 종료 | 100 | `번역 완료 · N개 세그먼트 · S초` |
 
 - 필터·분석 단계가 percent 0 고정인 이유는 위와 같음(메인 바 재주행 방지). 주입·회복 단계가 100 고정인 것도 같은 이유
 - **`silent: true`로 부른 `translateItems`(§8 회복 패스)는 단계 시작 보고도 생략한다** — 그 단계 문구는 `handleStartTranslate`가 `'서식 복구 중…'`으로 이미 썼고, 여기서 또 쓰면 메인 진행률이 0→100%로 두 번 돈다
 - 스킵되는 단계는 문구도 안 뜬다(필터 off, 문맥 off, `contextCache` 히트로 브리프 생략). 이땐 직전 단계 문구가 다음 단계 진입까지 유지되지만, 모든 단계가 시작 시점 보고를 하므로 침묵 구간이 한 단계를 넘지 않음
 - 세션 시작 직후(`createSession`)의 `session.progress`는 `{percent: 0, text: ''}`인데, popup은 `text`가 비면 `'번역 중...'` 폴백을 쓴다(`popup.js#restoreSessionState`). 첫 시작 보고가 즉시 나가므로 이 폴백은 사실상 안 보임
+- **완료 문구만 `reportProgress`를 안 거친다** — 세션이 이미 끝나 `session.progress`가 무의미하고(`finally`에서 `sessions.delete`), 영속 복원은 `translationState`의 done 엔트리가 담당하기 때문. popup의 `done` 핸들러가 `showDoneProgress(message.text)`로 진행률 줄을 **숨기지 않고** 문구만 교체한다(바는 100%로 채운 채). 소요시간은 `createSession`의 `startedAt` 기준이라 추출·전처리·분석·번역·주입 전부 포함 — 사용자가 버튼 누르고 기다린 시간과 일치. 1초 미만도 `Math.max(1, …)`로 `1초`로 표시
+- 완료 문구가 사라지는 시점: Undo(`undone` → background가 done 엔트리 삭제, popup이 진행률 줄 숨김) / 재번역 시작 / 페이지 이동·탭 닫힘(`cleanupTab`) / 에러·취소. 상태 표시줄(`statusText`)은 건드리지 않으므로 LM Studio 연결 상태 표시와 충돌하지 않는다
 
 ### 동시 요청 세마포어 (`llmSemaphore`)
 
@@ -178,7 +181,15 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 
 ## 상태 관리 (탭별 세션)
 
-background 메모리의 `sessions` Map(tabId → `{abortController, cancelled, progress}`)이 진행 중 세션의 진실의 원천. UI 영속 상태는 `chrome.storage.local`의 단일 키 `translationState = { "<tabId>": "inProgress" | "done" }` — **background만 접근**(popup은 `get-session-state` 질의만), 쓰기는 `updateTranslationState()` promise 체인 뮤텍스로 직렬화(동시 세션 RMW 유실 방지). 수명주기: 탭 닫힘(`onRemoved`)·페이지 이동(`onUpdated` `status: 'loading'`) 시 `cleanupTab()`, background 기동 시 `sweepOnStartup()`이 닫힌 탭/유령 `inProgress` 정리(`'done'`은 유지). 옛 단일 슬롯 키(`translationInProgress`/`translationDone`)는 폐지됨 — `sweepOnStartup()`이 기동 시 해당 키를 `chrome.storage.local.remove()`로 청소만 함(마이그레이션 없음, 옛 값은 버려도 무해).
+background 메모리의 `sessions` Map(tabId → `{abortController, cancelled, progress, startedAt}`)이 진행 중 세션의 진실의 원천. UI 영속 상태는 `chrome.storage.local`의 단일 키
+
+```js
+translationState = {
+  "<tabId>": { status: 'inProgress' } | { status: 'done', segments, elapsedSec }
+}
+```
+
+**background만 접근**(popup은 `get-session-state` 질의만), 쓰기는 `updateTranslationState()` promise 체인 뮤텍스로 직렬화(동시 세션 RMW 유실 방지). 엔트리가 문자열이 아니라 객체인 이유는 완료 문구(세그먼트 수 + 소요시간)를 팝업 재오픈 후에도 복원하기 위함 — `resolveSessionState()`가 `done` 엔트리에서 `formatDoneText()`로 문구를 재조립해 `{status:'done', percent:100, text}`로 응답한다. **status 읽기는 항상 `entryStatus(entry)`를 거칠 것**: 옛 버전이 저장한 문자열 엔트리(`'inProgress'`/`'done'`)도 마이그레이션 없이 읽히게 하는 지점이고, 이 경우 소요시간이 없으므로 `text: null`로 강등되어 팝업이 진행률 줄을 안 띄운다(Undo 버튼만 복원). 수명주기: 탭 닫힘(`onRemoved`)·페이지 이동(`onUpdated` `status: 'loading'`) 시 `cleanupTab()`, background 기동 시 `sweepOnStartup()`이 닫힌 탭/유령 `inProgress` 정리(`'done'`은 유지). 옛 단일 슬롯 키(`translationInProgress`/`translationDone`)는 폐지됨 — `sweepOnStartup()`이 기동 시 해당 키를 `chrome.storage.local.remove()`로 청소만 함(마이그레이션 없음, 옛 값은 버려도 무해).
 
 ## 취소 흐름 (탭별 세션)
 
