@@ -308,6 +308,34 @@ test('reportProgress: 팝업/페이지 하단 바/session.progress 3채널 동�
     '메인 번역 진행률도 같은 헬퍼로 통일');
 });
 
+// 단계 전환은 "그 단계에 진입할 때" 보고해야 함. 예전엔 '문서 분석 중…'만 시작 시점 보고이고
+// 나머지가 전부 완료 시점 보고라, 브리프 응답이 온 뒤에도 첫 번역 그룹이 끝날 때까지 문구가
+// '문서 분석 중…'에 멈춰 있었음 — 아래 지점들이 그 침묵 구간을 메움
+test('단계 시작 보고: 추출/전처리/번역/재요청/주입/서식복구 진입 시점마다 문구 갱신', () => {
+  const hsStart = src.indexOf('async function handleStartTranslate(');
+  const hsFn = src.slice(hsStart, src.indexOf('\n}', hsStart));
+  assert.ok(hsFn.includes("reportProgress(tabId, session, 0, '페이지 텍스트 추출 중…')"),
+    'extract-units 이전 — 세션 시작 직후 문구');
+  assert.ok(hsFn.includes("reportProgress(tabId, session, 100, '번역 결과 적용 중…')"),
+    'inject-units 직전 문구');
+  assert.ok(hsFn.includes("reportProgress(tabId, session, 100, '서식 복구 중…')"),
+    'invalid 단위 회복 패스는 silent라 여기서만 문구를 씀');
+
+  const fuStart = src.indexOf('async function filterUnits(');
+  const fuFn = src.slice(fuStart, src.indexOf('\n}', fuStart));
+  assert.ok(fuFn.includes("reportProgress(tabId, session, 0, '번역 전 전처리 중…')"),
+    '필터 진입 즉시 — 첫 그룹 완료를 기다리지 않음');
+
+  const tiStart = src.indexOf('async function translateItems(');
+  const tiFn = src.slice(tiStart, src.indexOf('\n}', tiStart));
+  assert.ok(tiFn.includes('reportProgress(tabId, session, 0, `번역 중… (0/${groups.length})`, 0, items.length)'),
+    'main 진입 즉시 — 여기서 문구가 바뀌어야 "문서 분석 중…"이 안 걸림');
+  assert.ok(tiFn.includes("reportProgress(tabId, session, pct, '누락분 재요청 중…')"),
+    'retry 패스도 진입 시 문구 (직전 percent 유지)');
+  assert.ok(/if \(!silent\) \{/.test(tiFn),
+    '회복 패스(silent)는 단계 시작 보고도 생략 — 문구는 handleStartTranslate가 씀');
+});
+
 test('탭 수명주기: onRemoved/onUpdated 정리 + 기동 sweep 배선 (문자열 수준)', () => {
   assert.ok(src.includes('chrome.tabs.onRemoved.addListener'), '탭 닫힘 정리');
   assert.ok(src.includes('chrome.tabs.onUpdated.addListener'), '페이지 이동 정리');
@@ -612,7 +640,7 @@ test('배선: translateItems 워커 풀 — aborted 중단, 완료 순서 진행
   assert.ok(fn.includes('firstError'), '첫 에러 기록 후 전 워커 완주 뒤 rethrow');
   assert.ok(fn.includes('while (!aborted && next < groups.length)'), '워커가 aborted 확인 후 다음 그룹 착수');
   assert.ok(fn.includes('Math.min(effectiveMaxConcurrent(settings), groups.length)'), '워커 수 = 동시성 한도');
-  assert.ok(fn.includes('${doneGroups}/${groups.length} 요청 완료'), '진행률 텍스트가 완료 순서 기준');
+  assert.ok(fn.includes('번역 중… (${doneGroups}/${groups.length})'), '진행률 텍스트가 완료 순서 기준');
   assert.ok(!fn.includes('for (let i = 0; i < groups.length; i++)'), '순차 for 루프 제거');
 });
 

@@ -81,8 +81,8 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
    - **`cutRun()`**: 노드 경계에서만 자르는 greedy 절단 — 마커쌍이 구조적으로 갈라질 수 없음
    - **`serializeRun()`**: 마커 문자열 생성. 서식 인라인 요소는 등장 순서 번호가 붙은 태그쌍 `<a0>…</a0>`(속성 미노출, 중첩은 재귀 직렬화), 보호 요소·**보이는 텍스트 없는** pair(아이콘 `<i>`, script만 품은 커스텀 요소 등)는 self-closing void `<code1/>` — 판정은 `hasVisibleText()`(script/style/noscript/template 서브트리 제외 재귀). `textContent` 기준이면 `<faceplate-loader><script>…</script></faceplate-loader>`의 JS가 "내용 있음"으로 오판되어 LLM에 노출됨(Reddit 회귀). 마커 태그명은 하이픈 허용(`[a-z][a-z-]*`) — 커스텀 엘리먼트 마커를 `parseMarkerString`/`stripMarkers`가 못 읽으면 완벽한 에코도 invalid로 떨어지고 마커뿐 유닛도 안 버려짐. **태그 체크는 전부 `tagName.toUpperCase()` 정규화** — SVG 등 외래 네임스페이스 요소는 tagName이 소문자라, 정규화 없이는 `<svg>` 안 `<style>`의 base64 폰트 CSS가 제외/보호/hasVisibleText 체크를 전부 우회해 LLM에 노출됨 (Reddit 회귀). 텍스트는 `normalizeWhitespace()`로 연속 공백/줄바꿈을 스페이스 1개로 정규화(HTML 인라인 렌더링과 동치, 예전 라인 포맷의 "텍스트 내 줄바꿈이 라인 파서를 깨는" 잠복 버그도 함께 해소)
    각 단위는 `unitMap`에 `{nodes, markers, text}`로 저장하고 `unit_<id>_<random>` ID 부여. 공백/마커뿐인 조각은 버리고, `shouldSkipUnit()`(마커 벗긴 평문 기준)이 **번역할 글자가 없는 조각**(`•`·숫자·이모지뿐 — `countAllLetters() === 0`), **유닛 전체가 비번역 형식인 조각**(URL·`data:` URI·이메일·`@유저명`·숫자+단위·시간 — kiss-translator BUILTIN_SKIP_PATTERNS에서 선별한 `^...$` 앵커드 정규식이라 문장 속 URL은 안 걸림), **이미 한국어인 조각**도 버림 — 후자는 `isAlreadyKorean()`(글자 중 한글 비율 ≥ 30%, 최소 길이 가드 없음)이 WeakSet이 못 잡는 두 경우를 받아냄: 사이트가 노드를 복제해 기번역 텍스트가 새 노드로 재등장(Reddit 무한스크롤), 사이트가 처음부터 한국어로 준 UI 문자열("답글 달기"). kiss-translator의 "감지 언어 == 타깃 → 스킵"과 같은 메커니즘.
-2. `background.js#filterUnits()` — **번역 전 LLM 전처리** (`settings.filterEnabled`, 기본 true): 추출된 단위를 `packUnits`로 그룹핑해 같은 모델에 "번역할 내용인가?" YES/NO 분류를 요청 (`temperature: 0`, `reasoning_effort: 'none'` 고정, 타임아웃은 `apiTimeout` 설정값 또는 30초). **그룹 요청은 전부 동시 발사**(`Promise.allSettled(groups.map(runFilterGroup))`) — 그룹 인덱스 `g` 기반으로 `allDecisions`에 병합하므로 완료 순서와 무관하게 정확. 서버로 나가는 실제 동시 요청 총량은 §4의 전역 세마포어가 별도로 제한(아래 "동시 요청 세마포어" 참고). 응답 파싱은 순수 함수 `parseFilterDecisions(rawResponse, groupSize)` — 비매칭 라인(프리앰블/빈 줄)은 파싱 예산을 소모하지 않고, 범위 밖 인덱스는 버리고, 모델이 응답을 반복하면 첫 블록이 이김. **fail-open 원칙**: 미분류·파싱 불가·그룹 요청 실패·타임아웃 전부 YES(번역함)로 처리 — 최악의 경우가 "불필요한 번역"이지 "번역 누락"이 아니도록(병렬 발사로 바뀌어도 무변경). 단, 사용자 취소(`AbortError` + `session.cancelled`)는 fail-open 대상이 아니라 삼키지 않고 전파 — `allSettled`라 여러 그룹이 동시에 취소로 던져도 `rejected` 첫 건만 rethrow해 unhandled rejection 없이 즉시 중단. NO로 분류된 단위는 번역 요청에서 제외. 필터 중엔 페이지 하단 바에 "번역 전 전처리 중… (g/G)" 텍스트만 갱신(percent 0 고정 — 메인 진행률 바가 두 번 도는 것 방지). LLM 왕복이 통째로 한 번 더 도는 구조라 큰 페이지에선 전처리 시간이 체감될 수 있음(병렬 발사·세마포어 상향으로 완화 가능)
-2.5. `background.js#buildContextBlock()` — (필터 통과한 단위 대상) 문서 전역 컨텍스트 블록을 **페이지당 1회** 조립. 같은 페이지의 재번역 세션(동적 콘텐츠 추가 번역)은 탭별 캐시 `contextCache`(tabId → `{url, block}`)에서 첫 세션의 블록을 그대로 재사용해 브리프 왕복을 생략 — 재생성하면 샘플이 새 유닛 몇 개뿐이라 글로서리가 첫 세션과 어긋나는 세션 간 드리프트가 생김(gemma-4-e2b 실측: 1차 9개·2차 5개 글로서리가 서로 다르게 나옴). 캐시 저장은 브리프 층 성공 시에만(메타만으로 강등된 세션은 캐시 안 함 → 다음 세션이 재시도), 무효화는 `cleanupTab()`(탭 닫힘/페이지 이동)에 편승하고 URL 불일치(SPA 이동)면 캐시를 무시하고 새로 생성해 덮어씀. 두 층: **메타데이터 층**(`chrome.tabs.get`으로 title+hostname, 조회 실패 시 층 생략) + **브리프 층**(같은 모델에 LLM 1왕복 — `buildBriefSample()`이 유닛 평문(마커 벗김)을 앞에서부터 누적 1500자까지 모아 샘플로 보내고, 응답을 `parseBrief()`가 Genre/Tone 라인 필수·글로서리 최대 15개로 파싱해 재조립, 재조립 결과가 800자 넘으면 통째 폐기해 null. 반복 응답은 첫 블록이 이김 — 첫 Genre/Tone 이후 라인 시작에 Genre/Tone이 재등장하면 수집 중단(`parseFilterDecisions`와 같은 원칙, gemma-4-e2b가 temp 0에서 브리프를 통째로 반복하는 퇴행 실측), 같은 term 글로서리는 첫 등장만 유지). `filterUnits()`와 동형 **fail-open**: 브리프 요청 실패·응답 파싱 불가는 메타데이터 층만으로 강등, 사용자 취소(`AbortError` + `session.cancelled`)는 전파해 즉시 중단. 브리프 생성 중엔 페이지 하단 바에 "문서 분석 중…" 텍스트만 갱신(percent 0 고정). `composeContextBlock()`이 두 층 다 없으면 null 반환 — 이하 파이프라인은 컨텍스트 없이 기존과 동일하게 흐름(off 시 무회귀). 결과(non-null이면)는 이후 메인 패스·§8 폴백 회복 패스 양쪽 모든 그룹 요청의 시스템 프롬프트에 동일하게 주입됨(`buildSystemPrompt()`, 아래 "시스템 프롬프트 설계" 참고). `settings.contextEnabled`(기본 true)가 false면 이 단계는 즉시 null 반환하고 건너뜀
+2. `background.js#filterUnits()` — **번역 전 LLM 전처리** (`settings.filterEnabled`, 기본 true): 추출된 단위를 `packUnits`로 그룹핑해 같은 모델에 "번역할 내용인가?" YES/NO 분류를 요청 (`temperature: 0`, `reasoning_effort: 'none'` 고정, 타임아웃은 `apiTimeout` 설정값 또는 30초). **그룹 요청은 전부 동시 발사**(`Promise.allSettled(groups.map(runFilterGroup))`) — 그룹 인덱스 `g` 기반으로 `allDecisions`에 병합하므로 완료 순서와 무관하게 정확. 서버로 나가는 실제 동시 요청 총량은 §4의 전역 세마포어가 별도로 제한(아래 "동시 요청 세마포어" 참고). 응답 파싱은 순수 함수 `parseFilterDecisions(rawResponse, groupSize)` — 비매칭 라인(프리앰블/빈 줄)은 파싱 예산을 소모하지 않고, 범위 밖 인덱스는 버리고, 모델이 응답을 반복하면 첫 블록이 이김. **fail-open 원칙**: 미분류·파싱 불가·그룹 요청 실패·타임아웃 전부 YES(번역함)로 처리 — 최악의 경우가 "불필요한 번역"이지 "번역 누락"이 아니도록(병렬 발사로 바뀌어도 무변경). 단, 사용자 취소(`AbortError` + `session.cancelled`)는 fail-open 대상이 아니라 삼키지 않고 전파 — `allSettled`라 여러 그룹이 동시에 취소로 던져도 `rejected` 첫 건만 rethrow해 unhandled rejection 없이 즉시 중단. NO로 분류된 단위는 번역 요청에서 제외. 진행 표시는 필터 진입 즉시 "번역 전 전처리 중…", 그룹 완료마다 "번역 전 전처리 중… (g/G)"(percent 0 고정 — 메인 진행률 바가 두 번 도는 것 방지, 아래 "진행률 보고 시점" 참고). LLM 왕복이 통째로 한 번 더 도는 구조라 큰 페이지에선 전처리 시간이 체감될 수 있음(병렬 발사·세마포어 상향으로 완화 가능)
+2.5. `background.js#buildContextBlock()` — (필터 통과한 단위 대상) 문서 전역 컨텍스트 블록을 **페이지당 1회** 조립. 같은 페이지의 재번역 세션(동적 콘텐츠 추가 번역)은 탭별 캐시 `contextCache`(tabId → `{url, block}`)에서 첫 세션의 블록을 그대로 재사용해 브리프 왕복을 생략 — 재생성하면 샘플이 새 유닛 몇 개뿐이라 글로서리가 첫 세션과 어긋나는 세션 간 드리프트가 생김(gemma-4-e2b 실측: 1차 9개·2차 5개 글로서리가 서로 다르게 나옴). 캐시 저장은 브리프 층 성공 시에만(메타만으로 강등된 세션은 캐시 안 함 → 다음 세션이 재시도), 무효화는 `cleanupTab()`(탭 닫힘/페이지 이동)에 편승하고 URL 불일치(SPA 이동)면 캐시를 무시하고 새로 생성해 덮어씀. 두 층: **메타데이터 층**(`chrome.tabs.get`으로 title+hostname, 조회 실패 시 층 생략) + **브리프 층**(같은 모델에 LLM 1왕복 — `buildBriefSample()`이 유닛 평문(마커 벗김)을 앞에서부터 누적 1500자까지 모아 샘플로 보내고, 응답을 `parseBrief()`가 Genre/Tone 라인 필수·글로서리 최대 15개로 파싱해 재조립, 재조립 결과가 800자 넘으면 통째 폐기해 null. 반복 응답은 첫 블록이 이김 — 첫 Genre/Tone 이후 라인 시작에 Genre/Tone이 재등장하면 수집 중단(`parseFilterDecisions`와 같은 원칙, gemma-4-e2b가 temp 0에서 브리프를 통째로 반복하는 퇴행 실측), 같은 term 글로서리는 첫 등장만 유지). `filterUnits()`와 동형 **fail-open**: 브리프 요청 실패·응답 파싱 불가는 메타데이터 층만으로 강등, 사용자 취소(`AbortError` + `session.cancelled`)는 전파해 즉시 중단. 브리프 요청 직전에 "문서 분석 중…"을 씀(percent 0 고정) — 브리프가 끝나면 §4 진입 시점에 "번역 중… (0/N)"으로 즉시 교체됨(아래 "진행률 보고 시점" 참고). `composeContextBlock()`이 두 층 다 없으면 null 반환 — 이하 파이프라인은 컨텍스트 없이 기존과 동일하게 흐름(off 시 무회귀). 결과(non-null이면)는 이후 메인 패스·§8 폴백 회복 패스 양쪽 모든 그룹 요청의 시스템 프롬프트에 동일하게 주입됨(`buildSystemPrompt()`, 아래 "시스템 프롬프트 설계" 참고). `settings.contextEnabled`(기본 true)가 false면 이 단계는 즉시 null 반환하고 건너뜀
 3. `background.js#detectLanguage()` — (필터 통과한) 첫 단위 텍스트로 휴리스틱 언어 감지(유니코드 범위 비율). `sourceLang: 'auto'`일 때만 사용. 로직은 이전과 동일
 4. `background.js#translateItems()` — batch/full 공통 루프 (블록 단위든 §8의 폴백 노드 세그먼트든 `{id, text}` 형태면 동일하게 처리). 메인 패스는 호출 전에 `dedupeUnits()`로 **직렬화 문자열이 완전히 같은 유닛을 대표 1개로 축약**하고(마커 포함 원문 비교 — 마커 번호가 유닛별 ordinal이라 구조+텍스트가 같으면 문자열도 동일, 구조가 다르면 안 묶여 마커 검증도 안전), 호출 후 `fanOutTranslations()`로 대표 번역을 중복 유닛에 복사(대표 누락 시 중복도 원문 유지). 문맥 주입은 전역 컨텍스트 방식으로 도입되어 dedup 규칙 유지 — 그룹별 상이 문맥(슬라이딩 윈도우 등) 도입 시 재검토:
    - **batch**: `packUnits()`가 `effectiveMaxSegmentChars(settings)`(=`getMaxSegmentChars()`와 동일 규칙, 기본 1500·하한 300) 글자 예산까지 단위를 greedy로 채워 그룹을 구성. 예산을 초과하는 단독 단위도 버리지 않고 단독 그룹으로 보냄(절단은 이미 §1에서 끝남)
@@ -99,6 +99,34 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
    - **ON**: 실패 단위마다 `extract-fallback-nodes`로 서브트리를 레거시 텍스트 노드 세그먼트로 재추출 → 전부 모아 **한 번의 번역 패스**로 처리(batch 모드 강제) → `inject-translations`(레거시 경로)로 주입. 서식은 100% 보존되지만 문장 맥락 없이 노드별 번역이라 이 개편 이전의 방식(§1 이전)으로 저하
    - **OFF**: `stripMarkers()`로 마커 토큰만 제거한 평문을 `plain: true`와 함께 `inject-units`로 재전송 — 번역은 살리고 해당 단위의 서식만 포기
 9. `content.js#undoUnitTranslations()` — `unitUndoRecords`를 역순으로: 스냅샷으로 재사용 요소 내부 복원 → 삽입 노드 제거 → 원본 노드 실체를 제자리에 복원 → `translatedNodes`에서 삭제. 기존 `undoTranslation()`(노드별)도 그대로 실행되어 폴백 경로로 주입된 부분까지 함께 복원됨
+
+### 진행률 보고 시점 (`reportProgress`)
+
+팝업(`action: 'progress'`) + 페이지 하단 바(`action: 'setProgress'`) + `session.progress`(팝업 재오픈 복원용) 세 채널을 `reportProgress(tabId, session, percent, text, current, total)` 하나가 동기화한다. **보고 종류가 두 가지이고, 섞으면 안 된다**:
+
+- **단계 시작 보고** — 단계에 진입하는 즉시 그 단계 이름을 쓴다. 단계 전환을 사용자가 제때 인지하는 유일한 수단
+- **단계 내 진척 보고** — 한 단계가 N개 요청으로 쪼개질 때만, 요청 완료마다 `(g/N)`을 갱신
+
+2026-07-25 이전엔 `'문서 분석 중…'`만 시작 시점 보고이고 나머지가 전부 완료 시점 보고였다. 그래서 브리프 응답이 온 뒤에도 다음 갱신자(**첫 번역 그룹 완료**)까지 문구가 그대로 멈춰, 분석이 안 끝난 것처럼 보였음 — 실제로 그 침묵 구간에서 제일 긴 건 분석이 아니라 첫 번역 그룹의 LLM 왕복.
+
+현재 보고 지점 전체:
+
+| 시점 | 종류 | percent | text |
+|---|---|---|---|
+| `handleStartTranslate` 세션 시작 직후 | 시작 | 0 | `페이지 텍스트 추출 중…` |
+| `filterUnits()` 진입 | 시작 | 0 | `번역 전 전처리 중…` |
+| 필터 그룹 완료마다 | 진척 | 0 | `번역 전 전처리 중… (g/G)` |
+| `buildContextBlock()` 브리프 요청 직전 | 시작 | 0 | `문서 분석 중…` |
+| `translateItems#requestGroups` main 진입 | 시작 | 0 | `번역 중… (0/N)` |
+| 번역 그룹 완료마다 | 진척 | 계산값 | `번역 중… (g/N)` |
+| 동 retry 패스 진입 | 시작 | 직전값 유지 | `누락분 재요청 중…` |
+| `inject-units` 직전 | 시작 | 100 | `번역 결과 적용 중…` |
+| invalid 단위 회복 패스 진입 | 시작 | 100 | `서식 복구 중…` |
+
+- 필터·분석 단계가 percent 0 고정인 이유는 위와 같음(메인 바 재주행 방지). 주입·회복 단계가 100 고정인 것도 같은 이유
+- **`silent: true`로 부른 `translateItems`(§8 회복 패스)는 단계 시작 보고도 생략한다** — 그 단계 문구는 `handleStartTranslate`가 `'서식 복구 중…'`으로 이미 썼고, 여기서 또 쓰면 메인 진행률이 0→100%로 두 번 돈다
+- 스킵되는 단계는 문구도 안 뜬다(필터 off, 문맥 off, `contextCache` 히트로 브리프 생략). 이땐 직전 단계 문구가 다음 단계 진입까지 유지되지만, 모든 단계가 시작 시점 보고를 하므로 침묵 구간이 한 단계를 넘지 않음
+- 세션 시작 직후(`createSession`)의 `session.progress`는 `{percent: 0, text: ''}`인데, popup은 `text`가 비면 `'번역 중...'` 폴백을 쓴다(`popup.js#restoreSessionState`). 첫 시작 보고가 즉시 나가므로 이 폴백은 사실상 안 보임
 
 ### 동시 요청 세마포어 (`llmSemaphore`)
 

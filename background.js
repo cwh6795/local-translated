@@ -261,6 +261,7 @@ async function handleStartTranslate(tabId, incomingSettings) {
 
   // 페이지 progress bar 표시
   chrome.tabs.sendMessage(tabId, { action: 'showProgress' }).catch(() => {});
+  reportProgress(tabId, session, 0, '페이지 텍스트 추출 중…');
 
   try {
     // 1. content script에서 번역 단위 추출
@@ -324,12 +325,15 @@ async function handleStartTranslate(tabId, incomingSettings) {
     const results = [];
     translations.forEach((translated, id) => results.push({ id, translated }));
     console.log(`[LM Translate Background] Injecting ${results.length} units`);
+    reportProgress(tabId, session, 100, '번역 결과 적용 중…');
     const statuses = await chrome.tabs.sendMessage(tabId, { action: 'inject-units', results });
 
     // 7. 마커 검증 실패 단위 회복
     const invalidIds = (statuses || []).filter((s) => s.status === 'invalid').map((s) => s.id);
     if (invalidIds.length > 0) {
       console.log(`[LM Translate Background] ${invalidIds.length} units failed marker validation`);
+      // 회복 패스는 translateItems를 silent로 부르므로(메인 바 재주행 방지) 단계 문구는 여기서만 씀
+      reportProgress(tabId, session, 100, '서식 복구 중…');
       if (mergedSettings.nodeFallback !== false) {
         // 노드별 폴백: 실패 단위들의 텍스트 노드를 모아 한 번의 번역 패스로 처리 (서식 100% 보존)
         const allSegs = [];
@@ -421,6 +425,12 @@ function resolveSessionState(session, storageValue) {
 // 세 채널을 한 번에 동기화. 이전엔 filterUnits/buildContextBlock이 페이지 하단 바만 갱신하고
 // 팝업·session.progress는 건드리지 않아서, 그 단계 중 팝업을 열면(또는 열려있으면) "번역 중..."
 // 이라는 무의미한 문구만 보였음 — 세 곳 모두 이 함수를 거치게 해서 항상 같은 text를 보게 함
+//
+// 보고 시점 규칙 (두 종류를 섞지 말 것):
+// - **단계 시작 보고**: 단계에 진입하는 즉시 그 단계 이름을 쓴다. 단계 전환을 사용자가 제때 인지함
+// - **단계 내 진척 보고**: 한 단계가 N개 요청으로 쪼개질 때만, 요청 완료마다 (g/N)을 갱신
+// 예전엔 '문서 분석 중…'만 시작 시점 보고였고 나머지가 전부 완료 시점 보고라, 브리프 응답이
+// 온 뒤에도 다음 갱신자(첫 번역 그룹 완료)까지 문구가 그대로 멈춰 "분석이 안 끝난 것처럼" 보였음
 function reportProgress(tabId, session, percent, text, current, total) {
   session.progress = { percent, text };
   chrome.runtime.sendMessage({
@@ -472,6 +482,8 @@ async function filterUnits(units, settings, session, tabId) {
   // 전역 decisions (인덱스 → YES/NO)
   const allDecisions = new Map();
   let doneGroups = 0;
+
+  reportProgress(tabId, session, 0, '번역 전 전처리 중…');
 
   // 그룹 인덱스 g 기반 병합이라 완료 순서와 무관하게 정확.
   // 그룹 실패는 fail-open(전원 YES)으로 태스크가 자체 처리 — 던지는 건 사용자 취소뿐
@@ -886,6 +898,16 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
     let aborted = false;   // 첫 확정 실패 시 새 그룹 착수 중단 — "그룹 실패 = 세션 실패" 의미론 유지
     let firstError = null;
 
+    // 단계 시작 보고 — retry는 자기 진척을 따로 못 세므로(items 기준 percent가 아님) 직전 percent 유지
+    if (!silent) {
+      if (phase === 'main') {
+        reportProgress(tabId, session, 0, `번역 중… (0/${groups.length})`, 0, items.length);
+      } else {
+        const pct = session.progress ? session.progress.percent : 0;
+        reportProgress(tabId, session, pct, '누락분 재요청 중…');
+      }
+    }
+
     async function runGroup(group) {
       let rawResponse;
       try {
@@ -903,7 +925,7 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
       doneGroups++;
       if (phase === 'main' && !silent) {
         const pct = Math.round((done / items.length) * 100);
-        const text = `${doneGroups}/${groups.length} 요청 완료`;
+        const text = `번역 중… (${doneGroups}/${groups.length})`;
         reportProgress(tabId, session, pct, text, done, items.length);
       }
     }
