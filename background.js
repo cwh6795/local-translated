@@ -45,7 +45,43 @@ const sessions = new Map(); // tabId → { abortController, cancelled, progress:
 // 탭별 컨텍스트 블록 캐시 — 같은 페이지(URL)의 재번역 세션은 첫 세션의 브리프를 재사용.
 // 재생성하면 샘플(새 유닛뿐)이 빈약해 글로서리가 달라지고, 기번역 본문과 역어가 어긋남
 // (세션 간 드리프트). tabId는 탭 일생 동안 고정 — 무효화는 cleanupTab(닫힘/이동)에 편승
-const contextCache = new Map(); // tabId → { url, block }
+//
+// **storage에 둔다** (2026-07-26, iOS 이식 2단계): 이 캐시는 세션과 세션 '사이'를
+// 건너야 의미가 있는데, persistent:false에서는 그 사이에 background가 죽는다.
+// 메모리 Map으로 두면 재번역마다 브리프가 재생성되어 도입 이유였던 드리프트가 재발한다.
+// (반대로 inFlight 맵은 fetch 수명 안에만 살면 되므로 메모리로 둔다 — 위 주석 참고)
+const CONTEXT_CACHE_KEY = 'contextCache'; // { "<tabId>": { url, block } }
+
+let contextWriteChain = Promise.resolve();
+function updateContextCache(mutate) {
+  contextWriteChain = contextWriteChain.then(() => new Promise((resolve) => {
+    chrome.storage.local.get(CONTEXT_CACHE_KEY, (data) => {
+      const current = data[CONTEXT_CACHE_KEY] || {};
+      const next = mutate({ ...current });
+      if (JSON.stringify(next) === JSON.stringify(current)) { resolve(); return; }
+      chrome.storage.local.set({ [CONTEXT_CACHE_KEY]: next }, () => resolve());
+    });
+  }));
+  return contextWriteChain;
+}
+
+function readContextCache(tabId) {
+  return new Promise((resolve) => {
+    chrome.storage.local.get(CONTEXT_CACHE_KEY, (data) => {
+      resolve((data[CONTEXT_CACHE_KEY] || {})[tabId] || null);
+    });
+  });
+}
+
+// 닫힌 탭 엔트리 청소 — 메모리 Map일 땐 background 재기동이 알아서 비웠지만
+// 이제 영속이라 명시적으로 쓸어내지 않으면 storage에 계속 쌓인다
+function sweepContextCache(cache, openTabIds) {
+  const next = {};
+  Object.keys(cache).forEach((tabId) => {
+    if (openTabIds.has(Number(tabId))) next[tabId] = cache[tabId];
+  });
+  return next;
+}
 
 // ── 전역 LLM 요청 세마포어 ───────────────────────────────
 // LLM 서버로 나가는 모든 fetch(번역 그룹·필터 그룹·브리프)의 동시 실행 총량을 제한 —
@@ -124,7 +160,6 @@ function releaseInFlight(requestId) {
   inFlight.delete(requestId);
 }
 
-// 핑이 끊긴 요청을 끊는다. 반환값은 실제로 끊은 requestId 목록(로깅·테스트용)
 // 주기적 청소. 비영속 background에서는 이 타이머도 페이지와 함께 죽지만,
 // 그때는 in-flight fetch도 같이 죽으므로 청소할 대상 자체가 없어 무해하다.
 function startInFlightSweeper() {
@@ -136,6 +171,7 @@ function startInFlightSweeper() {
   }, PING_STALE_MS / 3);
 }
 
+// 핑이 끊긴 요청을 끊는다. 반환값은 실제로 끊은 requestId 목록(로깅·테스트용)
 function sweepStaleInFlight(now, staleMs) {
   const stale = [];
   inFlight.forEach((entry, requestId) => {
@@ -222,7 +258,7 @@ function combineSignals(signals) {
 
 function cleanupTab(tabId) {
   cancelSession(tabId); // 진행 중이면 abort(cancelled=true) — handleStartTranslate의 finally가 sessions.delete
-  contextCache.delete(tabId);
+  updateContextCache((cache) => { delete cache[tabId]; return cache; });
   updateTranslationState((state) => { delete state[tabId]; return state; });
 }
 
@@ -240,6 +276,9 @@ function sweepOnStartup() {
   chrome.tabs.query({}, (tabs) => {
     const openIds = tabs.map((t) => t.id);
     updateTranslationState((state) => sweepTranslationState(state, openIds, [...sessions.keys()]));
+    // contextCache도 영속이 됐으므로 함께 청소 — 닫힌 탭 엔트리가 계속 쌓이지 않도록
+    const openIdSet = new Set(openIds);
+    updateContextCache((cache) => sweepContextCache(cache, openIdSet));
   });
 }
 
@@ -293,8 +332,18 @@ function setupMessageListener() {
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.action === 'start-translate') {
       console.log('[LM Translate Background] start-translate received, settings:', JSON.stringify(message.settings));
+      // 파이프라인을 띄우고 **즉시** 응답한다 (await 안 함).
+      //
+      // 옛 코드는 `return true`로 채널을 세션 내내 열어뒀는데, 그러면 번역 세션 전체가
+      // "미해결 이벤트 하나"가 된다. Safari/Chrome 계열 확장에는 **단일 요청이 5분을
+      // 넘으면 background를 종료**하는 규칙이 있어(iOS 18.7 실측으로 5분 벽 확인),
+      // 세션이 5분을 넘기는 순간 통째로 죽는다 — 개별 요청이 아무리 짧아도 그렇다.
+      // 채널을 즉시 닫으면 5분 규칙이 걸리는 단위가 세션 → 개별 fetch로 줄어든다.
+      //
+      // popup은 이 응답을 쓰지 않는다(진행 상황은 별도 progress 메시지로 받음).
       handleStartTranslate(message.tabId, message.settings);
-      return true; // sendResponse 채널 열림 유지
+      sendResponse({ ok: true });
+      return false;
     }
     if (message.action === 'cancel-translate') {
       console.log(`[LM Translate Background] cancel-translate received for tab ${message.tabId}`);
@@ -451,7 +500,6 @@ async function handleStartTranslate(tabId, incomingSettings) {
       state[tabId] = { status: 'done', segments: results.length, elapsedSec };
       return state;
     });
-    chrome.tabs.sendMessage(tabId, { action: 'hideProgress' }).catch(() => {});
     console.log(`[LM Translate Background] Translation done in ${elapsedSec}s, sending to popup: ${results.length} segments`);
     chrome.runtime.sendMessage({
       action: 'done',
@@ -464,7 +512,6 @@ async function handleStartTranslate(tabId, incomingSettings) {
   } catch (err) {
     const isUserCancel = err.name === 'AbortError' && session.cancelled;
     await updateTranslationState((state) => { delete state[tabId]; return state; });
-    chrome.tabs.sendMessage(tabId, { action: 'hideProgress' }).catch(() => {});
     if (isUserCancel) {
       console.log('[LM Translate Background] Translation cancelled by user');
       chrome.runtime.sendMessage({ action: 'error', tabId, message: '번역이 취소되었습니다.' });
@@ -474,6 +521,10 @@ async function handleStartTranslate(tabId, incomingSettings) {
     }
   } finally {
     sessions.delete(tabId);
+    // finally에 둔다 — try 안의 조기 return(추출 실패, 필터 후 0건)에서도 반드시 나가야 한다.
+    // content script는 이 신호로 세션 keepalive를 멈추므로, 누락되면 핑이 영원히 돈다.
+    // (덤으로 조기 return 시 진행률 바가 안 사라지던 기존 버그도 해소)
+    chrome.tabs.sendMessage(tabId, { action: 'hideProgress' }).catch(() => {});
   }
 }
 
@@ -882,7 +933,7 @@ async function buildContextBlock(units, settings, session, tabId) {
 
   // 캐시 히트: 같은 탭 + 같은 URL이면 첫 세션의 블록 재사용 (왕복 0회 + 글로서리 드리프트 방지).
   // URL이 다르면 SPA 이동 — 캐시 무시하고 새로 생성 (아래 set이 덮어씀)
-  const cached = contextCache.get(tabId);
+  const cached = await readContextCache(tabId);
   if (cached && tabUrl && cached.url === tabUrl) {
     console.log('[LM Translate Background] buildContextBlock: cache hit — reusing previous context block');
     return cached.block;
@@ -962,7 +1013,9 @@ List up to 15 key terms in the Glossary that must be translated consistently acr
 
   const block = composeContextBlock(meta, brief);
   // 브리프 성공 시에만 캐시 — 실패(메타만) 세션을 캐시하면 재시도 기회가 사라짐
-  if (brief && tabUrl) contextCache.set(tabId, { url: tabUrl, block });
+  if (brief && tabUrl) {
+    await updateContextCache((cache) => { cache[tabId] = { url: tabUrl, block }; return cache; });
+  }
   return block;
 }
 

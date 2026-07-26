@@ -594,17 +594,19 @@ test('배선: buildContextBlock — off 가드, 세션 신호 결합, 취소 전
 });
 
 test('배선: contextCache — 같은 URL 재사용, 브리프 성공 시에만 저장, cleanupTab 무효화', () => {
-  assert.ok(src.includes('const contextCache = new Map('), 'contextCache Map 선언');
+  // 저장소가 메모리 Map → chrome.storage.local로 바뀜 (persistent:false 대응).
+  // 캐시 의미론(URL 일치 시 재사용, 브리프 성공 시에만 저장, 탭 정리 시 무효화)은 불변.
+  assert.ok(src.includes("const CONTEXT_CACHE_KEY = 'contextCache'"), 'contextCache storage 키 선언');
   const fnStart = src.indexOf('async function buildContextBlock(units, settings, session, tabId)');
   const fn = src.slice(fnStart, src.indexOf('\n}', fnStart));
-  assert.ok(fn.includes('contextCache.get(tabId)'), '캐시 조회');
+  assert.ok(fn.includes('await readContextCache(tabId)'), '캐시 조회');
   assert.ok(fn.includes('cached.url === tabUrl'), 'URL 일치 시에만 재사용 — SPA 이동으로 다른 글의 글로서리를 들고 가는 것 방어');
   assert.ok(fn.includes('return cached.block'), '히트 시 브리프 왕복 생략');
-  assert.ok(fn.includes('if (brief && tabUrl) contextCache.set(tabId, { url: tabUrl, block })'),
+  assert.ok(/if \(brief && tabUrl\) \{[\s\S]*?cache\[tabId\] = \{ url: tabUrl, block \}/.test(fn),
     '브리프 성공 시에만 저장 — 실패(메타만) 세션은 다음 세션이 재시도');
   const cleanupStart = src.indexOf('function cleanupTab(tabId)');
   const cleanupFn = src.slice(cleanupStart, src.indexOf('\n}', cleanupStart));
-  assert.ok(cleanupFn.includes('contextCache.delete(tabId)'), '탭 닫힘/페이지 이동 시 캐시 무효화');
+  assert.ok(cleanupFn.includes('updateContextCache('), '탭 닫힘/페이지 이동 시 캐시 무효화');
 });
 
 // ── 배치 동시 처리: 세마포어 ─────────────────────────────
@@ -856,9 +858,58 @@ test('배선: keepalive 메시지 핸들러가 touchInFlight를 부른다', () =
     '핑이 lastPingAt을 갱신하지 않으면 살아있는 요청이 30초 뒤 끊긴다');
 });
 
+test('배선: start-translate가 채널을 즉시 닫는다 (5분 규칙 회피)', () => {
+  const start = src.indexOf("if (message.action === 'start-translate')");
+  const handler = src.slice(start, src.indexOf('\n    }', start));
+  assert.ok(handler.includes('sendResponse({ ok: true })'), '즉시 응답해야 함');
+  assert.ok(handler.includes('return false'),
+    'return true로 채널을 열어두면 세션 전체가 미해결 이벤트가 되어 5분에 죽는다');
+  assert.ok(!handler.includes('await handleStartTranslate'),
+    '파이프라인을 await하면 응답이 늦어져 채널을 닫는 의미가 사라진다');
+});
+
 test('배선: in-flight 청소기가 기동 시 시작된다', () => {
   assert.ok(src.includes('startInFlightSweeper()'),
     '청소기를 안 돌리면 버려진 요청이 세마포어 슬롯을 계속 쥔다');
+});
+
+// ── contextCache 영속화 (iOS 이식 2단계) ────────────────
+//
+// persistent:false에서는 세션과 세션 '사이'에 background가 죽는다.
+// 이 캐시는 그 사이를 건너야 의미가 있으므로 메모리 Map으로는 성립하지 않는다.
+
+test('sweepContextCache: 닫힌 탭 엔트리만 제거', () => {
+  const { sweepContextCache } = load(['sweepContextCache']);
+  const cache = {
+    10: { url: 'https://a.com', block: 'A' },
+    20: { url: 'https://b.com', block: 'B' },
+  };
+  const next = sweepContextCache(cache, new Set([10]));
+  assert.strictEqual(Object.keys(next).length, 1);
+  assert.ok(next[10], '열린 탭은 유지');
+  assert.ok(!next[20], '닫힌 탭은 제거');
+});
+
+test('sweepContextCache: 키가 문자열이어도 숫자 탭 id와 매칭', () => {
+  const { sweepContextCache } = load(['sweepContextCache']);
+  // storage를 거치면 객체 키가 문자열이 된다 — Number() 변환이 없으면 전부 지워진다
+  const next = sweepContextCache({ '10': { url: 'x', block: 'y' } }, new Set([10]));
+  assert.ok(next[10] || next['10'], 'storage 왕복 후에도 살아남아야 함');
+});
+
+test('배선: contextCache가 메모리 Map이 아니라 storage를 쓴다', () => {
+  assert.ok(!src.includes('const contextCache = new Map()'),
+    'persistent:false에서 메모리 Map이면 세션 사이에 사라져 글로서리 드리프트가 재발한다');
+  assert.ok(src.includes('await readContextCache(tabId)'), '캐시 조회가 storage 경유여야 함');
+  assert.ok(src.includes('updateContextCache('), '캐시 쓰기/삭제가 storage 경유여야 함');
+});
+
+test('배선: hideProgress가 finally에 있어 모든 종료 경로를 덮는다', () => {
+  const count = (src.match(/action: 'hideProgress'/g) || []).length;
+  assert.strictEqual(count, 1, 'hideProgress는 finally 한 곳에서만 나가야 함');
+  const finallyBlock = src.slice(src.indexOf('  } finally {\n    sessions.delete(tabId);'));
+  assert.ok(finallyBlock.slice(0, 500).includes("action: 'hideProgress'"),
+    'finally 밖이면 조기 return 시 진행률 바가 남고 content의 세션 핑도 안 멈춘다');
 });
 
 // ── 실행 ─────────────────────────────────────────────────

@@ -458,6 +458,29 @@ test('배선: keepalive 간격이 background 유휴 수명의 절반 이하', ()
     `실측 유휴 수명 하한 25초의 절반(12.5초) 이하여야 함 — 현재 ${m[1]}ms`);
 });
 
+// ── 세션 지속 keepalive (iOS 이식 2단계) ────────────────
+
+test('배선: showProgress/hideProgress가 세션 핑을 켜고 끈다', () => {
+  const handler = src.slice(src.indexOf("case 'showProgress'"), src.indexOf("case 'undo'"));
+  assert.ok(handler.includes('startSessionKeepalive()'),
+    'showProgress에서 안 켜면 background가 세션 도중 유휴로 죽는다');
+  assert.ok(handler.includes('stopSessionKeepalive()'),
+    'hideProgress에서 안 끄면 핑이 세션 후에도 계속 돈다');
+});
+
+test('startSessionKeepalive: 중복 시작해도 타이머는 하나', () => {
+  assert.ok(/function startSessionKeepalive\(\)[\s\S]*?if \(sessionKeepalive\) return;/.test(src),
+    '중복 시작 방어가 없으면 재번역 때 핑이 두 벌 돈다');
+});
+
+test('세션 핑에 상한이 있다 (hideProgress 유실 대비)', () => {
+  const m = src.match(/const SESSION_KEEPALIVE_MAX_MS = (\d+)/);
+  assert.ok(m, '상한 상수가 있어야 함');
+  assert.ok(Number(m[1]) >= 600000, `가장 느린 모델의 큰 페이지를 덮어야 함 — 현재 ${m[1]}ms`);
+  assert.ok(src.includes('sessionKeepaliveDeadline'),
+    '상한을 실제로 검사하지 않으면 상수만 있고 무의미하다');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

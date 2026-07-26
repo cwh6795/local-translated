@@ -948,11 +948,13 @@ function setupMessageHandler() {
 
       case 'showProgress':
         showProgressBar();
+        startSessionKeepalive(); // 세션 시작 — background를 세션 내내 살려둔다
         sendResponse({ ok: true });
         return false;
 
       case 'hideProgress':
         hideProgressBar();
+        stopSessionKeepalive(); // background가 finally에서 반드시 보내므로 모든 종료 경로가 여기로 온다
         sendResponse({ ok: true });
         return false;
 
@@ -1014,6 +1016,41 @@ function createKeepalive(requestId, deps) {
     },
     isRunning() { return handle !== null; },
   };
+}
+
+// ── 세션 지속 keepalive (iOS 이식 2단계) ─────────────────
+//
+// 오케스트레이션이 아직 background에 있으므로, 세션이 도는 내내 background가
+// 살아있어야 한다. showProgress~hideProgress 구간에 핑을 유지한다 —
+// background가 hideProgress를 finally에서 보내므로 완료·에러·취소·조기 return이
+// 전부 정지 신호로 이어진다.
+//
+// 안전장치로 최대 지속시간을 둔다. hideProgress가 어떤 이유로든 유실되면
+// (탭이 죽어 메시지가 안 옴 등) 핑이 영원히 도는 것을 막는다.
+const SESSION_KEEPALIVE_MAX_MS = 1800000; // 30분 — 가장 느린 모델의 큰 페이지도 덮는 상한
+
+let sessionKeepalive = null;
+let sessionKeepaliveDeadline = 0;
+
+function startSessionKeepalive() {
+  sessionKeepaliveDeadline = Date.now() + SESSION_KEEPALIVE_MAX_MS;
+  if (sessionKeepalive) return; // 중복 시작 방어 (재번역 등)
+  sessionKeepalive = createKeepalive('session', {
+    send: (msg) => { try { chrome.runtime.sendMessage(msg); } catch (err) { /* 무시 */ } },
+    setInterval: (fn, ms) => setInterval(() => {
+      if (Date.now() > sessionKeepaliveDeadline) { stopSessionKeepalive(); return; }
+      fn();
+    }, ms),
+    clearInterval: (h) => clearInterval(h),
+    intervalMs: KEEPALIVE_INTERVAL_MS,
+  });
+  sessionKeepalive.start();
+}
+
+function stopSessionKeepalive() {
+  if (!sessionKeepalive) return;
+  sessionKeepalive.stop();
+  sessionKeepalive = null;
 }
 
 // LLM 요청 1건을 background에 위임하고, 도는 동안 keepalive를 유지한다.
