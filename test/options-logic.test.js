@@ -21,14 +21,14 @@ let readFile, exitWith;
 if (typeof require === 'function') {
   const fs = require('fs');
   const path = require('path');
-  readFile = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+  readFile = (rel) => fs.readFileSync(path.join(__dirname, '..', 'src', rel), 'utf8');
   exitWith = (code) => process.exit(code);
 } else {
   ObjC.import('Foundation');
   readFile = (rel) => {
     const cwd = $.NSFileManager.defaultManager.currentDirectoryPath.js;
     const s = $.NSString.stringWithContentsOfFileEncodingError(
-      cwd + '/' + rel, $.NSUTF8StringEncoding, null);
+      cwd + '/src/' + rel, $.NSUTF8StringEncoding, null);
     if (!s || !s.js) throw new Error(rel + '을(를) 읽을 수 없음 — repo 루트에서 실행했는지 확인');
     return s.js;
   };

@@ -40,7 +40,27 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 
 해결: `background.html`을 새로 만들어서 `<meta charset="UTF-8">` + `<script charset="utf-8" src="background.js">`로 감싸고, `manifest.json`을 `"background": {"page": "background.html"}`로 변경(당시엔 `persistent: true`였고, 지금은 `false`). (Apple Developer Forums thread #660798 참고)
 
+## 저장소 배치
+
+**확장으로 실제 배포되는 자산은 전부 `src/` 안에만 둔다.** 나머지(문서·테스트·픽스처)는 루트에 남는다.
+
+```
+src/            ← Xcode 변환기가 가리키는 곳. 이 안의 것만 앱 번들에 들어간다
+  manifest.json  background.html  background.js  content.js  content.css
+  icons/  options/  popup/
+docs/  test/  spike/           ← 배포물 아님
+CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
+```
+
+2026-07-27에 분리했다. 이전엔 확장 자산이 루트에 흩어져 있어서 `xcrun safari-web-extension-converter`가 **repo 전체를 확장 자산으로 등록**했고, 그 결과 `docs/`·`test/`·`spike/`·`CLAUDE.md`가 앱 번들에 그대로 실려 나갔다(필요 180K vs 실제 1.4M). Xcode에서 참조를 지우는 우회도 있었으나 **프로젝트를 재생성하면 원상복귀**되므로, 경계를 저장소 구조 자체에 두는 쪽을 택했다.
+
+- **새 확장 파일은 반드시 `src/` 아래에** 만들 것. 루트에 만들면 번들에 안 들어가고, manifest가 선언만 하고 파일이 없는 상태가 된다(증상: content script 무응답)
+- 테스트는 repo 루트에서 실행하며 소스를 `src/` 기준으로 읽는다(`cwd + '/src/background.js'` 등)
+- `test-page.html`은 배포물이 아니므로 루트에 남는다 — http 서빙 경로는 그대로 `http://localhost:8765/test-page.html`
+
 ## 파일별 책임
+
+경로는 전부 `src/` 기준이다.
 
 | 파일 | 역할 |
 |---|---|

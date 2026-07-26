@@ -19,7 +19,7 @@ let readContentJs, exitWith;
 if (typeof require === 'function') {
   const fs = require('fs');
   const path = require('path');
-  readContentJs = () => fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
+  readContentJs = () => fs.readFileSync(path.join(__dirname, '..', 'src', 'content.js'), 'utf8');
   exitWith = (code) => process.exit(code);
 } else {
   // osascript -l JavaScript — repo 루트에서 실행해야 content.js를 찾음
@@ -27,7 +27,7 @@ if (typeof require === 'function') {
   readContentJs = () => {
     const cwd = $.NSFileManager.defaultManager.currentDirectoryPath.js;
     const s = $.NSString.stringWithContentsOfFileEncodingError(
-      cwd + '/content.js', $.NSUTF8StringEncoding, null);
+      cwd + '/src/content.js', $.NSUTF8StringEncoding, null);
     if (!s || !s.js) throw new Error('content.js를 읽을 수 없음 — repo 루트에서 실행했는지 확인');
     return s.js;
   };

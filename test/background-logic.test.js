@@ -19,14 +19,14 @@ let readBackgroundJs, exitWith;
 if (typeof require === 'function') {
   const fs = require('fs');
   const path = require('path');
-  readBackgroundJs = () => fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8');
+  readBackgroundJs = () => fs.readFileSync(path.join(__dirname, '..', 'src', 'background.js'), 'utf8');
   exitWith = (code) => process.exit(code);
 } else {
   ObjC.import('Foundation');
   readBackgroundJs = () => {
     const cwd = $.NSFileManager.defaultManager.currentDirectoryPath.js;
     const s = $.NSString.stringWithContentsOfFileEncodingError(
-      cwd + '/background.js', $.NSUTF8StringEncoding, null);
+      cwd + '/src/background.js', $.NSUTF8StringEncoding, null);
     if (!s || !s.js) throw new Error('background.js를 읽을 수 없음 — repo 루트에서 실행했는지 확인');
     return s.js;
   };

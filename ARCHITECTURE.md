@@ -3,21 +3,27 @@
 ## 1. 파일 구조
 
 ```
-manifest.json          # Extension manifest (MV2, non-persistent event page)
-background.html        # background page(event page) 진입점
-background.js          # 번역 오케스트레이션 — API 호출, 배치 처리, 상태 관리
-popup/
-  popup.html           # 툴바 팝업 UI (실행 표면 — 번역/취소/Undo, 상태, 언어·모드)
-  popup.js             # 팝업 UI 로직 (메시징, 상태 표시)
-  popup.css            # 팝업 스타일
-options/
-  options.html         # 설정 전용 페이지 (2열 마스터-디테일, 확장 자신의 탭에서 열림)
-  options.js           # 설정 폼 로드/저장(부분 갱신), 섹션 라우팅, storage 동기화
-  options.css          # 설정 페이지 스타일
-content.js             # DOM 조작 — 텍스트 추출/주입, undo, progress bar
-content.css            # 콘텐츠 스크립트용 스타일 (페이지 progress bar)
-icons/icon*.png        # 익스텐션 아이콘
+src/                     # ← 배포되는 확장 자산은 전부 여기. Xcode 변환기가 가리키는 경로
+  manifest.json          # Extension manifest (MV2, non-persistent event page)
+  background.html        # background page(event page) 진입점
+  background.js          # 번역 오케스트레이션 — API 호출, 배치 처리, 상태 관리
+  popup/
+    popup.html           # 툴바 팝업 UI (실행 표면 — 번역/취소/Undo, 상태, 언어·모드)
+    popup.js             # 팝업 UI 로직 (메시징, 상태 표시)
+    popup.css            # 팝업 스타일
+  options/
+    options.html         # 설정 전용 페이지 (2열 마스터-디테일, 확장 자신의 탭에서 열림)
+    options.js           # 설정 폼 로드/저장(부분 갱신), 섹션 라우팅, storage 동기화
+    options.css          # 설정 페이지 스타일
+  content.js             # DOM 조작 — 텍스트 추출/주입, undo, progress bar
+  content.css            # 콘텐츠 스크립트용 스타일 (페이지 progress bar)
+  icons/icon*.png        # 익스텐션 아이콘
+
+docs/  test/  spike/     # 배포물 아님 (번들에 안 들어감)
+test-page.html           # 수동 테스트 픽스처 (http로 서빙해서 열 것)
 ```
+
+**`src/` 분리 이유** (2026-07-27): 변환기가 지정 경로 전체를 확장 자산으로 등록하므로, 루트를 가리키면 문서·테스트·스파이크까지 앱 번들에 실린다(180K → 1.4M). Xcode에서 참조를 지우는 우회는 프로젝트 재생성 시 원상복귀되어, 경계를 저장소 구조에 두었다. **새 확장 파일은 반드시 `src/` 아래에 만들 것.**
 
 **빌드 도구 없음** — 바닐라 HTML/JS/CSS. Safari Extension은 빌드 스테이지를 요구하지 않으므로 그대로 `.html`, `.js`를 Safari에 로드 가능.
 
