@@ -19,7 +19,7 @@ popup (팝업, ephemeral)          background page (persistent)         content 
 
 options 페이지 (확장 자신의 탭)
 ──────────────────────────
-설정 11개 전부 편집 → chrome.storage.local
+설정 13개 전부 편집 → chrome.storage.local
 메시지 안 주고받음. background가 세션 시작 시 storage에서 읽어감
 ```
 
@@ -48,7 +48,7 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 | `background.html` | `background.js`를 감싸는 얇은 wrapper (charset 고정용, 로직 없음) |
 | `background.js` | 번역 오케스트레이션 전체: 메시지 리스너, LLM 서버 API 호출, 번역 파싱, 언어 감지, 취소 처리 |
 | `popup/popup.html`, `popup.js`, `popup.css` | 실행 표면. 버튼 3개(Translate/Undo/Cancel), 진행률, 연결 상태, 원본 언어·번역 모드, 설정 페이지 열기 |
-| `options/options.html`, `options.js`, `options.css` | 설정 전용 페이지(2026-07-26 분리). 2열 마스터-디테일 4섹션, 설정 11개 편집, Save 버튼 없이 즉시 저장. 설계 근거는 `docs/superpowers/specs/2026-07-26-options-page-design.md` |
+| `options/options.html`, `options.js`, `options.css` | 설정 전용 페이지(2026-07-26 분리). 2열 마스터-디테일 4섹션, 설정 13개 편집, Save 버튼 없이 즉시 저장. 설계 근거는 `docs/superpowers/specs/2026-07-26-options-page-design.md` |
 | `content.js`, `content.css` | 블록 단위 추출/직렬화/절단·마커 주입·Undo(주 경로) + 텍스트 노드 추출(TreeWalker, 폴백 경로), 페이지 하단 progress bar |
 | `test-page.html` | 수동 테스트용 로컬 픽스처 페이지 |
 
@@ -165,6 +165,7 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 ```js
 {
   serverUrl: 'http://localhost:1234',   // 옛 키 lmStudioUrl은 normalizeSettings()가 승계
+  apiToken: '',              // 비면 Authorization 헤더 자체를 안 보냄 (buildApiHeaders, 아래 참고)
   model: 'qwen3:8b',
   sourceLang: 'auto',        // 'auto'|'en'|'ja'|'zh'|'de'|'fr'|'es'
   translationMode: 'batch',  // 'batch'|'full'
@@ -184,6 +185,7 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 - `reasoningEffort`: OpenAI 표준 필드명 `reasoning_effort`를 body에 그대로 추가만 함. **모델별 분기 로직 없음 — 의도적임.** vLLM/Ollama의 OpenAI 호환 엔드포인트는 이 필드를 받아서 서버가 알아서 모델별로 내부 변환(vLLM: `enable_thinking` 자동 주입, Ollama: 내부 `think` 필드로 매핑)해줌. LiteLLM 소스를 직접 까본 결과, LiteLLM도 self-hosted 모델(Ollama/vLLM 경유)에 대해서는 모델별 매핑 코드를 안 짜고 그냥 이 필드를 통과시키기만 함 — 그러니 이 프로젝트도 모델명으로 분기하는 대신 표준 필드만 통과시키는 걸로 결정함.
 - **LM Studio는 현재 이 필드를 안정적으로 지원 안 함** (공식 문서 미기재, gpt-oss 한정 지원도 API 값이 무시되고 UI 설정값이 우선되는 미해결 버그 있음 — `lmstudio-bug-tracker#988`). 지금 당장은 켜도 눈에 띄는 효과가 없을 수 있음. vLLM/Ollama로 백엔드를 바꾸면 그때부터 제대로 작동하는 "미래 배선"으로 넣어둔 것.
 - Gemma 4는 아예 다른 메커니즘(`<|think|>` 토큰을 system 프롬프트 맨 앞에 직접 삽입 — JSON 파라미터 아님)이라 `reasoning_effort`로 커버 안 됨. 아직 미구현.
+- **`apiToken`은 `Authorization: Bearer <토큰>` 고정** (2026-07-26 추가). 헤더 조립은 `buildApiHeaders(settings)` 한 곳 — `background.js`(번역·필터·브리프 3개 fetch)와 `popup.js`(연결 확인 `GET /v1/models`)에 같은 형태로 중복 존재(모듈 시스템 없음). **토큰이 비면 헤더 키 자체를 안 붙인다** — 빈 Bearer가 나가면 토큰을 안 쓰는 로컬 서버가 401로 거절할 수 있어서. 기본값 `''`이므로 기존 로컬 사용은 요청 바이트까지 완전히 동일. 연결 확인에도 반드시 같은 헤더를 실을 것(빠지면 인증 서버가 멀쩡한데 팝업에 "연결 실패"로 뜸). 헤더 이름을 설정으로 빼는 안(`x-api-key` 등)은 설정 개수·"Bearer를 내가 써야 하나" 혼란 때문에 채택 안 함 — OpenAI 호환 엔드포인트(vLLM `--api-key`, Ollama, LiteLLM, OpenRouter)는 전부 Bearer라 실익이 없었음. **토큰은 `chrome.storage.local`에 평문 저장**된다(확장에 별도 보안 저장소가 없음). 옵션 UI는 `type="password"` + '표시' 토글이고, 그 토글은 화면 표시 전용이라 `FIELDS`에 없고 저장도 안 됨. 요청 로그(`console.log(JSON.stringify(body))`)는 body만 찍으므로 헤더는 안 새지만, **로그에 헤더를 추가하면 토큰이 콘솔에 남는다**
 
 ### 설정 읽기/쓰기 규약 (writer가 둘 — 어기면 조용한 데이터 손실)
 
@@ -230,7 +232,8 @@ translationState = {
 
 - **취소 완료 메시지가 에러 UI로 표시됨**: `'번역이 취소되었습니다.'`가 `action: 'error'` + 빨간 에러박스로 뜸. 사용자가 직접 취소한 건데 에러처럼 보임 — 별도 상태(success 스타일)로 분리하면 UX 개선됨
 - **Cancel 버튼에 중복클릭 방지 가드 없음**: `btnUndo`는 `disabled` 체크가 있는데 `btnCancel`은 없음. 기능적으로는 무해(background의 `cancelCurrentTranslation()`이 idempotent)하지만 스타일 불일치
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 14개, `test/background-logic.test.js` 70개, `test/options-logic.test.js` 16개, 총 145개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시), background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 설정 재로드·리네임 마이그레이션 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 14개, `test/background-logic.test.js` 72개, `test/options-logic.test.js` 18개, 총 149개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시), background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 2파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari로는 현재 구조 그대로 이식 불가**: `persistent: true` background page(iOS는 비영속 요구)와 로컬 네트워크 접근이 블로커. 타깃은 macOS Safari임. 조사 메모는 `docs/ios-portability.md` 참고 (실기 검증 전이라 추정 포함)
 

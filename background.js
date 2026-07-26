@@ -20,6 +20,7 @@ const CONFIG = {
 // (모듈 시스템이 없어 중복 배치. 통합한다면 normalizeSettings와 한 덩어리로)
 const DEFAULT_SETTINGS = {
   serverUrl: 'http://localhost:1234',
+  apiToken: '',
   model: 'qwen3:8b',
   sourceLang: 'auto',
   translationMode: 'batch',
@@ -210,6 +211,17 @@ function normalizeSettings(raw) {
   }
   delete s.lmStudioUrl;
   return s;
+}
+
+// LLM 서버로 나가는 모든 요청의 공통 헤더. apiToken이 비어있으면 Authorization 자체를
+// 붙이지 않는다 — 토큰을 안 쓰는 로컬 서버에 빈 Bearer가 나가서 401이 뜨는 일이 없도록
+// (즉 기본 설정에서는 이 기능 도입 이전과 완전히 동일한 요청). popup.js에도 같은 함수가
+// 중복 존재 (모듈 시스템 없음 — 연결 확인 요청도 같은 인증을 써야 함)
+function buildApiHeaders(settings) {
+  const headers = { 'Content-Type': 'application/json' };
+  const token = (settings && settings.apiToken || '').trim();
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  return headers;
 }
 
 // ── 메시지 리스너 ────────────────────────────────────────
@@ -572,7 +584,7 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
 
       const response = await fetch(`${url}/v1/chat/completions`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildApiHeaders(settings),
         body: JSON.stringify(body),
         signal: fetchSignal,
       });
@@ -851,7 +863,7 @@ List up to 15 key terms in the Glossary that must be translated consistently acr
 
       const response = await fetch(`${url}/v1/chat/completions`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildApiHeaders(settings),
         body: JSON.stringify(body),
         signal: fetchSignal,
       });
@@ -1062,7 +1074,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
 
         const response = await fetch(apiUrl, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: buildApiHeaders(settings),
           body: JSON.stringify(body),
           signal: combinedSignal,
         });

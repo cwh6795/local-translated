@@ -62,6 +62,15 @@
         </div>
 
         <div class="field">
+          <label for="apiToken">API 토큰</label>
+          <div class="token-row">
+            <input type="password" id="apiToken" placeholder="비워두면 인증 없이 요청" spellcheck="false" autocomplete="off">
+            <label class="token-reveal"><input type="checkbox" id="apiTokenReveal"><span>표시</span></label>
+          </div>
+          <span class="hint">인증이 필요한 서버(vLLM <code>--api-key</code>, 원격 게이트웨이 등)에 <code>Authorization: Bearer &lt;토큰&gt;</code>으로 함께 보냅니다. 비워두면 헤더 자체를 보내지 않습니다. 확장 프로그램 로컬 저장소에 평문으로 저장되니 이 기기를 쓰는 사람을 신뢰할 수 있을 때만 넣으세요.</span>
+        </div>
+
+        <div class="field">
           <label for="model">모델</label>
           <input type="text" id="model" placeholder="qwen3:8b" spellcheck="false">
           <span class="hint">서버에 로드된 모델 이름.</span>

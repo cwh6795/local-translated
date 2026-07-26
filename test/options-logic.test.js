@@ -151,10 +151,26 @@ test('동기화: 양쪽 다 storage.onChanged를 듣고, options는 편집 중 �
     '자기 변경이 되돌아와 편집 중 입력의 커서를 리셋하면 안 됨');
 });
 
-test('동기화: popup은 serverUrl 변경 시 연결 상태를 다시 확인', () => {
+test('buildApiHeaders: background·popup 두 곳이 동일하게 동작', () => {
+  for (const [label, src] of [['background.js', backgroundSrc], ['popup.js', popupSrc]]) {
+    const { buildApiHeaders } = loadFrom(src, ['buildApiHeaders']);
+    assert.strictEqual(buildApiHeaders({ apiToken: 'tok' })['Authorization'], 'Bearer tok', label);
+    assert.ok(!('Authorization' in buildApiHeaders({ apiToken: '' })), label + ': 빈 토큰이면 헤더 없음');
+  }
+});
+
+test('배선: popup의 연결 확인도 인증 헤더를 실어 보냄', () => {
+  const fn = extractFrom(popupSrc, 'checkConnection');
+  assert.ok(fn.includes('buildApiHeaders(settings)'),
+    '토큰이 필요한 서버에서 /v1/models가 401이면 멀쩡한 서버가 연결 실패로 보임');
+});
+
+test('동기화: popup은 serverUrl·apiToken 변경 시 연결 상태를 다시 확인', () => {
   const fn = extractFrom(popupSrc, 'setupStorageSync');
-  assert.ok(fn.includes('urlChanged') && fn.includes('checkConnection()'),
+  assert.ok(fn.includes('checkConnection()'),
     '옵션에서 서버를 바꾸면 열려 있는 팝업의 상태 표시줄이 옛 서버 기준으로 남음');
+  assert.ok(fn.includes('serverUrl') && fn.includes('apiToken'),
+    '토큰만 고쳐도 401 → 200이 될 수 있으므로 URL과 같이 재확인 대상');
 });
 
 test('연결 확인은 설정 로드 후에 실행 (기본 URL로 엉뚱한 서버를 찌르지 않도록)', () => {

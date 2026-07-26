@@ -746,6 +746,32 @@ test('배선: handleStartTranslate가 세션마다 설정을 재로드', () => {
     '재로드는 병합보다 먼저');
 });
 
+// ── API 토큰 (Authorization 헤더) ────────────────────────
+
+test('buildApiHeaders: 토큰이 있으면 Bearer, 없으면 헤더 자체를 안 붙임', () => {
+  const { buildApiHeaders } = load(['buildApiHeaders']);
+  const withToken = buildApiHeaders({ apiToken: 'sk-abc123' });
+  assert.strictEqual(withToken['Authorization'], 'Bearer sk-abc123', 'Bearer 접두어를 붙여 전송');
+  assert.strictEqual(withToken['Content-Type'], 'application/json', '기존 헤더는 유지');
+
+  for (const s of [{ apiToken: '' }, { apiToken: '   ' }, {}, null, undefined]) {
+    const h = buildApiHeaders(s);
+    assert.ok(!('Authorization' in h), '토큰 미설정 시 빈 Bearer가 나가면 안 됨 (401 유발)');
+    assert.strictEqual(JSON.stringify(h), JSON.stringify({ 'Content-Type': 'application/json' }),
+      '기본 설정에서는 이 기능 도입 이전과 완전히 동일한 헤더');
+  }
+
+  assert.strictEqual(buildApiHeaders({ apiToken: '  sk-x  ' })['Authorization'], 'Bearer sk-x',
+    '붙여넣기로 딸려온 공백은 제거');
+});
+
+test('배선: LLM 서버로 나가는 모든 fetch가 buildApiHeaders를 씀', () => {
+  const literal = (src.match(/headers: \{ 'Content-Type': 'application\/json' \}/g) || []).length;
+  assert.strictEqual(literal, 0, '헤더 리터럴이 남아있으면 그 요청만 인증 없이 나감');
+  assert.strictEqual((src.match(/headers: buildApiHeaders\(settings\)/g) || []).length, 3,
+    '번역·필터·브리프 세 fetch 전부 (누락 시 그 단계만 401)');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

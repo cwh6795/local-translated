@@ -1,7 +1,7 @@
 /**
  * options.js — 설정 전용 페이지 (확장 자신의 탭에서 실행)
  *
- * - 설정 11개 전부를 4개 섹션(번역/서버/번역 품질/성능)의 2열 마스터-디테일로 편집
+ * - 설정 13개 전부를 4개 섹션(번역/서버/번역 품질/성능)의 2열 마스터-디테일로 편집
  * - Save 버튼 없음: change 이벤트마다 부분 갱신(writeSettings)으로 즉시 저장
  * - storage.onChanged로 팝업·다른 옵션 탭과 폼 동기화 (sourceLang/translationMode 중복 노출)
  *
@@ -12,6 +12,7 @@
 // popup.js / background.js의 DEFAULT_SETTINGS와 키·값이 정확히 일치해야 함
 const DEFAULT_SETTINGS = {
   serverUrl: 'http://localhost:1234',
+  apiToken: '',
   model: 'qwen3:8b',
   sourceLang: 'auto',
   translationMode: 'batch',
@@ -31,6 +32,7 @@ const FIELDS = [
   { id: 'translationMode', kind: 'select' },
   { id: 'reasoningEffort', kind: 'select' },
   { id: 'serverUrl', kind: 'text' },
+  { id: 'apiToken', kind: 'text' },
   { id: 'model', kind: 'text' },
   { id: 'maxSegmentChars', kind: 'int' },
   { id: 'maxTokens', kind: 'int' },
@@ -54,8 +56,20 @@ init();
 function init() {
   setupNavigation();
   setupFieldListeners();
+  setupTokenReveal();
   setupStorageSync();
   loadSettings();
+}
+
+// API 토큰 마스킹 토글 — 화면 표시 전용이라 FIELDS에 없고 storage에도 안 쓴다
+// (다음에 페이지를 열면 항상 가려진 상태로 돌아옴)
+function setupTokenReveal() {
+  const toggle = document.getElementById('apiTokenReveal');
+  const input = document.getElementById('apiToken');
+  if (!toggle || !input) return;
+  toggle.addEventListener('change', () => {
+    input.type = toggle.checked ? 'text' : 'password';
+  });
 }
 
 // ── 설정 읽기/쓰기 ──────────────────────────────────────

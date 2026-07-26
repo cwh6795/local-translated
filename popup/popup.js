@@ -18,6 +18,7 @@
 // options.js / background.js의 DEFAULT_SETTINGS와 키·값이 정확히 일치해야 함
 const DEFAULT_SETTINGS = {
   serverUrl: 'http://localhost:1234',
+  apiToken: '',              // 비어있으면 Authorization 헤더를 안 보냄
   model: 'qwen3:8b',
   maxSegmentChars: 0,
   nodeFallback: true,
@@ -104,6 +105,16 @@ function normalizeSettings(raw) {
   return s;
 }
 
+// 연결 확인 요청도 번역 요청과 같은 인증을 써야 한다 — 토큰이 필요한 서버에서
+// /v1/models가 401로 떨어지면 서버가 멀쩡한데도 '연결 실패'로 보이기 때문.
+// background.js에 같은 함수가 중복 존재 (모듈 시스템 없음)
+function buildApiHeaders(settings) {
+  const headers = { 'Content-Type': 'application/json' };
+  const token = (settings && settings.apiToken || '').trim();
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  return headers;
+}
+
 // 팝업이 편집하는 건 실행용 2개뿐 — 나머지는 options 페이지 소관이라 폼이 없다
 function applySettingsToForm(s) {
   sourceLang.value = s.sourceLang || 'auto';
@@ -129,15 +140,16 @@ function writeSettings(patch, done) {
 
 // options 페이지·다른 창의 변경을 반영. sourceLang/translationMode는 양쪽에 노출되므로
 // 동기화하지 않으면 두 화면에 서로 다른 값이 동시에 보인다.
-// serverUrl이 바뀌면 상태 표시줄이 옛 서버 기준으로 남으므로 연결도 다시 확인
+// serverUrl·apiToken이 바뀌면 상태 표시줄이 옛 접속 정보 기준으로 남으므로 연결도 다시 확인
+// (토큰만 고쳐도 401 → 200이 될 수 있어 URL과 같은 취급)
 function setupStorageSync() {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes.settings) return;
     const next = normalizeSettings({ ...DEFAULT_SETTINGS, ...(changes.settings.newValue || {}) });
-    const urlChanged = next.serverUrl !== settings.serverUrl;
+    const connChanged = next.serverUrl !== settings.serverUrl || next.apiToken !== settings.apiToken;
     settings = next;
     applySettingsToForm(next);
-    if (urlChanged) checkConnection();
+    if (connChanged) checkConnection();
   });
 }
 
@@ -154,7 +166,7 @@ async function checkConnection() {
     const url = settings.serverUrl.replace(/\/$/, '');
     const apiUrl = `${url}/v1/models`;
 
-    const response = await fetch(apiUrl, { method: 'GET' });
+    const response = await fetch(apiUrl, { method: 'GET', headers: buildApiHeaders(settings) });
 
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
