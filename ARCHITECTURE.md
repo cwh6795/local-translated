@@ -77,7 +77,7 @@ icons/icon*.png        # 익스텐션 아이콘
 |--------|---------|------|
 | `start-translate` | `{ tabId, settings }` | 번역 시작 |
 | `cancel-translate` | `{ tabId }` | 해당 탭의 진행 중인 번역만 취소 |
-| `get-session-state` | `{ tabId }` → `{ status, percent, text }` | 팝업 오픈 시 버튼 상태/진행률 복원 질의 (`status`: `'inProgress'`\|`'done'`\|`null`) |
+| `get-session-state` | `{ tabId }` → `{ status, percent, text }` | 팝업 오픈 시 버튼 상태/진행률 복원 질의 (`status`: `'inProgress'`\|`'done'`\|`null`). `'done'`이면 `percent: 100` + 완료 문구를 실어 보내 팝업이 진행률 줄을 그대로 복원 |
 
 ### Background → Popup
 
@@ -85,8 +85,8 @@ icons/icon*.png        # 익스텐션 아이콘
 
 | action | payload | 설명 |
 |--------|---------|------|
-| `progress` | `{ tabId, percent, current, total, segment }` | 번역 진행률 |
-| `done` | `{ tabId, segments: number }` | 번역 완료 |
+| `progress` | `{ tabId, percent, current, total, segment }` | 진행률. `segment`가 표시 문구 (`reportProgress()`가 유일한 발신자 — 아래 §4 참고) |
+| `done` | `{ tabId, segments: number, elapsedSec: number, text: string }` | 번역 완료. `text`는 `formatDoneText(segments, elapsedSec)` 결과(`"번역 완료 · 128개 세그먼트 · 42초"`) — 재오픈 복원 문구와 포맷터를 공유해 항상 일치 |
 | `error` | `{ tabId, message: string }` | 에러 발생 (사용자 취소·이중 시작 거부도 이 채널) |
 
 ### Background ↔ Content
@@ -111,7 +111,7 @@ icons/icon*.png        # 익스텐션 아이콘
 | key | value | 설명 |
 |-----|-------|------|
 | `settings` | `{ lmStudioUrl, model, sourceLang, translationMode, maxTokens, apiTimeout, reasoningEffort, maxSegmentChars, nodeFallback, filterEnabled, contextEnabled, maxConcurrentRequests }` | 사용자 설정 |
-| `translationState` | `{ "<tabId>": "inProgress" \| "done" }` | 탭별 UI 영속 상태. **background만 접근**(popup은 `get-session-state` 질의), 쓰기는 `updateTranslationState()`로 직렬화. 진행 중 세션 자체(AbortController 등)의 진실의 원천은 background 메모리의 `sessions` Map — 이 키는 미러일 뿐. 옛 단일 슬롯 키 `translationInProgress`/`translationDone`은 폐지(기동 시 청소만 함) |
+| `translationState` | `{ "<tabId>": { status: 'inProgress' } \| { status: 'done', segments, elapsedSec } }` | 탭별 UI 영속 상태. 엔트리가 객체인 이유는 완료 문구(세그먼트 수+소요시간)를 팝업 재오픈 후에도 복원하기 위함 — 읽을 땐 항상 `entryStatus(entry)`를 거칠 것(옛 버전이 저장한 문자열 엔트리도 마이그레이션 없이 읽히는 지점, 이 경우 소요시간이 없어 진행률 줄 없이 Undo 버튼만 복원). **background만 접근**(popup은 `get-session-state` 질의), 쓰기는 `updateTranslationState()`로 직렬화. 진행 중 세션 자체(AbortController 등)의 진실의 원천은 background 메모리의 `sessions` Map — 이 키는 미러일 뿐. 옛 단일 슬롯 키 `translationInProgress`/`translationDone`은 폐지(기동 시 청소만 함) |
 
 ---
 
@@ -122,10 +122,11 @@ start-translate 수신
     │
     ▼
 ┌─────────────────────────────┐
-│  createSession(tabId)        │  sessions Map(메모리)
+│  createSession(tabId)        │  sessions Map(메모리), startedAt 기록
 │  translationState[tabId]=    │  storage.local
-│    'inProgress'               │
+│    {status:'inProgress'}     │
 │  popup/progress 초기화       │  progress 0%, Cancel 버튼 표시
+│  ▸ "페이지 텍스트 추출 중…"  │  단계 시작 보고
 └──────────┬──────────────────┘
            │
            ▼
@@ -150,6 +151,7 @@ start-translate 수신
 │                             │  그룹 전부 Promise.allSettled로
 │                             │  동시 발사 (실제 동시 fetch 수는
 │                             │  전역 세마포어가 제한 — §8 참고)
+│  ▸ "번역 전 전처리 중…"      │  진입 즉시 + 그룹 완료마다 (g/G)
 └──────────┬──────────────────┘
            │
            ▼
@@ -168,8 +170,8 @@ start-translate 수신
 │                             │  fail-open(filterUnits와 동형),
 │                             │  취소는 전파. contextEnabled=
 │                             │  false 또는 두 층 다 없으면 null
-│                             │  → 이하 무회귀. 페이지 바:
-│                             │  "문서 분석 중…"
+│                             │  → 이하 무회귀
+│  ▸ "문서 분석 중…"           │  브리프 요청 직전 (캐시 히트/off면 생략)
 └──────────┬──────────────────┘
            │
            ▼
@@ -211,6 +213,8 @@ start-translate 수신
 │   실동시량은 전역 세마포어)  │  사용자 취소 AbortSignal
 │  첫 확정 실패 시 새 착수만   │  retry 1회
 │  중단, 완주 후 rethrow      │
+│  ▸ "번역 중… (0/N)"          │  main 진입 즉시 + 그룹 완료마다 (g/N)
+│  ▸ "누락분 재요청 중…"       │  retry 패스 진입 (percent 유지)
 └──────────┬──────────────────┘
            │
            ▼
@@ -227,6 +231,7 @@ start-translate 수신
 │                             │  - 번호 정확히 1회 등장
 │                             │  - kind 일치
 │                             │  - 교차 중첩 없음
+│  ▸ "번역 결과 적용 중…"      │  주입 직전 (percent 100 고정)
 └──────────┬──────────────────┘
            │
            ▼
@@ -238,6 +243,8 @@ start-translate 수신
      ▼            │
 ┌─────────────┐  │
 │ 폴백 처리   │  │
+│ ▸ "서식 복구│  │  회복 패스는 silent — 문구는
+│    중…"     │  │  handleStartTranslate가 씀
 │             │  │
 │ nodeFallback│  │
 │ = true:     │  │
@@ -255,13 +262,30 @@ start-translate 수신
        │         │
        ▼         ▼
 ┌─────────────────────────────┐
-│  translationState[tabId]=    │
-│    'done'                     │
+│  translationState[tabId]=    │  {status:'done', segments,
+│    완료 엔트리                │   elapsedSec} — 재오픈 복원용
 │  sessions.delete(tabId)      │  (finally, 항상 실행)
-│  progress 숨김               │
-│  done 메시지 → popup (tabId) │
+│  페이지 하단 바 숨김          │  hideProgress → content
+│  done 메시지 → popup (tabId) │  팝업 진행률 줄은 숨기지 않고
+│                             │  "번역 완료 · N개 · S초"로 교체
 └─────────────────────────────┘
 ```
+
+### 진행률 보고 시점 (`reportProgress`)
+
+팝업(`action: 'progress'`) + 페이지 하단 바(`action: 'setProgress'`) + `session.progress`(재오픈 복원용) 세 채널을 `reportProgress(tabId, session, percent, text, current, total)` 하나가 동기화한다. 위 다이어그램의 `▸` 표시가 전부 이 함수의 호출 지점.
+
+**보고는 두 종류이고 섞으면 안 된다.**
+
+- **단계 시작 보고** — 단계 진입 즉시 그 단계 이름을 쓴다. 단계 전환을 사용자가 제때 인지하는 유일한 수단
+- **단계 내 진척 보고** — 한 단계가 N개 요청으로 쪼개질 때만, 요청 완료마다 `(g/N)` 갱신
+
+2026-07-25 이전엔 `'문서 분석 중…'`만 시작 시점 보고이고 나머지가 전부 완료 시점 보고라, 브리프 응답이 온 뒤에도 다음 갱신자(**첫 번역 그룹 완료**)까지 문구가 멈춰 분석이 안 끝난 것처럼 보였다. 실제로 그 침묵 구간에서 제일 긴 건 분석이 아니라 첫 번역 그룹의 LLM 왕복.
+
+- 필터·분석 단계는 `percent` 0 고정, 주입·회복 단계는 100 고정 — 메인 진행률 바가 0→100%를 두 번 도는 것 방지
+- `silent: true`로 부른 `translateItems`(폴백 회복 패스)는 단계 시작 보고도 생략. 그 문구는 `handleStartTranslate`가 `'서식 복구 중…'`으로 이미 씀
+- 스킵되는 단계는 문구도 안 뜬다(필터 off, 문맥 off, `contextCache` 히트). 모든 단계가 시작 시점 보고를 하므로 침묵 구간이 한 단계를 넘지 않음
+- **완료 문구만 `reportProgress`를 안 거친다** — 세션이 이미 끝나 `session.progress`가 무의미하고(`finally`에서 `sessions.delete`), 영속 복원은 `translationState`의 done 엔트리가 담당. 소요시간은 `createSession`의 `startedAt` 기준이라 추출·전처리·분석·번역·주입 전부 포함(1초 미만은 `1초`)
 
 ---
 
@@ -467,7 +491,8 @@ cancel-translate({tabId}) → cancelSession(tabId)
 │  [↩ Undo Translation]     │  ← 완료 후 표시 (80%)
 │  [✕ Cancel Translation]   │  ← 번역 중 표시 (80%, 빨강)
 │                           │
-│  Progress: ████░░ 60%     │  ← 진행률 바 (번역 중 표시)
+│  ████░░ 60%               │  ← 진행률 바 + 문구
+│  60% — 번역 중… (3/8)      │     (번역 중 / 완료 후 표시)
 │                           │
 │  🤖 LM Studio: ● 연결됨    │  ← 상태 (초록/빨강)
 │                           │
@@ -498,9 +523,12 @@ cancel-translate({tabId}) → cancelSession(tabId)
 | 상태 | Translate | Undo | Cancel | Progress |
 |------|-----------|------|--------|----------|
 | 대기 | 표시 | 숨김 | 숨김 | 숨김 |
-| 번역 중 | 숨김 | 숨김 | 표시 | 표시 |
-| 완료 | 숨김 | 표시 | 숨김 | 숨김 |
+| 번역 중 | 숨김 | 숨김 | 표시 | 표시 (`60% — 번역 중… (3/8)`) |
+| 완료 | 표시 | 표시 | 숨김 | 표시 (`100% — 번역 완료 · 128개 세그먼트 · 42초`) |
 | 에러 | 표시 | 숨김 | 숨김 | 숨김 |
+
+- 완료 상태에서 Translate를 숨기지 않는 이유: 번역 후 동적으로 추가된 콘텐츠(무한 스크롤 등)를 이어서 번역할 수 있어야 함
+- 완료 문구는 팝업을 닫았다 열어도 `restoreSessionState()`가 `translationState`에서 복원. 사라지는 시점은 Undo / 재번역 시작 / 페이지 이동·탭 닫힘 / 에러·취소. 상태 표시줄(LM Studio 연결 상태)은 건드리지 않아 서로 충돌하지 않음
 
 ---
 
