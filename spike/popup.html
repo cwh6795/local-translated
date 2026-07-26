@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LT Spike</title>
+  <style>
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body {
+      font: 13px/1.5 -apple-system, BlinkMacSystemFont, sans-serif;
+      margin: 0; padding: 12px;
+      min-width: 320px; max-width: 480px;
+    }
+    h1 { font-size: 14px; margin: 0 0 10px; }
+    h2 { font-size: 12px; margin: 16px 0 6px; opacity: .6; text-transform: uppercase; letter-spacing: .04em; }
+    label { display: block; font-size: 11px; opacity: .7; margin-bottom: 4px; }
+    input[type=text] {
+      width: 100%; padding: 7px 8px; font: inherit;
+      border: 1px solid rgba(128,128,128,.4); border-radius: 6px;
+      background: transparent; color: inherit;
+    }
+    .row { display: flex; gap: 6px; margin-top: 8px; }
+    button {
+      flex: 1; padding: 8px; font: inherit; font-weight: 600;
+      border: 1px solid rgba(128,128,128,.4); border-radius: 6px;
+      background: rgba(128,128,128,.12); color: inherit; cursor: pointer;
+    }
+    button:active { opacity: .6; }
+    .verdict {
+      margin-top: 12px; padding: 10px; border-radius: 8px;
+      border: 1px solid rgba(128,128,128,.35);
+    }
+    .verdict .tag { font-size: 16px; font-weight: 700; letter-spacing: .02em; }
+    .verdict .detail { font-size: 12px; opacity: .8; margin-top: 4px; }
+    .v-PASS    { background: rgba(40,167,69,.14);  border-color: rgba(40,167,69,.5); }
+    .v-ATS     { background: rgba(220,53,69,.14);  border-color: rgba(220,53,69,.5); }
+    .v-LNP     { background: rgba(255,149,0,.14);  border-color: rgba(255,149,0,.5); }
+    .v-UNKNOWN { background: rgba(128,128,128,.14); }
+    table { width: 100%; border-collapse: collapse; font-size: 11px; }
+    td, th { padding: 3px 4px; text-align: left; border-bottom: 1px solid rgba(128,128,128,.18); }
+    th { opacity: .55; font-weight: 500; }
+    .ok  { color: #28a745; font-weight: 600; }
+    .bad { color: #dc3545; font-weight: 600; }
+    .mono { font-family: ui-monospace, Menlo, monospace; font-size: 10px; word-break: break-all; }
+    .empty { opacity: .5; font-size: 11px; padding: 6px 0; }
+  </style>
+</head>
+<body>
+  <h1>iOS 이식성 스파이크</h1>
+
+  <label for="target">타깃 (맥의 LAN IP + LLM 서버 포트)</label>
+  <input type="text" id="target" placeholder="http://192.168.0.10:1234/v1/models" spellcheck="false" autocapitalize="off">
+  <div class="row">
+    <button id="run">프로브 실행</button>
+    <button id="refresh">새로고침</button>
+  </div>
+
+  <div class="row">
+    <input type="text" id="repeat" value="3" inputmode="numeric" style="flex:0 0 56px; text-align:center;">
+    <button id="runLong">긴 POST 실행 (연속)</button>
+  </div>
+  <div class="empty">실행 후 <b>팝업을 닫아라.</b> 닫아야 실제 번역 세션과 같은 조건이 된다.</div>
+
+  <div id="verdict"></div>
+
+  <h2>최근 프로브</h2>
+  <div id="probes"></div>
+
+  <div class="row">
+    <input type="text" id="loopRepeat" value="10" inputmode="numeric" style="flex:0 0 52px; text-align:center;" title="반복 횟수">
+    <input type="text" id="loopGap" value="0" inputmode="numeric" style="flex:0 0 52px; text-align:center;" title="반복 사이 공백(초)">
+    <button id="runLoop">content 루프 실행</button>
+  </div>
+  <div class="empty">왼쪽=반복 횟수, 가운데=<b>반복 사이 공백(초)</b>. 공백을 <b>60</b>으로 주면 background가 확실히 죽어, 다음 메시지가 되살리는지 시험된다.</div>
+  <div class="row">
+    <button id="diag">진단</button>
+  </div>
+  <div id="diagOut"></div>
+  <div class="empty">일반 웹페이지 탭에서 열어야 한다(확장 페이지·빈 탭 불가). 실행 후 <b>팝업을 닫고 탭은 그대로 둘 것.</b></div>
+
+  <div class="row">
+    <input type="text" id="keepTokens" value="2000" inputmode="numeric" style="flex:0 0 64px; text-align:center;" title="max_tokens">
+    <button id="runKeepOff">긴 요청 (keepalive 끔)</button>
+  </div>
+  <div class="row">
+    <button id="runKeepOn">긴 요청 (keepalive 켬)</button>
+  </div>
+  <div class="empty">먼저 <b>끔</b>으로 기준선을 잡고(죽어야 정상), 그다음 <b>켬</b>으로 비교한다.</div>
+
+  <h2>keepalive 실험</h2>
+  <div id="keep"></div>
+
+  <h2>content 루프</h2>
+  <div id="loop"></div>
+
+  <h2>긴 POST</h2>
+  <div id="long"></div>
+
+  <h2>background 수명</h2>
+  <div id="boots"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

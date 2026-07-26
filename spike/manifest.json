@@ -1,0 +1,26 @@
+{
+  "manifest_version": 2,
+  "name": "LT Spike",
+  "version": "0.0.1",
+  "description": "iOS portability spike — LAN fetch reachability + background lifetime probe",
+  "permissions": [
+    "storage",
+    "activeTab",
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "page": "background.html",
+    "persistent": false
+  },
+  "browser_action": {
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
