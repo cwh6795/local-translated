@@ -147,6 +147,18 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 - **`translateItems#requestGroups`의 워커는 슬롯을 직접 획득하지 않는다** — 슬롯 획득은 `callChatCompletions` 내부에서만 일어난다. 워커 풀이 바깥에서 한 번 더 슬롯을 잡으면 `maxConcurrentRequests: 1`에서 워커 자신이 쥔 슬롯을 기다리며 `callChatCompletions` 내부 획득이 영원히 못 깨는 데드락이 된다.
 - **`setLimit`은 세션 시작 시 갱신**: `handleStartTranslate()`가 `createSession()` 직후 `llmSemaphore.setLimit(effectiveMaxConcurrent(mergedSettings))`를 호출한다. 세마포어가 전역 싱글턴이고 설정도 전역 storage라, "마지막으로 시작된 세션의 설정값"이 곧 현재 한도가 된다 — 두 탭이 다른 `maxConcurrentRequests`로 번역을 시작하면 나중 시작한 쪽 값이 이긴다(둘 다 같은 storage를 저장/로드하므로 실제로는 거의 항상 같은 값).
 
+### keepalive / in-flight 추적 (iOS 이식 1단계 — **아직 미사용 배선**)
+
+2026-07-26에 추가. **현재 파이프라인은 이 경로를 쓰지 않는다** — iOS 이식 재설계의 1단계로 메커니즘만 먼저 넣고 테스트로 박제한 것이다. 설계 전문은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`, 실측 근거는 `docs/ios-portability.md` §0.
+
+배경: iOS의 비영속 background는 유휴 25~30초에 죽는데 **진행 중인 fetch는 유휴 타이머를 리셋하지 않는다**(실측). 반면 content script가 보내는 메시지는 리셋한다. 그래서 LLM 요청이 도는 동안 content script가 10초마다 핑을 보내 background를 살려둔다.
+
+- `content.js#createKeepalive(requestId, deps)` — 타이머 수명 관리의 **콜백 동기 코어**. `setInterval`/`clearInterval`/`send`를 주입받는 이유는 `llmSemaphore`와 같다(JSC 동기 러너로 검증하기 위함). 중복 start/stop 방어 포함
+- `content.js#callLlm(kind, payload, settings)` — `llm-request`로 위임하고 **`finally`에서 `keepalive.stop()`**. 이 불변식이 깨지면 핑이 영원히 남는다
+- `background.js`의 `inFlight` Map(`requestId → {controller, lastPingAt}`) + `touchInFlight`(핑 수신) + `sweepStaleInFlight`(핑 끊긴 요청 abort) + 10초 주기 청소기
+- **핑이 끊겼다 = 요청을 기다리던 쪽이 사라졌다.** 명시적 취소·탭 닫힘·페이지 이동·content script 사망이 전부 이 하나로 수렴한다. 안 끊으면 버려진 요청이 `llmSemaphore` 슬롯을 최대 `apiTimeout`(자동 계산 시 10분)까지 쥐어 다른 탭이 통째로 멈춘다
+- 이 맵은 **fetch가 도는 동안에만** 존재하는 상태다. background가 죽으면 맵도 사라지지만 in-flight fetch도 함께 죽으므로 소실이 무해하다 — 유휴 구간을 건너 살아남아야 했던 `sessions` Map과 다른 성격
+
 ### 시스템 프롬프트 설계 (중요 — 건드릴 때 주의)
 
 포맷 엄격성과 번역 자연스러움이 서로 경쟁하는 관계라는 걸 실측으로 확인함:
@@ -232,7 +244,7 @@ translationState = {
 
 - **취소 완료 메시지가 에러 UI로 표시됨**: `'번역이 취소되었습니다.'`가 `action: 'error'` + 빨간 에러박스로 뜸. 사용자가 직접 취소한 건데 에러처럼 보임 — 별도 상태(success 스타일)로 분리하면 UX 개선됨
 - **Cancel 버튼에 중복클릭 방지 가드 없음**: `btnUndo`는 `disabled` 체크가 있는데 `btnCancel`은 없음. 기능적으로는 무해(background의 `cancelCurrentTranslation()`이 idempotent)하지만 스타일 불일치
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 14개, `test/background-logic.test.js` 72개, `test/options-logic.test.js` 18개, 총 149개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시), background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 2파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 20개, `test/background-logic.test.js` 80개, `test/options-logic.test.js` 18개, 총 163개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시), background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 2파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari로는 현재 구조 그대로 이식 불가**: `persistent: true` background page(iOS는 비영속 요구)와 로컬 네트워크 접근이 블로커. 타깃은 macOS Safari임. 조사 메모는 `docs/ios-portability.md` 참고 (실기 검증 전이라 추정 포함)

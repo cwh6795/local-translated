@@ -91,6 +91,68 @@ function createLlmSemaphore(initialLimit) {
 
 const llmSemaphore = createLlmSemaphore(1);
 
+// ── in-flight 요청 추적 (keepalive 기반 취소, iOS 이식 1단계) ──────────────
+//
+// content script가 LLM 요청을 위임하면 그 요청이 도는 동안 10초마다 핑을 보낸다.
+// 핑이 끊겼다는 건 요청을 기다리던 쪽이 사라졌다는 뜻 — 명시적 취소, 탭 닫힘,
+// 페이지 이동, content script 사망이 전부 여기로 수렴한다. 버려진 요청을 안 끊으면
+// llmSemaphore 슬롯을 최대 apiTimeout(자동 계산 시 최대 10분)까지 쥐고 있어서
+// 다른 탭의 번역이 통째로 멈춘다.
+//
+// 설계: docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md §7-②
+//
+// 이 맵은 'fetch가 도는 동안에만' 존재하는 상태다. background가 죽으면 맵도
+// 사라지지만 in-flight fetch도 함께 죽으므로 끊을 대상이 이미 없다 — 즉 소실이
+// 무해하다. 유휴 구간을 건너 살아남아야 하는 상태(옛 sessions Map)와는 다르다.
+
+const PING_STALE_MS = 30000; // 핑 간격 10초의 3배 — 일시적 메시지 유실에 과민반응 방지
+const inFlight = new Map();  // requestId → { controller, lastPingAt }
+
+function registerInFlight(requestId, controller, now) {
+  inFlight.set(requestId, { controller, lastPingAt: now });
+}
+
+// 핑 수신. 모르는 requestId는 false — 이미 끝났거나 background 재기동으로 잊은 요청
+function touchInFlight(requestId, now) {
+  const entry = inFlight.get(requestId);
+  if (!entry) return false;
+  entry.lastPingAt = now;
+  return true;
+}
+
+function releaseInFlight(requestId) {
+  inFlight.delete(requestId);
+}
+
+// 핑이 끊긴 요청을 끊는다. 반환값은 실제로 끊은 requestId 목록(로깅·테스트용)
+// 주기적 청소. 비영속 background에서는 이 타이머도 페이지와 함께 죽지만,
+// 그때는 in-flight fetch도 같이 죽으므로 청소할 대상 자체가 없어 무해하다.
+function startInFlightSweeper() {
+  setInterval(() => {
+    const aborted = sweepStaleInFlight(Date.now(), PING_STALE_MS);
+    if (aborted.length) {
+      console.log(`[LM Translate Background] 핑 끊긴 요청 ${aborted.length}건 중단: ${aborted.join(', ')}`);
+    }
+  }, PING_STALE_MS / 3);
+}
+
+function sweepStaleInFlight(now, staleMs) {
+  const stale = [];
+  inFlight.forEach((entry, requestId) => {
+    if (now - entry.lastPingAt > staleMs) stale.push(requestId);
+  });
+  stale.forEach((requestId) => {
+    const entry = inFlight.get(requestId);
+    inFlight.delete(requestId); // abort보다 먼저 — abort 핸들러가 재진입해도 안전
+    try {
+      entry.controller.abort();
+    } catch (err) {
+      // 이미 완료된 요청의 컨트롤러 — 무시
+    }
+  });
+  return stale;
+}
+
 // 호출부 편의 래퍼 — acquireLlmSlot()로 슬롯 확보 후 finally에서 releaseSlot() 호출
 function acquireLlmSlot() {
   return new Promise((resolve) => llmSemaphore.acquire(resolve));
@@ -188,6 +250,7 @@ loadSettings();
 setupMessageListener();
 setupTabLifecycleListeners();
 sweepOnStartup();
+startInFlightSweeper();
 
 // ── 설정 ─────────────────────────────────────────────────
 
@@ -245,6 +308,13 @@ function setupMessageListener() {
         sendResponse(resolveSessionState(sessions.get(tabId) || null, storageValue));
       });
       return true; // 비동기 sendResponse
+    }
+    if (message.action === 'keepalive') {
+      // 응답 내용보다 '메시지를 받았다'는 사실 자체가 본체다 —
+      // 이벤트 수신이 iOS 비영속 background의 유휴 타이머를 리셋한다.
+      touchInFlight(message.requestId, Date.now());
+      sendResponse({ ok: true });
+      return false;
     }
     if (message.action === 'undone' && sender.tab) {
       // content의 undo 완료 브로드캐스트 — done 엔트리 정리는 background 소관

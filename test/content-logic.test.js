@@ -352,6 +352,114 @@ test('extractTextNodes 필터가 isAlreadyTranslated를 사용하고 죽은 data
 
 // ── 실행 ─────────────────────────────────────────────────
 
+// ── keepalive 동기 코어 (iOS 이식 1단계) ────────────────
+//
+// createKeepalive를 콜백 동기 코어로 짠 이유가 여기 있다 — 이 하니스는
+// 프로미스·타이머를 못 돌리므로, 타이머 수명 관리를 주입 가능한 형태로
+// 분리해야 검증된다 (llmSemaphore와 같은 설계 이유).
+
+function fakeTimers() {
+  const t = {
+    nextHandle: 1,
+    active: new Map(), // handle → { fn, ms }
+    cleared: [],
+    setInterval(fn, ms) {
+      const h = t.nextHandle++;
+      t.active.set(h, { fn, ms });
+      return h;
+    },
+    clearInterval(h) {
+      t.cleared.push(h);
+      t.active.delete(h);
+    },
+    fire(h) { t.active.get(h).fn(); },
+  };
+  return t;
+}
+
+test('createKeepalive: start가 핑 타이머를 걸고, 핑에 requestId가 실린다', () => {
+  const { createKeepalive } = load(['createKeepalive']);
+  const timers = fakeTimers();
+  const sent = [];
+  const ka = createKeepalive('req_1', {
+    send: (msg) => sent.push(msg),
+    setInterval: timers.setInterval,
+    clearInterval: timers.clearInterval,
+    intervalMs: 10000,
+  });
+
+  assert.strictEqual(ka.isRunning(), false, '시작 전엔 안 돌아야 함');
+  ka.start();
+  assert.strictEqual(ka.isRunning(), true);
+  assert.strictEqual(timers.active.size, 1);
+  assert.strictEqual([...timers.active.values()][0].ms, 10000);
+
+  timers.fire([...timers.active.keys()][0]);
+  assert.strictEqual(sent.length, 1);
+  assert.strictEqual(sent[0].action, 'keepalive');
+  assert.strictEqual(sent[0].requestId, 'req_1',
+    'requestId가 없으면 background가 어느 요청이 살아있는지 못 가림');
+});
+
+test('createKeepalive: stop이 타이머를 해제한다 (핑 누수 방지)', () => {
+  const { createKeepalive } = load(['createKeepalive']);
+  const timers = fakeTimers();
+  const ka = createKeepalive('req_1', {
+    send() {}, setInterval: timers.setInterval, clearInterval: timers.clearInterval, intervalMs: 10000,
+  });
+  ka.start();
+  const handle = [...timers.active.keys()][0];
+  ka.stop();
+  assert.strictEqual(timers.cleared[0], handle);
+  assert.strictEqual(timers.active.size, 0);
+  assert.strictEqual(ka.isRunning(), false);
+});
+
+test('createKeepalive: 중복 start는 타이머를 하나만 유지', () => {
+  const { createKeepalive } = load(['createKeepalive']);
+  const timers = fakeTimers();
+  const ka = createKeepalive('req_1', {
+    send() {}, setInterval: timers.setInterval, clearInterval: timers.clearInterval, intervalMs: 10000,
+  });
+  ka.start();
+  ka.start();
+  assert.strictEqual(timers.active.size, 1, '두 번 걸리면 하나는 영원히 안 꺼진다');
+});
+
+test('createKeepalive: 중복 stop은 남의 핸들을 건드리지 않는다', () => {
+  const { createKeepalive } = load(['createKeepalive']);
+  const timers = fakeTimers();
+  const mk = (id) => createKeepalive(id, {
+    send() {}, setInterval: timers.setInterval, clearInterval: timers.clearInterval, intervalMs: 10000,
+  });
+  const a = mk('a');
+  a.start();
+  a.stop();
+  const b = mk('b');
+  b.start();
+  a.stop(); // 이미 멈춘 걸 또 멈춤
+  assert.strictEqual(timers.active.size, 1, 'b의 타이머가 살아있어야 함');
+  assert.strictEqual(timers.cleared.length, 1, '이중 정지가 남의 핸들을 해제하면 안 됨');
+});
+
+test('배선: callLlm이 finally에서 keepalive를 멈춘다', () => {
+  const s = extract('callLlm');
+  assert.ok(s, 'content.js에 callLlm이 없음');
+  assert.ok(/finally\s*\{[\s\S]*keepalive\.stop\(\)/.test(s),
+    'stop()이 finally에 없으면 요청 실패·예외 시 핑이 영원히 남는다');
+  assert.ok(s.includes("action: 'llm-request'"), 'llm-request로 위임해야 함');
+  assert.ok(s.includes('requestId'), '요청과 핑이 같은 requestId를 써야 background가 짝지을 수 있다');
+});
+
+test('배선: keepalive 간격이 background 유휴 수명의 절반 이하', () => {
+  const m = src.match(/const KEEPALIVE_INTERVAL_MS = (\d+)/);
+  assert.ok(m, 'KEEPALIVE_INTERVAL_MS 상수가 있어야 함');
+  assert.ok(Number(m[1]) <= 12500,
+    `실측 유휴 수명 하한 25초의 절반(12.5초) 이하여야 함 — 현재 ${m[1]}ms`);
+});
+
+// ── 실행 ─────────────────────────────────────────────────
+
 let passed = 0;
 let failed = 0;
 for (const { name, fn } of tests) {

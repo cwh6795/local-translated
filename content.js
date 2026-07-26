@@ -969,6 +969,73 @@ function setupMessageHandler() {
   });
 }
 
+// ── LLM 요청 keepalive (iOS 이식 1단계) ──────────────────
+//
+// iOS의 비영속 background는 유휴 25~30초에 죽는데, **진행 중인 fetch는 유휴
+// 타이머를 리셋하지 않는다** (실측: fetch 도중 30초에 사망). 반면 content script가
+// 보내는 메시지는 리셋한다. 그래서 LLM 요청이 도는 동안 10초마다 핑을 쏴서
+// background를 살려둔다. 실측 근거는 docs/ios-portability.md §0,
+// 설계는 docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md §4.
+//
+// 핑에 requestId를 실어 보내는 이유: background가 '핑이 끊긴 요청'을 스스로
+// abort할 수 있게 하기 위함. 명시적 취소·탭 닫힘·페이지 이동·content script 사망이
+// 전부 '핑이 안 온다' 하나로 수렴한다 (같은 스펙 §7-②).
+//
+// 아래 createKeepalive가 콜백 동기 코어인 이유는 llmSemaphore와 같다 —
+// 이 프로젝트의 테스트 하니스(JavaScriptCore 동기 러너)는 프로미스·타이머를
+// 못 돌리므로, 타이머 수명 관리를 주입 가능한 동기 코어로 분리해야 검증된다.
+
+const KEEPALIVE_INTERVAL_MS = 10000; // background 유휴 수명(실측 25~30초)의 절반 이하
+
+let llmRequestSeq = 0;
+function newRequestId() {
+  llmRequestSeq += 1;
+  return `req_${Date.now()}_${llmRequestSeq}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function createKeepalive(requestId, deps) {
+  const send = deps.send;
+  const setTimer = deps.setInterval;
+  const clearTimer = deps.clearInterval;
+  const intervalMs = deps.intervalMs;
+  let handle = null;
+
+  return {
+    start() {
+      if (handle !== null) return; // 중복 시작 방어
+      handle = setTimer(() => send({ action: 'keepalive', requestId }), intervalMs);
+    },
+    // 중복 정지 방어는 llmSemaphore release의 released 플래그와 같은 성격 —
+    // 정지 누락이 핑 누수(영원히 도는 타이머)를, 이중 정지가 남의 핸들 해제를 부른다
+    stop() {
+      if (handle === null) return;
+      clearTimer(handle);
+      handle = null;
+    },
+    isRunning() { return handle !== null; },
+  };
+}
+
+// LLM 요청 1건을 background에 위임하고, 도는 동안 keepalive를 유지한다.
+// **stop()은 반드시 finally에서** — 이 불변식이 깨지면 핑이 영원히 남는다.
+async function callLlm(kind, payload, settings) {
+  const requestId = newRequestId();
+  const keepalive = createKeepalive(requestId, {
+    send: (msg) => { try { chrome.runtime.sendMessage(msg); } catch (err) { /* background 부재는 무시 */ } },
+    setInterval: (fn, ms) => setInterval(fn, ms),
+    clearInterval: (h) => clearInterval(h),
+    intervalMs: KEEPALIVE_INTERVAL_MS,
+  });
+  keepalive.start();
+  try {
+    return await chrome.runtime.sendMessage({
+      action: 'llm-request', requestId, kind, payload, settings,
+    });
+  } finally {
+    keepalive.stop();
+  }
+}
+
 // ── 헬퍼 ─────────────────────────────────────────────────
 
 function sendMessageToPopup(message) {

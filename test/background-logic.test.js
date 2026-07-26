@@ -772,6 +772,95 @@ test('배선: LLM 서버로 나가는 모든 fetch가 buildApiHeaders를 씀', (
     '번역·필터·브리프 세 fetch 전부 (누락 시 그 단계만 401)');
 });
 
+// ── in-flight 추적 / keepalive 기반 취소 (iOS 이식 1단계) ──────────────
+//
+// 버려진 요청이 llmSemaphore 슬롯을 최대 10분 쥐면 다른 탭이 통째로 멈춘다.
+// 핑이 끊긴 요청을 끊는 게 그 방어선이다.
+
+function fakeController() {
+  return { aborted: 0, abort() { this.aborted++; } };
+}
+
+function loadInFlight(map) {
+  return load(
+    ['registerInFlight', 'touchInFlight', 'releaseInFlight', 'sweepStaleInFlight'],
+    { inFlight: map || new Map() },
+  );
+}
+
+test('registerInFlight/touchInFlight: 핑이 lastPingAt을 갱신', () => {
+  const map = new Map();
+  const { registerInFlight, touchInFlight } = loadInFlight(map);
+  registerInFlight('r1', fakeController(), 1000);
+  assert.strictEqual(map.get('r1').lastPingAt, 1000);
+  assert.strictEqual(touchInFlight('r1', 5000), true, '알려진 요청의 핑은 true');
+  assert.strictEqual(map.get('r1').lastPingAt, 5000);
+});
+
+test('touchInFlight: 모르는 requestId는 false (재기동으로 잊었거나 이미 끝남)', () => {
+  const { touchInFlight } = loadInFlight(new Map());
+  assert.strictEqual(touchInFlight('없는id', 1000), false);
+});
+
+test('sweepStaleInFlight: 핑이 끊긴 요청만 abort', () => {
+  const map = new Map();
+  const { registerInFlight, sweepStaleInFlight } = loadInFlight(map);
+  const fresh = fakeController();
+  const stale = fakeController();
+  registerInFlight('fresh', fresh, 90000);
+  registerInFlight('stale', stale, 10000);
+
+  const aborted = sweepStaleInFlight(100000, 30000);
+
+  assert.strictEqual(aborted.length, 1, '끊긴 건 1건');
+  assert.strictEqual(aborted[0], 'stale');
+  assert.strictEqual(stale.aborted, 1, '핑 끊긴 요청은 abort');
+  assert.strictEqual(fresh.aborted, 0, '핑 살아있는 요청은 건드리면 안 됨');
+  assert.strictEqual(map.has('stale'), false, 'abort한 요청은 맵에서 제거');
+  assert.strictEqual(map.has('fresh'), true);
+});
+
+test('sweepStaleInFlight: 경계값 — staleMs 초과라야 끊는다', () => {
+  const map = new Map();
+  const { registerInFlight, sweepStaleInFlight } = loadInFlight(map);
+  registerInFlight('exact', fakeController(), 70000);
+  assert.strictEqual(sweepStaleInFlight(100000, 30000).length, 0, '정확히 staleMs면 아직 살려둠');
+  assert.strictEqual(sweepStaleInFlight(100001, 30000).length, 1, '1ms만 넘겨도 끊음');
+});
+
+test('sweepStaleInFlight: abort가 던져도 나머지를 계속 청소', () => {
+  const map = new Map();
+  const { registerInFlight, sweepStaleInFlight } = loadInFlight(map);
+  registerInFlight('boom', { abort() { throw new Error('이미 끝난 요청'); } }, 0);
+  const ok = fakeController();
+  registerInFlight('ok', ok, 0);
+
+  const aborted = sweepStaleInFlight(100000, 30000);
+
+  assert.strictEqual(aborted.length, 2, '던진 것도 청소 대상에 포함');
+  assert.strictEqual(ok.aborted, 1, '앞에서 던져도 뒤가 처리돼야 함');
+  assert.strictEqual(map.size, 0, '맵은 비어야 함');
+});
+
+test('releaseInFlight: 정상 완료한 요청은 맵에서 빠진다 (누수 방지)', () => {
+  const map = new Map();
+  const { registerInFlight, releaseInFlight } = loadInFlight(map);
+  registerInFlight('r1', fakeController(), 1000);
+  releaseInFlight('r1');
+  assert.strictEqual(map.size, 0);
+});
+
+test('배선: keepalive 메시지 핸들러가 touchInFlight를 부른다', () => {
+  assert.ok(src.includes("message.action === 'keepalive'"), 'keepalive 핸들러가 있어야 함');
+  assert.ok(src.includes('touchInFlight(message.requestId'),
+    '핑이 lastPingAt을 갱신하지 않으면 살아있는 요청이 30초 뒤 끊긴다');
+});
+
+test('배선: in-flight 청소기가 기동 시 시작된다', () => {
+  assert.ok(src.includes('startInFlightSweeper()'),
+    '청소기를 안 돌리면 버려진 요청이 세마포어 슬롯을 계속 쥔다');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;
