@@ -3,8 +3,8 @@
 ## 1. 파일 구조
 
 ```
-manifest.json          # Extension manifest (MV2, persistent background)
-background.html        # persistent background page 진입점
+manifest.json          # Extension manifest (MV2, non-persistent event page)
+background.html        # background page(event page) 진입점
 background.js          # 번역 오케스트레이션 — API 호출, 배치 처리, 상태 관리
 popup/
   popup.html           # 툴바 팝업 UI (실행 표면 — 번역/취소/Undo, 상태, 언어·모드)
@@ -44,7 +44,7 @@ icons/icon*.png        # 익스텐션 아이콘
 │         └───────────────────────┘                        │
 │                                                         │
 │  ┌──────────────────────────────────────────┐           │
-│  │  Background (persistent)                  │           │
+│  │  Background (event page)                  │           │
 │  │  • start-translate 수신                   │           │
 │  │  • extract-units → content script         │           │
 │  │  • callChatCompletions → fetch()              │           │
@@ -595,7 +595,7 @@ cancel-translate({tabId}) → cancelSession(tabId)
   "permissions": ["activeTab", "storage"],
   "background": {
     "page": "background.html",
-    "persistent": true
+    "persistent": false
   },
   "options_ui": {
     "page": "options/options.html",
@@ -613,7 +613,14 @@ cancel-translate({tabId}) → cancelSession(tabId)
 }
 ```
 
-**persistent: true** 필수 — 긴 번역(최대 10분 timeout) 중 Safari가 background page를 suspend하면 fetch/루프가 죽음.
+**persistent: false** (2026-07-26 전환) — iOS는 비영속을 요구하고, macOS도 같이 바꿔 "background가 죽어서 생기는 버그"가 개발 머신에서 재현되게 했다.
+
+비영속 background는 유휴 25~30초에 죽고 **진행 중인 fetch는 유휴 타이머를 리셋하지 않는다**(iOS 18.7 실측). 두 가지로 해결한다:
+
+1. **세션 지속 keepalive** — content script가 `showProgress`~`hideProgress` 구간 내내 10초마다 핑. 메시지 수신이 유휴 타이머를 리셋한다
+2. **메시지가 fetch를 붙들지 않게 함** — `start-translate` 핸들러는 파이프라인을 띄우고 즉시 `sendResponse` + `return false`. 채널을 열어두면 세션 전체가 "미해결 이벤트 하나"가 되어 **5분 규칙**(단일 요청이 5분 초과 시 종료)에 걸린다
+
+이 둘을 갖춘 뒤 **단일 요청 455초(7분 35초, full 모드)가 아이폰에서 완주**하는 것을 실측했다. 상세는 `docs/ios-portability.md` §0.
 
 ### Safari 특이사항
 

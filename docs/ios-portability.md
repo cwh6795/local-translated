@@ -14,7 +14,7 @@
 | **LAN의 LM Studio에 `fetch` 가능한가** | ✅ **된다 (실측).** 그것도 호스트 앱 Info.plist에 ATS/LNP 키를 **넣지 않은 상태**에서 성공 — 확장의 네트워크는 호스트 앱 설정과 무관하게 Safari 컨텍스트에서 나간다 |
 | `persistent: true` background page | ❌ **불가.** iOS는 비영속 요구. 실측 유휴 수명 **25~30초** |
 | **background 수명** | ✅ **해결 경로 확보.** 유휴 25~30초지만, content script 메시지가 유휴 타이머를 리셋한다 — 메시지가 꾸준하면 안 죽고(4분 5초 실측), 죽어도 다음 메시지가 깨운다(기상 38~163ms) |
-| **긴 단일 요청 (수 분급 LLM 응답)** | ✅ **해결.** in-flight fetch는 타이머를 리셋 못 하지만, 10초 간격 keepalive 핑이면 버틴다 (OFF 30초 사망 / ON 59초 완주) |
+| **긴 단일 요청 (수 분급 LLM 응답)** | ✅ **해결.** 10초 keepalive 핑 + 메시지 채널을 붙들지 않는 구조. **full 모드 단일 요청 455초(7분 35초) 완주 실측** |
 | 확장 메모리 한도 | ⚠️ **유일하게 남은 미검증 위험.** 큰 페이지에서 `unitMap` + LLM 응답이 한도를 칠 수 있음 |
 | 옵션 페이지 분리(`2026-07-26-options-page-design.md`) | 이식을 막지 않음. 오히려 소폭 유리 |
 | MV2 자체 | 지원됨 (단 persistent 제약) |
@@ -118,6 +118,57 @@ OFF가 정확히 30초(관측된 유휴 수명 상한)에 끊기고 ON이 그 �
 
 > 범위 주의: 실측으로 확인된 건 **59초**까지다. 5분급 요청까지 같은 방식으로 버틴다는 건 외삽이다 — 다만 2차 측정에서 8초 간격 메시지로 background가 4분 5초를 살았으므로 메커니즘상 시간에 비례해 성립할 것으로 본다. 실제로 수 분짜리 모델을 쓸 계획이면 그 조건으로 한 번 더 재볼 것.
 
+### 본 확장 실기 동작 (2026-07-26, 5차)
+
+`persistent: false` + **세션 지속 keepalive**(content script가 `showProgress`~`hideProgress` 구간 내내 10초 핑)만으로 **아이폰에서 실제 페이지 번역이 정상 동작**하는 것을 확인했다. 오케스트레이션은 여전히 background에 있다.
+
+이게 뜻하는 바: **재설계 스펙의 §2~§4(오케스트레이션 주도권 이전)는 iOS 이식의 필수 조건이 아니다.** 세션 keepalive로 충분하다. 다만 벤더 권장안은 여전히 "종료를 견디도록 설계하고 상태를 영속화하라"이므로(아래 참고), 견고성을 위한 선택지로 남는다.
+
+**미검증**: 단일 요청이 5분을 넘는 경우 (아래 참고).
+
+### 5분 벽 — 원인 규명과 해소 (2026-07-26, 6~7차)
+
+**6차**: 단일 LLM 요청이 5분을 넘자 죽었다. keepalive 핑을 보내는 중이었는데도 그랬다.
+
+당시엔 Chrome MV3의 *"단일 요청이 5분 초과 시 종료"* 규칙이 fetch 길이에 걸린 것으로 읽었으나, **오독이었다.** 그 시점 코드에서 해당 fetch는 `start-translate` **메시지 핸들러 안에서** 돌고 있었고, 그 핸들러는 `return true`로 채널을 세션 내내 열어뒀다. 즉 *"요청 하나가 5분 초과"*와 *"미해결 이벤트가 5분 초과"*가 **같은 사건이었고 분리 관측되지 않았다.**
+
+**수정**: 파이프라인을 띄운 뒤 **즉시 `sendResponse` + `return false`**로 채널을 닫게 바꿨다. 그러면 5분 규칙이 세는 단위가 "세션 전체" → "붙들린 이벤트 없음"이 된다.
+
+**7차 (재측정)**: `translationMode: 'full'`로 **단일 요청 455초(7분 35초)가 아이폰에서 완주**했다.
+
+**결론: 5분 벽은 fetch 길이의 문제가 아니라 메시지 채널을 붙든 구조의 문제였다.** 규칙이 세는 건 *이벤트/API 호출의 처리 시간*이지 fetch 자체가 아니다. 따라서:
+
+| 한때 걸었던 제약 | 현재 |
+|---|---|
+| ~~요청 하나가 5분을 넘으면 안 된다~~ | **해제** — 455초 완주 확인 |
+| ~~iOS에서 `translationMode: 'full'` 금지~~ | **해제** — full 모드로 검증한 것이 위 결과다 |
+| `maxSegmentChars` 기본 1500 유지 | 유지(성능·품질 이유이지 수명 이유가 아님) |
+
+**대신 지켜야 하는 불변식이 이것으로 대체된다:**
+
+> **어떤 메시지 핸들러도 LLM fetch를 붙들지 않는다.** 위임과 결과 수령을 분리하고, 그동안 keepalive가 유휴 타이머를 막는다.
+
+이는 재설계(§2) 진행 시에도 그대로 지켜야 한다 — content script가 `llm-request` 응답을 `await`하면 같은 구조가 되살아난다. 스펙의 `callLlm`이 즉시 ack + 결과 푸시/폴링 분리로 설계된 이유가 이것이다.
+
+### ⚠️ 백그라운드 진행은 불가 (설계로 못 고침)
+
+화면을 끄거나 홈으로 나가면 **iOS가 Safari 프로세스 전체를 suspend**한다. background 페이지뿐 아니라 **content script도 함께 멈춘다.** 오케스트레이션을 어디에 두든 웹 확장이라는 실행 형태 안에서는 백그라운드 진행을 만들 수 없다.
+
+재설계(§2)가 이 상황에서 주는 것은 진행이 아니라 **복귀 시 이어받기**다 — 그룹 단위로 결과를 즉시 주입·커밋하므로, 돌아왔을 때 남은 그룹부터 이어 돌 수 있다. 지금 구조는 세션 상태가 background 메모리에 있어 suspend 중 죽으면 회복 수단이 없다.
+
+### ⚠️ Chrome MV3 문서가 알려주는 남은 위험
+
+Safari는 이 수치를 문서화하지 않지만, **Chrome MV3 서비스 워커의 공식 종료 규칙이 우리 실측과 정확히 겹친다** — 유휴 30초 종료(이벤트 수신·확장 API 호출이 타이머 리셋), `fetch()` 응답이 30초 넘으면 종료. 그래서 Chrome 문서를 Safari 동작의 **예측 모델**로 쓸 수 있다고 본다.
+
+그 모델이 예고하는 아직 안 겪은 규칙이 하나 있다:
+
+> **단일 요청(이벤트·API 호출)이 5분을 넘으면 종료.** 유휴 타이머와 별개 규칙이며, 둘 다 무력화하는 건 native messaging뿐이다.
+
+즉 keepalive로도 못 넘길 수 있는 벽이 5분에 있을 가능성. 우리 keepalive 실측은 59초까지만 확인했다. 로컬 LLM이 한 응답에 수 분을 쓰는 경우가 정확히 이 구간이므로 **단일 요청 5분 초과 실측이 필요하다**.
+
+- Chrome 공식: [The extension service worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle), [Longer extension service worker lifetimes](https://developer.chrome.com/blog/longer-esw-lifetimes)
+- 벤더 권장은 "무한정 살려두지 말고, 예기치 않은 종료를 견디도록 설계하고 storage에 상태를 영속화하라" — 재설계 스펙 §2~§4가 곧 이 권장안이다
+
 ### 설계에 반영할 제약 (완화됨)
 
 keepalive가 성립하므로 아래는 **필수가 아니라 방어선**이다:
@@ -219,6 +270,11 @@ iOS Safari 확장의 메모리 상한은 한때 6MB였고 iOS 15.1에서 80MB로
   ```sh
   ls "<DerivedData>/Build/Products/Debug-iphoneos/<name> Extension.appex"
   ```
+- **변환기가 만든 두 타깃의 번들 ID를 반드시 확인할 것.** `--bundle-identifier`는 *확장 타깃*에만 적용되고, **앱 타깃 ID는 `--app-name`에서 따로 파생된다**(공백 → 하이픈). 앱 이름에 공백이 있으면 `com.wony.localtranslate.Extension` / `com.wony.Local-Translate`처럼 어긋나서 빌드가 거부된다:
+  ```
+  Embedded binary's bundle identifier is not prefixed with the parent app's bundle identifier.
+  ```
+  고치는 곳은 앱 타깃의 `PRODUCT_BUNDLE_IDENTIFIER`(Signing & Capabilities 또는 pbxproj). 확장 ID가 앱 ID로 시작하기만 하면 된다
 - 확장을 재설치해도 **이미 열려 있던 탭에는 content script가 주입되지 않는다.** 탭 새로고침 필요
 - **iOS 설정 앱의 확장 권한이 필요한 시점은 content script부터다.** background에서만 도는 기능(이 프로젝트의 LLM 호출 전부)은 사이트 권한 없이도 동작하므로, 권한 문제가 늦게 드러난다
 

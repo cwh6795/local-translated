@@ -84,10 +84,18 @@ iPhone Safari로 이식하려면 `persistent: true` background page를 버려야
 
 **content → background** (`chrome.runtime.sendMessage`)
 
-- `{action: 'llm-request', kind, payload, settings}` → `{ok, text}` 또는 `{ok: false, errName, errMessage}`
-  - `kind`: `'translate' | 'filter' | 'brief'` — 프롬프트 조립을 background에 남길지 content로 옮길지는 §7-①
+> **어떤 메시지도 LLM fetch를 붙들지 않는다.** 이게 이 프로토콜의 핵심 불변식이다 — 붙드는 순간 그 요청이 "5분 넘는 미해결 이벤트"가 되어 background가 죽는다(실측 확인, `docs/ios-portability.md` §0 6차).
+
+- `{action: 'llm-request', requestId, kind, payload, settings}` → **즉시** `{accepted: true, requestId}` 응답. background는 fetch를 띄워놓고 채널을 바로 닫는다
+  - `kind`: `'translate' | 'filter' | 'brief'`. 프롬프트 조립은 background 유지(§7-①)
   - 이 메시지가 **background 기상 이벤트**를 겸한다
-- `{action: 'keepalive'}` → `{ok: true}` 즉시 응답. 부수효과(유휴 타이머 리셋)가 본체다
+- `{action: 'keepalive', requestId}` → `{ok: true, known: boolean, done: [...]}`
+  - `known: false`면 background가 그 사이 재기동돼 요청을 잃은 것 → content가 **그 그룹만 재시도**(세션은 유지)
+  - `done`은 아직 회수되지 않은 완료 결과 — 푸시가 유실됐을 때의 보조 경로
+
+**background → content** (`chrome.tabs.sendMessage`)
+
+- `{action: 'llm-result', requestId, ok, text, errName, errMessage}` — fetch가 끝나는 즉시 푸시(주 경로). 폴링만 쓰면 최대 핑 간격(10초)만큼 지연이 붙는다
 
 **content → popup** (`chrome.runtime.sendMessage`)
 
@@ -106,20 +114,29 @@ popup은 지금처럼 `sender.tab.id !== currentTabId`면 무시한다. 지금�
 ```js
 const KEEPALIVE_INTERVAL_MS = 10000; // 유휴 수명 25초의 절반 이하
 
+// ❌ 처음 설계 (결함) — 응답을 기다리므로 fetch가 도는 내내 메시지 채널이 열려 있다.
+//    그러면 요청 하나가 곧 '5분 넘는 미해결 이벤트'가 되어 background가 종료된다.
+//    return await chrome.runtime.sendMessage({ action: 'llm-request', ... });
+//
+// ✅ 고친 설계 — 위임과 결과 수령을 분리한다. 어떤 메시지도 fetch를 붙들지 않는다.
 async function callLlm(kind, payload, settings) {
   const requestId = newRequestId();
-  // 핑에 requestId를 실어 보낸다 — background가 '이 요청은 아직 필요한가'를
-  // 판정하는 근거가 된다(§7-② (c)). 핑이 끊기면 background가 스스로 abort.
-  const timer = setInterval(() => {
-    chrome.runtime.sendMessage({ action: 'keepalive', requestId }).catch(() => {});
-  }, KEEPALIVE_INTERVAL_MS);
-  try {
-    return await chrome.runtime.sendMessage({ action: 'llm-request', requestId, kind, payload, settings });
-  } finally {
-    clearInterval(timer);   // ← 이 finally가 불변식이다. 누락되면 핑이 영원히 남는다
-  }
+  // 1) 위임: background는 fetch를 띄우고 **즉시** 응답한다 → 채널이 바로 닫힌다
+  const ack = await chrome.runtime.sendMessage({
+    action: 'llm-request', requestId, kind, payload, settings,
+  });
+  if (!ack || !ack.accepted) throw new Error('요청 위임 실패');
+
+  // 2) 대기: 핑을 계속 보내며(=background를 살려두며) 결과가 오기를 기다린다.
+  //    결과는 background가 tabs.sendMessage로 푸시하고(주 경로),
+  //    핑 응답의 done 배열이 미회수분을 회수한다(보조 경로).
+  //    핑 응답이 이 requestId를 '모른다'고 하면 background가 재기동된 것 —
+  //    그 그룹만 재시도하면 되고 세션은 살아남는다.
+  return await awaitLlmResult(requestId);
 }
 ```
+
+> **2026-07-26 설계 수정**: 처음엔 `callLlm`이 `llm-request`의 응답을 `await`하는 형태였는데, 그러면 fetch가 도는 내내 메시지 채널이 열려 있어 **`start-translate`에서 막 제거한 "미해결 이벤트 5분 사망" 구조를 그대로 되살리는** 결함이었다. 위임(즉시 ack)과 결과 수령(푸시 + 핑 폴링)을 분리해 해결했다. 부수 효과로 `known: false` 신호를 통해 **background 재기동 시 그 그룹만 재시도**하는 복구 경로가 공짜로 생긴다.
 
 - **간격 10초 근거**: 실측 유휴 수명 하한이 25초이므로 그 절반 이하. 5초로 줄일 이유는 없고(실측에서 10초로 59초 요청이 버텼다), 20초는 하한에 너무 가깝다.
 - **`finally`에서 반드시 `clearInterval`** — `llmSemaphore`의 "fetch 한 번 = 슬롯 한 번, 반납은 무조건 finally"와 같은 성격의 불변식이다.
@@ -227,10 +244,14 @@ async function callLlm(kind, payload, settings) {
 | # | 내용 | 끝난 뒤 상태 | 검증 | 상태 |
 |---|---|---|---|---|
 | 1 | **keepalive/abort 메커니즘** — content의 `createKeepalive`+`callLlm`, background의 `inFlight` 맵·핑 수신·stale 청소 | 지금과 동일하게 동작 (아직 아무도 안 씀) | 동기 코어 단위테스트 14개 | ✅ 완료 |
-| 2 | **`llm-request` 프록시 + 필터·브리프 이전** | 두 단계만 새 경로, 번역은 옛 경로 | `test-page.html` 번역 + 필터 로그 | ⬜ |
+| 2 | ~~`llm-request` 프록시 + 필터·브리프 이전~~ → **세션 지속 keepalive + `contextCache` 영속화 + `persistent: false`** | iOS에서 실제 번역 동작 | macOS `test-page.html` ✅ / 아이폰 실기 ✅ | ✅ 완료 |
 | 3 | **번역 루프 이전** (`translateItems`+`requestGroups`+재시도) | 파이프라인 전체가 새 경로 | 세그먼트 수·소요시간 전후 비교 | ⬜ |
 | 4 | **세션 상태·진행률·취소 이전** (`translationState` 제거 포함) | background가 stateless 완성 | 진행률 11개 지점 픽스처, 취소·Undo 수동 | ⬜ |
 | 5 | **`persistent: false` 전환 + iOS 실기** | 이식 완료 | macOS 회귀 + 아이폰 E2E | ⬜ |
+
+> **2026-07-26 계획 변경 — 2단계를 "최소 변경으로 먼저 돌려보기"로 교체했다.** 원래 2단계(필터·브리프 이전)는 `persistent: true`를 유지하므로 **아이폰에서 확인할 게 아무것도 없었다** — 5단계까지 가야 처음으로 실기 검증이 가능한 구조였다. 대신 세션 지속 keepalive + `persistent: false`라는 훨씬 작은 변경으로 곧장 실기에 올렸고, **그것만으로 아이폰에서 실제 번역이 동작했다**(`docs/ios-portability.md` §0 5차).
+>
+> 따라서 **§2~§4(오케스트레이션 주도권 이전)는 iOS 이식의 필수 조건이 아니다.** 아래 3~5단계는 "필요해서 하는 일"에서 "견고성을 위해 선택할 수 있는 일"로 성격이 바뀌었다. 판단 기준은 §11.
 
 > 원래 1·2단계를 "keepalive 헬퍼"와 "`llm-request` 프록시 신설"로 나눴으나, **구현해보니 둘이 분리되지 않았다** — 핑의 `requestId`가 `llm-request`에서 나오므로 keepalive만 따로 만들면 검증할 대상이 없다. 그래서 1단계를 "메커니즘 전체(양쪽 배선 + 테스트)"로 묶고, 프록시는 첫 소비자(필터·브리프)와 함께 2단계로 내렸다. 프록시를 소비자 없이 만들면 end-to-end 검증이 불가능해 §8의 조건 3을 못 지킨다.
 
@@ -247,6 +268,20 @@ async function callLlm(kind, payload, settings) {
   - 진행률 11개 보고 지점의 문구·percent가 이동 후에도 동일한가 (`CLAUDE.md` 표를 그대로 픽스처로)
   - popup이 content script 무응답(`undefined`)을 "번역 불가 페이지"로 판별하는가
 - **수동 E2E**: `test-page.html`(http 서빙 필수) + iOS 실기. iOS는 §6의 비교 항목을 동일하게 확인
+
+## 11. 3~5단계를 계속할 것인가 (2026-07-26 이후 판단 기준)
+
+2단계만으로 iOS가 동작하므로, 나머지는 **필요가 아니라 선택**이다. 아래 중 하나라도 걸리면 진행할 근거가 된다.
+
+| 신호 | 의미 |
+|---|---|
+| ~~단일 요청 5분 초과가 죽는다~~ | ✅ **해소됨** (2026-07-26). 원인은 fetch 길이가 아니라 메시지 채널을 붙든 구조였고, 즉시 ack로 고친 뒤 **455초 요청 완주** 확인. 이 신호는 더 이상 3단계의 근거가 아니다 |
+| **화면 끄기·앱 전환 후 복귀 시 이어받기가 필요하다** | iOS가 Safari를 suspend하면 어떤 설계로도 진행은 못 하지만, 재설계는 **복귀 후 남은 그룹부터 이어 돌기**를 가능하게 한다. 현재는 세션이 깨진다 → 이게 지금 3단계의 **주된** 근거 |
+| 유휴 외의 이유로 background가 죽는 사례가 실제로 관측됨 | 메모리 압박·OS 종료 등. keepalive로는 못 막으므로 재개 가능한 구조가 필요 |
+| 큰 페이지에서 메모리 한도에 걸림 | §3. 세션을 잘게 쪼개 즉시 커밋하는 구조가 완화책 |
+| 전부 문제없음 | **3~5단계 보류.** 벤더 권장(종료 견디기·상태 영속화)에는 어긋나지만, 실측상 필요 없는 복잡도를 미리 지불하지 않는다 |
+
+보류하더라도 1단계의 `callLlm`/`inFlight` 배선은 남겨둔다 — 나중에 3단계를 시작할 때의 진입점이고, 지금도 죽은 코드일 뿐 해가 없다.
 
 ## 10. 범위 밖
 

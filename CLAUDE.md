@@ -9,7 +9,7 @@
 세 개의 실행 컨텍스트가 메시지로 통신한다. **이 구조는 우연이 아니라 Mixed Content 정책 때문에 강제된 것**이므로 되돌리면 안 됨 (아래 "왜 background page인가" 참고). 여기에 메시지 흐름 밖에 있는 네 번째 문서로 options 페이지가 있다 — storage에 쓰기만 하고 번역 파이프라인과 직접 통신하지 않음.
 
 ```
-popup (팝업, ephemeral)          background page (persistent)         content script (탭에 주입)
+popup (팝업, ephemeral)          background page (event page)         content script (탭에 주입)
 ─────────────────────           ──────────────────────────           ──────────────────────
 실행 표면만 담당.                 번역 오케스트레이션 전체 담당.          DOM 텍스트 추출/주입만 담당.
 실행용 설정 2개만 편집.            LLM 서버 API 호출 (fetch).           LLM 호출 안 함 (CSP로 막힘).
@@ -38,13 +38,13 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 
 `manifest.json`에서 `"background": {"scripts": ["background.js"]}`처럼 스크립트를 직접 지정하면 Safari가 감싸는 HTML 문서 없이 로드하는데, 이 경우 charset 선언할 곳이 없어서 Safari가 기본값(Western Latin-1)으로 해석 — 소스에 박혀있는 한국어 문자열이 전부 mojibake로 깨짐. 파일 자체는 UTF-8로 저장되어 있었음 (`file -I`로 확인).
 
-해결: `background.html`을 새로 만들어서 `<meta charset="UTF-8">` + `<script charset="utf-8" src="background.js">`로 감싸고, `manifest.json`을 `"background": {"page": "background.html", "persistent": true}`로 변경. (Apple Developer Forums thread #660798 참고)
+해결: `background.html`을 새로 만들어서 `<meta charset="UTF-8">` + `<script charset="utf-8" src="background.js">`로 감싸고, `manifest.json`을 `"background": {"page": "background.html"}`로 변경(당시엔 `persistent: true`였고, 지금은 `false`). (Apple Developer Forums thread #660798 참고)
 
 ## 파일별 책임
 
 | 파일 | 역할 |
 |---|---|
-| `manifest.json` | MV2. `background.page: "background.html"`, `persistent: true`. content_scripts는 모든 `http(s)://*/*`에 `document_idle`로 주입 |
+| `manifest.json` | MV2. `background.page: "background.html"`, **`persistent: false`**(2026-07-26, iOS 이식 2단계 — 아래 "비영속 background와 세션 keepalive" 참고). content_scripts는 모든 `http(s)://*/*`에 `document_idle`로 주입 |
 | `background.html` | `background.js`를 감싸는 얇은 wrapper (charset 고정용, 로직 없음) |
 | `background.js` | 번역 오케스트레이션 전체: 메시지 리스너, LLM 서버 API 호출, 번역 파싱, 언어 감지, 취소 처리 |
 | `popup/popup.html`, `popup.js`, `popup.css` | 실행 표면. 버튼 3개(Translate/Undo/Cancel), 진행률, 연결 상태, 원본 언어·번역 모드, 설정 페이지 열기 |
@@ -147,6 +147,20 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 - **`translateItems#requestGroups`의 워커는 슬롯을 직접 획득하지 않는다** — 슬롯 획득은 `callChatCompletions` 내부에서만 일어난다. 워커 풀이 바깥에서 한 번 더 슬롯을 잡으면 `maxConcurrentRequests: 1`에서 워커 자신이 쥔 슬롯을 기다리며 `callChatCompletions` 내부 획득이 영원히 못 깨는 데드락이 된다.
 - **`setLimit`은 세션 시작 시 갱신**: `handleStartTranslate()`가 `createSession()` 직후 `llmSemaphore.setLimit(effectiveMaxConcurrent(mergedSettings))`를 호출한다. 세마포어가 전역 싱글턴이고 설정도 전역 storage라, "마지막으로 시작된 세션의 설정값"이 곧 현재 한도가 된다 — 두 탭이 다른 `maxConcurrentRequests`로 번역을 시작하면 나중 시작한 쪽 값이 이긴다(둘 다 같은 storage를 저장/로드하므로 실제로는 거의 항상 같은 값).
 
+### 비영속 background와 세션 keepalive (iOS 이식 2단계 — **현재 활성**)
+
+2026-07-26에 `persistent: true` → **`false`**로 전환. iOS는 비영속을 요구하고, macOS도 같이 바꾼 이유는 **"background가 죽어서 생기는 버그"가 개발 머신에서 재현되게** 하기 위함이다(`true`로 두면 그 부류 버그가 아이폰에서만 터지고, 아이폰 디버깅은 재설치·7일 프로비저닝 만료 때문에 훨씬 비싸다).
+
+비영속 background는 **유휴 25~30초에 죽는다**(iOS 18.7 실측). 그리고 **진행 중인 `fetch`는 유휴 타이머를 리셋하지 않는다** — 반면 content script가 보내는 메시지는 리셋한다. 그래서:
+
+- `content.js#startSessionKeepalive()` / `stopSessionKeepalive()` — **`showProgress` ~ `hideProgress` 구간 내내** 10초마다 핑. 이 구간이 곧 세션 수명이라 오케스트레이션이 background에 남아있어도 죽지 않는다
+- **`hideProgress`는 `handleStartTranslate`의 `finally`에서 나간다** — 완료·에러·취소뿐 아니라 `try` 안의 조기 return(추출 실패, 필터 후 0건)까지 덮어야 핑이 확실히 멈춘다. 옛 코드처럼 done/catch 두 곳에만 두면 조기 return 시 핑이 영원히 돌고 진행률 바도 안 사라진다
+- 안전장치로 `SESSION_KEEPALIVE_MAX_MS`(30분) 상한 — `hideProgress`가 유실돼도 핑이 무한히 돌지 않게
+- **`contextCache`가 메모리 Map → `chrome.storage.local`로 이동**했다. 이 캐시는 세션과 세션 *사이*를 건너야 의미가 있는데(재번역 시 글로서리 드리프트 방지), 비영속에서는 그 사이에 background가 죽는다. 닫힌 탭 엔트리는 `sweepOnStartup()`이 함께 청소한다(영속이 됐으니 안 하면 계속 쌓임)
+- 반대로 **`inFlight` 맵은 메모리에 그대로 둔다** — fetch 수명 안에만 살면 되고, background가 죽으면 in-flight fetch도 함께 죽으므로 소실이 무해하다. 이 구분이 "무엇을 storage로 내리는가"의 기준이다
+
+이 단계는 **오케스트레이션을 옮기지 않고** 세션 keepalive만으로 iOS를 감당할 수 있는지 보는 최소 변경이다. 감당되면 재설계 스펙의 §2~§4(주도권 이전)는 불필요해지거나 연기된다. 판단 근거는 실기 결과.
+
 ### keepalive / in-flight 추적 (iOS 이식 1단계 — **아직 미사용 배선**)
 
 2026-07-26에 추가. **현재 파이프라인은 이 경로를 쓰지 않는다** — iOS 이식 재설계의 1단계로 메커니즘만 먼저 넣고 테스트로 박제한 것이다. 설계 전문은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`, 실측 근거는 `docs/ios-portability.md` §0.
@@ -244,10 +258,10 @@ translationState = {
 
 - **취소 완료 메시지가 에러 UI로 표시됨**: `'번역이 취소되었습니다.'`가 `action: 'error'` + 빨간 에러박스로 뜸. 사용자가 직접 취소한 건데 에러처럼 보임 — 별도 상태(success 스타일)로 분리하면 UX 개선됨
 - **Cancel 버튼에 중복클릭 방지 가드 없음**: `btnUndo`는 `disabled` 체크가 있는데 `btnCancel`은 없음. 기능적으로는 무해(background의 `cancelCurrentTranslation()`이 idempotent)하지만 스타일 불일치
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 20개, `test/background-logic.test.js` 80개, `test/options-logic.test.js` 18개, 총 163개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시), background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 2파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 23개, `test/background-logic.test.js` 84개, `test/options-logic.test.js` 18개, 총 170개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시), background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 2파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
-- **iPhone Safari로는 현재 구조 그대로 이식 불가**: `persistent: true` background page(iOS는 비영속 요구)와 로컬 네트워크 접근이 블로커. 타깃은 macOS Safari임. 조사 메모는 `docs/ios-portability.md` 참고 (실기 검증 전이라 추정 포함)
+- **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**
 
 ## 커밋 컨벤션
 
