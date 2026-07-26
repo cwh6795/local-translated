@@ -24,7 +24,7 @@
 
   <div class="status" id="status">
     <span class="status-dot" id="statusDot"></span>
-    <span class="status-text" id="statusText">LM Studio 확인 중...</span>
+    <span class="status-text" id="statusText">LLM 서버 확인 중...</span>
   </div>
 
   <hr class="divider">
@@ -50,68 +50,7 @@
     </select>
   </div>
 
-  <button class="btn-settings" id="btnSettings">⚙ Settings</button>
-
-  <div class="settings-panel" id="settingsPanel">
-    <h3>Settings</h3>
-    <div class="setting-group">
-      <label for="lmStudioUrl">LM Studio URL</label>
-      <input type="text" id="lmStudioUrl" placeholder="http://localhost:1234">
-    </div>
-    <div class="setting-group">
-      <label for="model">Model Name</label>
-      <input type="text" id="model" placeholder="qwen3:8b">
-    </div>
-    <div class="setting-group">
-      <label for="maxSegmentChars">Max Chars per Request (0=자동)</label>
-      <input type="number" id="maxSegmentChars" min="0" value="0" placeholder="0=기본 1500">
-      <span class="setting-hint">번역 단위 절단 한도이자 요청당 글자 예산 (하한 300)</span>
-    </div>
-    <div class="setting-group">
-      <label for="nodeFallback">
-        <input type="checkbox" id="nodeFallback" checked>
-        서식 실패 시 노드별 재번역 (링크/서식 보존)
-      </label>
-      <span class="setting-hint">끄면 실패한 단위는 서식 없는 평문으로 주입</span>
-    </div>
-    <div class="setting-group">
-      <label for="filterEnabled">
-        <input type="checkbox" id="filterEnabled" checked>
-        번역 전 전처리 (LLM 필터링)
-      </label>
-      <span class="setting-hint">JS 코드·마커·식별자 등 비번역 단위 제거 (모델과 동일, temp=0)</span>
-    </div>
-    <div class="setting-group">
-      <label for="contextEnabled">
-        <input type="checkbox" id="contextEnabled" checked>
-        문맥 주입 (문서 전역 컨텍스트)
-      </label>
-      <span class="setting-hint">시작 시 장르·톤·용어 글로서리 브리프를 1회 생성해 모든 요청에 주입</span>
-    </div>
-    <div class="setting-group">
-      <label for="maxConcurrentRequests">동시 요청 수 (기본 1)</label>
-      <input type="number" id="maxConcurrentRequests" min="1" max="16" value="1">
-      <span class="setting-hint">LM Studio 서버의 병렬 처리 설정과 맞출 것 — 서버가 순차 처리면 효과 없음</span>
-    </div>
-    <div class="setting-group">
-      <label for="maxTokens">Max Tokens (0=자동)</label>
-      <input type="number" id="maxTokens" min="0" value="0" placeholder="0=자동 계산">
-    </div>
-    <div class="setting-group">
-      <label for="apiTimeout">API Timeout ms (0=자동)</label>
-      <input type="number" id="apiTimeout" min="0" value="0" placeholder="0=자동 계산">
-    </div>
-    <div class="setting-group">
-      <label for="reasoningEffort">Reasoning Effort</label>
-      <select id="reasoningEffort">
-        <option value="none">Off</option>
-        <option value="low">Low</option>
-        <option value="medium">Medium</option>
-        <option value="high">High</option>
-      </select>
-    </div>
-    <button class="btn-save" id="btnSave">Save Settings</button>
-  </div>
+  <button class="btn-settings" id="btnSettings">⚙ 설정 열기</button>
 
   <div class="error-msg" id="errorMsg"></div>
 

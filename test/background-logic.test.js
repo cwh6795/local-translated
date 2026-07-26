@@ -554,17 +554,17 @@ test('buildSystemPrompt: 컨텍스트는 스타일 단락 뒤·포맷 규칙 앞
   assert.ok(p.includes('CRITICAL: You MUST return exactly 5 lines, indexed 0 through 4'));
 });
 
-test('배선: callLMStudioApi가 contextBlock을 받아 buildSystemPrompt로 조립', () => {
-  assert.ok(src.includes('function callLMStudioApi(texts, sourceLang, settings, session, contextBlock)'),
-    'callLMStudioApi 시그니처에 contextBlock');
+test('배선: callChatCompletions가 contextBlock을 받아 buildSystemPrompt로 조립', () => {
+  assert.ok(src.includes('function callChatCompletions(texts, sourceLang, settings, session, contextBlock)'),
+    'callChatCompletions 시그니처에 contextBlock');
   assert.ok(src.includes('buildSystemPrompt(sourceLangLabel, contextBlock, texts.length)'),
     '시스템 프롬프트가 buildSystemPrompt 호출로 조립');
 });
 
-test('배선: translateItems가 contextBlock을 받아 callLMStudioApi에 전달', () => {
+test('배선: translateItems가 contextBlock을 받아 callChatCompletions에 전달', () => {
   assert.ok(src.includes('function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock)'),
     'translateItems 시그니처에 contextBlock');
-  assert.ok(src.includes('callLMStudioApi(group.map((u) => u.text), effectiveLang, settings, session, contextBlock)'),
+  assert.ok(src.includes('callChatCompletions(group.map((u) => u.text), effectiveLang, settings, session, contextBlock)'),
     '그룹 요청에 contextBlock 전달');
 });
 
@@ -668,9 +668,9 @@ test('배선: 슬롯이 fetch를 감싸고 finally에서 반납, 타이머는 �
   const count = (s, sub) => s.split(sub).length - 1;
   assert.ok(src.includes('const llmSemaphore = createLlmSemaphore(1)'), '전역 세마포어 인스턴스');
   assert.strictEqual(count(src, 'const releaseSlot = await acquireLlmSlot()'), 3,
-    'callLMStudioApi·filterUnits·buildContextBlock 세 곳');
+    'callChatCompletions·filterUnits·buildContextBlock 세 곳');
   assert.strictEqual(count(src, 'releaseSlot();'), 3, '반납 호출 수 일치 — 전부 finally 안');
-  for (const fnName of ['async function callLMStudioApi', 'async function filterUnits', 'async function buildContextBlock']) {
+  for (const fnName of ['async function callChatCompletions', 'async function filterUnits', 'async function buildContextBlock']) {
     const start = src.indexOf(fnName);
     const fn = src.slice(start, src.indexOf('\n}', start));
     const iAcq = fn.indexOf('await acquireLlmSlot()');
@@ -698,6 +698,52 @@ test('배선: filterUnits allSettled 병렬 + handleStartTranslate setLimit', ()
   assert.ok(fn.includes('runFilterGroup(group, g)'), '그룹 인덱스 캡처 — 완료 순서 무관 병합');
   assert.ok(!fn.includes('for (let g = 0; g < groups.length; g++)'), '순차 for 루프 제거');
   assert.ok(src.includes('llmSemaphore.setLimit(effectiveMaxConcurrent(mergedSettings))'), '세션 시작 시 한도 갱신');
+});
+
+// ── 설정 리네임 마이그레이션 (lmStudioUrl → serverUrl) ───
+
+test('normalizeSettings: 옛 lmStudioUrl 값을 serverUrl로 승계', () => {
+  const { normalizeSettings } = load(['normalizeSettings']);
+  const s = normalizeSettings({ lmStudioUrl: 'http://192.168.0.5:8000', model: 'q' });
+  assert.strictEqual(s.serverUrl, 'http://192.168.0.5:8000', '리네임 전 저장값이 살아남아야 함');
+  assert.strictEqual(s.model, 'q', '다른 키는 그대로');
+});
+
+test('normalizeSettings: 결과에 옛 키가 남지 않음 (첫 저장 시 storage에서 소멸)', () => {
+  const { normalizeSettings } = load(['normalizeSettings']);
+  const s = normalizeSettings({ lmStudioUrl: 'http://a:1' });
+  assert.ok(!('lmStudioUrl' in s), 'lmStudioUrl 키가 제거돼야 함');
+});
+
+test('normalizeSettings: serverUrl이 이미 있으면 옛 키는 무시', () => {
+  const { normalizeSettings } = load(['normalizeSettings']);
+  const s = normalizeSettings({ serverUrl: 'http://new:2', lmStudioUrl: 'http://old:1' });
+  assert.strictEqual(s.serverUrl, 'http://new:2', '다운그레이드 후 재업그레이드에서 옛 값이 새 값을 덮지 않도록');
+});
+
+test('normalizeSettings: 옛 키가 문자열이 아니거나 입력이 비어도 안전', () => {
+  const { normalizeSettings } = load(['normalizeSettings']);
+  assert.strictEqual(normalizeSettings({ lmStudioUrl: 1234 }).serverUrl, undefined, '문자열 아닌 값은 승계 안 함');
+  assert.strictEqual(normalizeSettings(null).serverUrl, undefined, 'null 입력에 throw하지 않음');
+  assert.strictEqual(normalizeSettings({ serverUrl: 'http://x:1' }).serverUrl, 'http://x:1', '옛 키 없는 정상 입력');
+});
+
+test('배선: settings 읽기 경로가 normalizeSettings를 거침', () => {
+  assert.ok(src.includes('settings = normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}) })'),
+    'loadSettings가 정규화를 거쳐야 옛 키가 승계됨');
+  assert.ok(src.includes('const mergedSettings = normalizeSettings({ ...settings, ...incomingSettings })'),
+    'popup이 보낸 부분 설정과 병합할 때도 정규화');
+  assert.ok(!src.includes('settings.lmStudioUrl'), 'background 어디에도 옛 키 소비가 남으면 안 됨');
+  assert.ok(src.includes('settings.serverUrl.replace'), 'API 호출은 serverUrl을 씀');
+});
+
+test('배선: handleStartTranslate가 세션마다 설정을 재로드', () => {
+  const start = src.indexOf('async function handleStartTranslate(');
+  const fn = src.slice(start, src.indexOf('\n}', start));
+  assert.ok(fn.includes('await loadSettings()'),
+    'popup이 실행용 일부만 보내므로, 옵션 페이지에서 바뀐 설정은 여기서만 신선해짐');
+  assert.ok(fn.indexOf('await loadSettings()') < fn.indexOf('const mergedSettings'),
+    '재로드는 병합보다 먼저');
 });
 
 // ── 실행 ─────────────────────────────────────────────────

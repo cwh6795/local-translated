@@ -1,18 +1,23 @@
 /**
- * popup.js — 컨트롤 패널 (UI만 담당)
+ * popup.js — 컨트롤 패널 (실행 표면만 담당)
  *
- * - 설정 읽기/저장 (chrome.storage.local)
  * - 번역 버튼 클릭 → background script에 start-translate 메시지 전송
  * - progress / done / error / undone 메시지 수신 (background script에서)
- * - 연결 상태 체크
+ * - LLM 서버 연결 상태 체크 (serverUrl은 읽기만 — 편집은 options 페이지)
+ * - 실행용 설정 2개(sourceLang/translationMode)만 편집·저장
  * - Undo 버튼 영속성 / 진행 중 표시 (get-session-state 질의)
+ *
+ * 서버·튜닝 설정 9개는 options/options.html로 분리됨 (2026-07-26).
+ * background는 세션 시작마다 storage에서 설정을 재로드하므로,
+ * 팝업이 start-translate에 실어 보내는 건 위 실행용 2개면 충분하다.
  *
  * NOTE: 디버깅 로그는 background.js로 옮김. popup은 transient하므로
  * persistent console에서 로그를 확인할 수 있어야 함.
  */
 
+// options.js / background.js의 DEFAULT_SETTINGS와 키·값이 정확히 일치해야 함
 const DEFAULT_SETTINGS = {
-  lmStudioUrl: 'http://localhost:1234',
+  serverUrl: 'http://localhost:1234',
   model: 'qwen3:8b',
   maxSegmentChars: 0,
   nodeFallback: true,
@@ -40,18 +45,6 @@ const statusText = $('#statusText');
 const sourceLang = $('#sourceLang');
 const translationMode = $('#translationMode');
 const btnSettings = $('#btnSettings');
-const settingsPanel = $('#settingsPanel');
-const lmStudioUrl = $('#lmStudioUrl');
-const model = $('#model');
-const maxSegmentChars = $('#maxSegmentChars');
-const nodeFallback = $('#nodeFallback');
-const filterEnabled = $('#filterEnabled');
-const contextEnabled = $('#contextEnabled');
-const maxConcurrentRequests = $('#maxConcurrentRequests');
-const maxTokens = $('#maxTokens');
-const apiTimeout = $('#apiTimeout');
-const reasoningEffort = $('#reasoningEffort');
-const btnSave = $('#btnSave');
 const errorMsg = $('#errorMsg');
 
 let settings = { ...DEFAULT_SETTINGS };
@@ -60,8 +53,8 @@ let settings = { ...DEFAULT_SETTINGS };
 
 console.log('[LM Translate Popup] init');
 let currentTabId = null;
-loadSettings();
-checkConnection();
+loadSettings();       // 연결 확인은 설정 로드 후 — 그전엔 serverUrl이 기본값이라 엉뚱한 서버를 찌름
+setupStorageSync();
 chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
   currentTabId = tabs[0] ? tabs[0].id : null;
   restoreSessionState();
@@ -94,59 +87,71 @@ function restoreSessionState() {
 
 function loadSettings() {
   chrome.storage.local.get('settings', (data) => {
-    if (data.settings) {
-      settings = { ...DEFAULT_SETTINGS, ...data.settings };
-    }
-    lmStudioUrl.value = settings.lmStudioUrl;
-    model.value = settings.model;
-    maxSegmentChars.value = settings.maxSegmentChars ?? 0;
-    nodeFallback.checked = settings.nodeFallback !== false;
-    filterEnabled.checked = settings.filterEnabled !== false;
-    contextEnabled.checked = settings.contextEnabled !== false;
-    maxConcurrentRequests.value = settings.maxConcurrentRequests ?? 1;
-    maxTokens.value = settings.maxTokens ?? 0;
-    apiTimeout.value = settings.apiTimeout ?? 0;
-    sourceLang.value = settings.sourceLang || 'auto';
-    translationMode.value = settings.translationMode || 'batch';
-    reasoningEffort.value = settings.reasoningEffort || 'none';
+    settings = normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}) });
+    applySettingsToForm(settings);
+    checkConnection();
   });
 }
 
-function saveSettings() {
-  settings.lmStudioUrl = lmStudioUrl.value.trim() || DEFAULT_SETTINGS.lmStudioUrl;
-  settings.model = model.value.trim() || DEFAULT_SETTINGS.model;
-  settings.maxSegmentChars = parseInt(maxSegmentChars.value) || 0;
-  settings.nodeFallback = nodeFallback.checked;
-  settings.filterEnabled = filterEnabled.checked;
-  settings.contextEnabled = contextEnabled.checked;
-  settings.maxConcurrentRequests = parseInt(maxConcurrentRequests.value) || 1;
-  settings.sourceLang = sourceLang.value;
-  settings.translationMode = translationMode.value;
-  settings.maxTokens = parseInt(maxTokens.value) || 0;
-  settings.apiTimeout = parseInt(apiTimeout.value) || 0;
-  settings.reasoningEffort = reasoningEffort.value || 'none';
+// 옛 키 승계 전용 순수 함수 — lmStudioUrl → serverUrl (2026-07-26 백엔드 중립 리네임).
+// background.js/options.js/content.js에 같은 형태로 중복 존재 (모듈 시스템 없음)
+function normalizeSettings(raw) {
+  const s = { ...(raw || {}) };
+  if (s.serverUrl === undefined && typeof s.lmStudioUrl === 'string') {
+    s.serverUrl = s.lmStudioUrl;
+  }
+  delete s.lmStudioUrl;
+  return s;
+}
 
-  chrome.storage.local.set({ settings }, () => {
-    if (chrome.runtime.lastError) {
-      showStatus('Settings save FAILED');
-      return;
-    }
-    showStatus('Settings saved');
-    setTimeout(() => hideStatus(), 2000);
+// 팝업이 편집하는 건 실행용 2개뿐 — 나머지는 options 페이지 소관이라 폼이 없다
+function applySettingsToForm(s) {
+  sourceLang.value = s.sourceLang || 'auto';
+  translationMode.value = s.translationMode || 'batch';
+}
+
+// 부분 갱신 — options 페이지도 같은 storage 키를 쓰므로 팝업이 들고 있는 스냅샷을
+// 통째로 저장하면 그 사이 저장된 다른 페이지의 변경이 소실된다 (읽은 뒤 patch만 얹음)
+let settingsWriteChain = Promise.resolve();
+function writeSettings(patch, done) {
+  settingsWriteChain = settingsWriteChain.then(() => new Promise((resolve) => {
+    chrome.storage.local.get('settings', (data) => {
+      const merged = normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}), ...patch });
+      chrome.storage.local.set({ settings: merged }, () => {
+        settings = merged;
+        if (done) done(chrome.runtime.lastError);
+        resolve();
+      });
+    });
+  }));
+  return settingsWriteChain;
+}
+
+// options 페이지·다른 창의 변경을 반영. sourceLang/translationMode는 양쪽에 노출되므로
+// 동기화하지 않으면 두 화면에 서로 다른 값이 동시에 보인다.
+// serverUrl이 바뀌면 상태 표시줄이 옛 서버 기준으로 남으므로 연결도 다시 확인
+function setupStorageSync() {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !changes.settings) return;
+    const next = normalizeSettings({ ...DEFAULT_SETTINGS, ...(changes.settings.newValue || {}) });
+    const urlChanged = next.serverUrl !== settings.serverUrl;
+    settings = next;
+    applySettingsToForm(next);
+    if (urlChanged) checkConnection();
   });
 }
 
 // ── 연결 상태 체크 (popup에서 직접 fetch) ────────────────
 
 async function checkConnection() {
-  setStatus('checking', 'LM Studio 확인 중...');
+  setStatus('checking', 'LLM 서버 확인 중...');
 
   const timeout = setTimeout(() => {
-    setStatus('disconnected', 'LM Studio 연결 실패');
+    setStatus('disconnected', '연결 실패 — LLM 서버에 닿지 않음');
   }, 10000);
 
   try {
-    const url = settings.lmStudioUrl.replace(/\/$/, '');
+    const url = settings.serverUrl.replace(/\/$/, '');
     const apiUrl = `${url}/v1/models`;
 
     const response = await fetch(apiUrl, { method: 'GET' });
@@ -158,11 +163,21 @@ async function checkConnection() {
     await response.json();
 
     clearTimeout(timeout);
-    setStatus('connected', `LM Studio 연결됨 (${settings.lmStudioUrl})`);
+    setStatus('connected', `연결됨 (${formatServerHost(settings.serverUrl)})`);
 
   } catch (err) {
     clearTimeout(timeout);
-    setStatus('disconnected', 'LM Studio 연결 실패');
+    setStatus('disconnected', '연결 실패 — LLM 서버에 닿지 않음');
+  }
+}
+
+// 상태 표시줄엔 제품명 대신 실제 호스트를 보여준다 — 백엔드가 무엇이든 문구가 틀리지 않고,
+// 여러 서버를 오갈 때 지금 어디에 붙었는지가 바로 보임. 파싱 실패 시 원문 그대로
+function formatServerHost(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
   }
 }
 
@@ -204,7 +219,7 @@ btnTranslate.addEventListener('click', () => {
   chrome.runtime.sendMessage({
     action: 'start-translate',
     tabId: currentTabId,
-    settings: { ...settings },
+    settings: { sourceLang: settings.sourceLang, translationMode: settings.translationMode },
   });
 });
 
@@ -226,16 +241,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     case 'status':
       if (message.connected) {
-        setStatus('connected', `LM Studio 연결됨 (${message.url})`);
+        setStatus('connected', `연결됨 (${formatServerHost(message.url)})`);
       } else {
-        setStatus('disconnected', 'LM Studio 연결 끊김');
+        setStatus('disconnected', 'LLM 서버 연결 끊김');
       }
       break;
 
     case 'done':
       resetToIdle();
       btnUndo.style.display = '';
-      // 진행률 줄을 숨기지 않고 완료 문구로 바꿔 남김 — 상태 표시줄은 LM Studio 연결 상태 전용으로 유지.
+      // 진행률 줄을 숨기지 않고 완료 문구로 바꿔 남김 — 상태 표시줄은 LLM 서버 연결 상태 전용으로 유지.
       // Undo/재번역/페이지 이동 전까지 유지되고, 팝업을 닫았다 열어도 restoreSessionState가 복원
       showDoneProgress(message.text);
       break;
@@ -307,18 +322,18 @@ btnUndo.addEventListener('click', () => {
   }
 });
 
+// 옵션 페이지는 확장 자신의 탭으로 연다 — Safari에서 runtime.openOptionsPage()는
+// 동작이 불확실해 tabs.create + getURL이 확실한 경로 (options_ui 선언은 Safari
+// 확장 관리 UI의 진입점 용도로 매니페스트에 따로 두었음)
 btnSettings.addEventListener('click', () => {
-  settingsPanel.classList.toggle('open');
+  chrome.tabs.create({ url: chrome.runtime.getURL('options/options.html') });
+  window.close();
 });
 
-btnSave.addEventListener('click', saveSettings);
-
 sourceLang.addEventListener('change', () => {
-  settings.sourceLang = sourceLang.value;
-  chrome.storage.local.set({ settings });
+  writeSettings({ sourceLang: sourceLang.value });
 });
 
 translationMode.addEventListener('change', () => {
-  settings.translationMode = translationMode.value;
-  chrome.storage.local.set({ settings });
+  writeSettings({ translationMode: translationMode.value });
 });

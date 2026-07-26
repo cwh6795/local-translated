@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "name": "Local Translate - Korean",
   "version": "1.0.0",
-  "description": "Translate web pages to Korean using local LM Studio — no cloud API needed",
+  "description": "Translate web pages to Korean using a local LLM server — no cloud API needed",
   "permissions": [
     "activeTab",
     "storage"
@@ -10,6 +10,10 @@
   "background": {
     "page": "background.html",
     "persistent": true
+  },
+  "options_ui": {
+    "page": "options/options.html",
+    "open_in_tab": true
   },
   "browser_action": {
     "default_popup": "popup/popup.html",

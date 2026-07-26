@@ -2,7 +2,7 @@
  * content.js — 핵심 번역 로직
  *
  * - DOM 탐색: script/style/input/pre/code 등 제외, 가시 텍스트만 추출
- * - 텍스트 배치 결합 → background script가 LM Studio API 호출
+ * - 텍스트 배치 결합 → background script가 LLM 서버 API 호출
  * - DOM 주입: textNode.textContent 교체, translatedNodes(WeakSet)에 노드 실체 기록
  * - Undo: 원문 복원 + WeakSet에서 제거 (재번역 대상 복귀)
  * - MutationObserver: SPA/무한스크롤 대응
@@ -41,8 +41,10 @@ const INLINE_TAGS = new Set([
 
 // ── 상태 ─────────────────────────────────────────────────
 
+// content script가 실제로 소비하는 설정은 maxSegmentChars 하나뿐 (getMaxSegmentChars).
+// 나머지 키는 storage에서 그대로 들어와 보관만 됨
 let settings = {
-  lmStudioUrl: 'http://localhost:1234',
+  serverUrl: 'http://localhost:1234',
   model: 'qwen3:8b',
   sourceLang: 'auto',
 };
@@ -103,12 +105,21 @@ function updateProgressBar(percent, text) {
 function loadSettings() {
   return new Promise((resolve) => {
     chrome.storage.local.get('settings', (data) => {
-      if (data.settings) {
-        settings = { ...settings, ...data.settings };
-      }
+      settings = normalizeSettings({ ...settings, ...(data.settings || {}) });
       resolve();
     });
   });
+}
+
+// 옛 키 승계 전용 순수 함수 — lmStudioUrl → serverUrl (2026-07-26 백엔드 중립 리네임).
+// background.js/popup.js/options.js에 같은 형태로 중복 존재 (모듈 시스템 없음)
+function normalizeSettings(raw) {
+  const s = { ...(raw || {}) };
+  if (s.serverUrl === undefined && typeof s.lmStudioUrl === 'string') {
+    s.serverUrl = s.lmStudioUrl;
+  }
+  delete s.lmStudioUrl;
+  return s;
 }
 
 // ── 블록 단위 추출: 분류/묶음 (순수 로직 — 판정 주입 가능) ──

@@ -1,21 +1,26 @@
 # Local Translate - Korean (Safari Web Extension)
 
-로컬 LM Studio(또는 향후 vLLM/Ollama)에 돌아가는 LLM으로 웹페이지를 한국어로 번역하는 Safari Web Extension. 클라우드 API 없음 — 전부 로컬 추론 서버(`http://localhost:1234` 기본값)에 직접 요청.
+로컬 LLM 서버(LM Studio, 향후 vLLM/Ollama)로 웹페이지를 한국어로 번역하는 Safari Web Extension. 클라우드 API 없음 — 전부 로컬 추론 서버(`http://localhost:1234` 기본값)에 직접 요청.
 
 요구사항 원문은 `REQUIREMENTS.md` 참고. 이 문서는 "지금 코드가 실제로 어떻게 동작하는지 + 왜 이렇게 됐는지"를 정리한 것.
 
 ## 아키텍처
 
-세 개의 실행 컨텍스트가 메시지로 통신한다. **이 구조는 우연이 아니라 Mixed Content 정책 때문에 강제된 것**이므로 되돌리면 안 됨 (아래 "왜 background page인가" 참고).
+세 개의 실행 컨텍스트가 메시지로 통신한다. **이 구조는 우연이 아니라 Mixed Content 정책 때문에 강제된 것**이므로 되돌리면 안 됨 (아래 "왜 background page인가" 참고). 여기에 메시지 흐름 밖에 있는 네 번째 문서로 options 페이지가 있다 — storage에 쓰기만 하고 번역 파이프라인과 직접 통신하지 않음.
 
 ```
 popup (팝업, ephemeral)          background page (persistent)         content script (탭에 주입)
 ─────────────────────           ──────────────────────────           ──────────────────────
-UI만 담당.                       번역 오케스트레이션 전체 담당.          DOM 텍스트 추출/주입만 담당.
-설정 읽기/저장.                   LM Studio API 호출 (fetch).           LLM 호출 안 함 (CSP로 막힘).
+실행 표면만 담당.                 번역 오케스트레이션 전체 담당.          DOM 텍스트 추출/주입만 담당.
+실행용 설정 2개만 편집.            LLM 서버 API 호출 (fetch).           LLM 호출 안 함 (CSP로 막힘).
 연결 상태 체크(fetch 직접).       AbortController로 취소 처리.
 버튼 클릭 → runtime.sendMessage  chrome.tabs.sendMessage로            chrome.runtime.sendMessage로
   로 background에 위임             content script에 지시                 popup에 진행상황 보고
+
+options 페이지 (확장 자신의 탭)
+──────────────────────────
+설정 11개 전부 편집 → chrome.storage.local
+메시지 안 주고받음. background가 세션 시작 시 storage에서 읽어감
 ```
 
 - `popup.js → background.js`: `chrome.runtime.sendMessage()`
@@ -25,7 +30,7 @@ UI만 담당.                       번역 오케스트레이션 전체 담당. 
 
 ### 왜 background page인가 (Mixed Content)
 
-원래는 content script가 직접 LM Studio를 호출하려 했으나, HTTPS 페이지에서 `fetch('http://localhost:1234/...')`가 브라우저의 Mixed Content 정책으로 차단됨 (사이트 CSP 헤더가 아니라 브라우저 자체 보안 정책 — 어떤 사이트 CSP를 풀어도 못 고침). content script는 호스팅 페이지의 보안 컨텍스트를 그대로 물려받기 때문.
+원래는 content script가 직접 LLM 서버를 호출하려 했으나, HTTPS 페이지에서 `fetch('http://localhost:1234/...')`가 브라우저의 Mixed Content 정책으로 차단됨 (사이트 CSP 헤더가 아니라 브라우저 자체 보안 정책 — 어떤 사이트 CSP를 풀어도 못 고침). content script는 호스팅 페이지의 보안 컨텍스트를 그대로 물려받기 때문.
 
 popup/background 페이지는 확장 프로그램의 privileged origin에서 실행되므로 이 제약을 받지 않음. 그래서 번역 오케스트레이션 전체를 `background.js`(persistent background page)로 옮김. popup은 닫히면 JS 컨텍스트가 통째로 사라지는 ephemeral 문서라 오케스트레이션을 맡길 수 없었음.
 
@@ -41,8 +46,9 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 |---|---|
 | `manifest.json` | MV2. `background.page: "background.html"`, `persistent: true`. content_scripts는 모든 `http(s)://*/*`에 `document_idle`로 주입 |
 | `background.html` | `background.js`를 감싸는 얇은 wrapper (charset 고정용, 로직 없음) |
-| `background.js` | 번역 오케스트레이션 전체: 메시지 리스너, LM Studio API 호출, 번역 파싱, 언어 감지, 취소 처리 |
-| `popup/popup.html`, `popup.js`, `popup.css` | UI만. 설정 폼, 상태 표시, 버튼 3개(Translate/Undo/Cancel) |
+| `background.js` | 번역 오케스트레이션 전체: 메시지 리스너, LLM 서버 API 호출, 번역 파싱, 언어 감지, 취소 처리 |
+| `popup/popup.html`, `popup.js`, `popup.css` | 실행 표면. 버튼 3개(Translate/Undo/Cancel), 진행률, 연결 상태, 원본 언어·번역 모드, 설정 페이지 열기 |
+| `options/options.html`, `options.js`, `options.css` | 설정 전용 페이지(2026-07-26 분리). 2열 마스터-디테일 4섹션, 설정 11개 편집, Save 버튼 없이 즉시 저장. 설계 근거는 `docs/superpowers/specs/2026-07-26-options-page-design.md` |
 | `content.js`, `content.css` | 블록 단위 추출/직렬화/절단·마커 주입·Undo(주 경로) + 텍스트 노드 추출(TreeWalker, 폴백 경로), 페이지 하단 progress bar |
 | `test-page.html` | 수동 테스트용 로컬 픽스처 페이지 |
 
@@ -89,7 +95,7 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
    - **full**: 전체 단위를 한 그룹으로 묶어 한 번에 요청 (`packUnits` 안 씀)
    - **그룹 요청은 `requestGroups()`의 워커 풀이 처리** — 워커 수 = `Math.min(effectiveMaxConcurrent(settings), groups.length)`, 각 워커는 `aborted` 플래그를 확인하며 `groups` 배열에서 다음 그룹을 커서(`next`)로 집어 순서 없이 병렬 소진. 실제 서버로 나가는 동시 요청 총량은 워커 수와 무관하게 전역 세마포어 `llmSemaphore`가 최종 보장(탭 수와도 무관, 아래 "동시 요청 세마포어" 참고). 그룹 하나가 확정 실패하면(`firstError` 기록) `aborted = true`로 새 그룹 착수만 막고, 이미 착수한 워커들은 완주시킨 뒤 `Promise.all` 완료 후 `firstError`를 rethrow — "그룹 실패 = 세션 실패" 의미론은 유지하되 진행 중이던 요청을 강제로 끊지는 않음. progress 보고는 완료 순서 기준(`doneGroups`, `done`)이라 병렬 완료 순서가 뒤섞여도 percent는 단조 증가만 함(먼저 끝난 그룹이 먼저 반영)
    - 두 모드 모두 응답에서 `id`가 없거나 빈 줄로 번역된 항목은 **누락**으로 집계 → 누락분만 모아 `packUnits`로 재패킹해 **1회만** 재요청(이 재요청도 같은 워커 풀 경유). 이 재요청은 내부적으로 `requestGroups(..., 'retry')`로 실행되는데, progress 보고 가드가 `phase === 'main' && !silent`라서 **retry phase는 `silent` 값과 무관하게 항상 보고가 생략됨**(phase 불일치 때문). `silent: true` 인자는 별도 용도로, invalid 단위 회복 라운드(§8)가 실패 세그먼트를 위해 `translateItems`를 다시 호출할 때 **그 두 번째 호출 자신의 main phase** 진행률 보고를 끄는 데 쓰임(메인 진행률 바가 0→100%로 두 번 도는 것 방지). 재시도 후에도 없는 id는 원문 유지로 넘어감. **full 모드에서 인덱스 하나만 누락돼도 전체를 batch로 처음부터 다시 돌리던 예전 방식은 폐지** — 아래 "알려진 이슈" 참고
-5. `background.js#callLMStudioApi()` — LM Studio `/v1/chat/completions` 호출. 번호 매긴 라인 포맷(`0: text\n1: text...`) 유지 — 시스템 프롬프트에 마커(`<a0>`/`<code1/>`) 보존 규칙이 추가됨 (아래 "시스템 프롬프트 설계" 참고)
+5. `background.js#callChatCompletions()` — LLM 서버의 OpenAI 호환 `/v1/chat/completions` 호출. 번호 매긴 라인 포맷(`0: text\n1: text...`) 유지 — 시스템 프롬프트에 마커(`<a0>`/`<code1/>`) 보존 규칙이 추가됨 (아래 "시스템 프롬프트 설계" 참고)
 6. `background.js#parseLineTranslations()` — 응답을 라인 파싱, 누락 인덱스 수집. markdown 코드펜스(` ``` `) 자동 제거. 로직은 이전과 동일
 7. `content.js#injectUnit()` — 단위 하나를 검증 후 원자적으로 교체:
    - `parseMarkerString()`으로 응답을 트리로 파싱 → `validateAgainstMarkers()`로 단위의 기대 마커(직렬화 시 기록) 대비 번호별 정확히 1회·kind 일치 검증. 실패하면 `'invalid'` 반환, **DOM은 전혀 건드리지 않음**
@@ -129,16 +135,16 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 - 스킵되는 단계는 문구도 안 뜬다(필터 off, 문맥 off, `contextCache` 히트로 브리프 생략). 이땐 직전 단계 문구가 다음 단계 진입까지 유지되지만, 모든 단계가 시작 시점 보고를 하므로 침묵 구간이 한 단계를 넘지 않음
 - 세션 시작 직후(`createSession`)의 `session.progress`는 `{percent: 0, text: ''}`인데, popup은 `text`가 비면 `'번역 중...'` 폴백을 쓴다(`popup.js#restoreSessionState`). 첫 시작 보고가 즉시 나가므로 이 폴백은 사실상 안 보임
 - **완료 문구만 `reportProgress`를 안 거친다** — 세션이 이미 끝나 `session.progress`가 무의미하고(`finally`에서 `sessions.delete`), 영속 복원은 `translationState`의 done 엔트리가 담당하기 때문. popup의 `done` 핸들러가 `showDoneProgress(message.text)`로 진행률 줄을 **숨기지 않고** 문구만 교체한다(바는 100%로 채운 채). 소요시간은 `createSession`의 `startedAt` 기준이라 추출·전처리·분석·번역·주입 전부 포함 — 사용자가 버튼 누르고 기다린 시간과 일치. 1초 미만도 `Math.max(1, …)`로 `1초`로 표시
-- 완료 문구가 사라지는 시점: Undo(`undone` → background가 done 엔트리 삭제, popup이 진행률 줄 숨김) / 재번역 시작 / 페이지 이동·탭 닫힘(`cleanupTab`) / 에러·취소. 상태 표시줄(`statusText`)은 건드리지 않으므로 LM Studio 연결 상태 표시와 충돌하지 않는다
+- 완료 문구가 사라지는 시점: Undo(`undone` → background가 done 엔트리 삭제, popup이 진행률 줄 숨김) / 재번역 시작 / 페이지 이동·탭 닫힘(`cleanupTab`) / 에러·취소. 상태 표시줄(`statusText`)은 건드리지 않으므로 LLM 서버 연결 상태 표시와 충돌하지 않는다
 
 ### 동시 요청 세마포어 (`llmSemaphore`)
 
-2026-07-20에 도입. LM Studio로 나가는 **모든** fetch(번역 그룹·필터 그룹·브리프)가 공유하는 전역 슬롯 풀 — 탭(세션) 수와 무관하게 서버로 나가는 동시 요청 총량을 한도로 제한한다. `createLlmSemaphore(initialLimit)`이 코어를 만들고, `const llmSemaphore = createLlmSemaphore(1)` 전역 인스턴스 하나를 모든 fetch 지점이 공유한다.
+2026-07-20에 도입. LLM 서버로 나가는 **모든** fetch(번역 그룹·필터 그룹·브리프)가 공유하는 전역 슬롯 풀 — 탭(세션) 수와 무관하게 서버로 나가는 동시 요청 총량을 한도로 제한한다. `createLlmSemaphore(initialLimit)`이 코어를 만들고, `const llmSemaphore = createLlmSemaphore(1)` 전역 인스턴스 하나를 모든 fetch 지점이 공유한다.
 
 - **콜백 동기 코어**: `acquire(cb)`는 슬롯이 비어있으면 `cb(release)`를 그 자리에서 동기 호출한다. 프로미스나 타이머를 안 거치는 순수 동기 상태 전이라서, 이 프로젝트의 테스트 하니스(node 없이 macOS 내장 JavaScriptCore를 `osascript -l JavaScript`로 돌리는 동기 러너)로 그대로 검증 가능하다는 게 이 형태를 고른 이유. 호출부는 `acquireLlmSlot()` 프로미스 래퍼(`new Promise((resolve) => llmSemaphore.acquire(resolve))`)로 감싸 `await`로 쓴다. FIFO 대기열(`waiters`)이라 먼저 `acquire`한 쪽이 먼저 슬롯을 받는다. `setLimit(n)`은 상향 시 대기자를 즉시 깨우고, 하향 시엔 이미 잡힌 슬롯을 강제 회수하지 않고 새 배정만 축소한다. `release()`는 중복 호출 방어(내부 `released` 플래그)가 있어 이중 반납으로 한도를 초과 실행하는 사고를 막는다.
-- **슬롯 적용 3곳**: `callLMStudioApi`의 retry 루프 안 fetch(시도마다 매번 재획득), `filterUnits#runFilterGroup`의 fetch, `buildContextBlock`의 브리프 fetch. **fetch 한 번 = 슬롯 한 번, 반납은 무조건 `finally`** — 이 불변식이 깨지면(에러 경로에서 반납 누락 등) 한도가 영구히 줄어드는 슬롯 누수가 생긴다.
+- **슬롯 적용 3곳**: `callChatCompletions`의 retry 루프 안 fetch(시도마다 매번 재획득), `filterUnits#runFilterGroup`의 fetch, `buildContextBlock`의 브리프 fetch. **fetch 한 번 = 슬롯 한 번, 반납은 무조건 `finally`** — 이 불변식이 깨지면(에러 경로에서 반납 누락 등) 한도가 영구히 줄어드는 슬롯 누수가 생긴다.
 - **타이머는 슬롯 확보 후 시작**: 세 지점 모두 `await acquireLlmSlot()`으로 슬롯을 받은 다음에야 `setTimeout(() => controller.abort(), timeout)`을 건다. 세마포어 대기 시간이 타임아웃에 포함되면 `maxConcurrentRequests: 1`(순차) 상태에서 뒤쪽 그룹이 앞 그룹 처리를 기다리는 동안 자기 타임아웃 시계가 이미 돌고 있었던 셈이 되어, 차례가 오기도 전에 타임아웃으로 죽는 오판이 생긴다.
-- **`translateItems#requestGroups`의 워커는 슬롯을 직접 획득하지 않는다** — 슬롯 획득은 `callLMStudioApi` 내부에서만 일어난다. 워커 풀이 바깥에서 한 번 더 슬롯을 잡으면 `maxConcurrentRequests: 1`에서 워커 자신이 쥔 슬롯을 기다리며 `callLMStudioApi` 내부 획득이 영원히 못 깨는 데드락이 된다.
+- **`translateItems#requestGroups`의 워커는 슬롯을 직접 획득하지 않는다** — 슬롯 획득은 `callChatCompletions` 내부에서만 일어난다. 워커 풀이 바깥에서 한 번 더 슬롯을 잡으면 `maxConcurrentRequests: 1`에서 워커 자신이 쥔 슬롯을 기다리며 `callChatCompletions` 내부 획득이 영원히 못 깨는 데드락이 된다.
 - **`setLimit`은 세션 시작 시 갱신**: `handleStartTranslate()`가 `createSession()` 직후 `llmSemaphore.setLimit(effectiveMaxConcurrent(mergedSettings))`를 호출한다. 세마포어가 전역 싱글턴이고 설정도 전역 storage라, "마지막으로 시작된 세션의 설정값"이 곧 현재 한도가 된다 — 두 탭이 다른 `maxConcurrentRequests`로 번역을 시작하면 나중 시작한 쪽 값이 이긴다(둘 다 같은 storage를 저장/로드하므로 실제로는 거의 항상 같은 값).
 
 ### 시스템 프롬프트 설계 (중요 — 건드릴 때 주의)
@@ -158,7 +164,7 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 
 ```js
 {
-  lmStudioUrl: 'http://localhost:1234',
+  serverUrl: 'http://localhost:1234',   // 옛 키 lmStudioUrl은 normalizeSettings()가 승계
   model: 'qwen3:8b',
   sourceLang: 'auto',        // 'auto'|'en'|'ja'|'zh'|'de'|'fr'|'es'
   translationMode: 'batch',  // 'batch'|'full'
@@ -179,6 +185,19 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 - **LM Studio는 현재 이 필드를 안정적으로 지원 안 함** (공식 문서 미기재, gpt-oss 한정 지원도 API 값이 무시되고 UI 설정값이 우선되는 미해결 버그 있음 — `lmstudio-bug-tracker#988`). 지금 당장은 켜도 눈에 띄는 효과가 없을 수 있음. vLLM/Ollama로 백엔드를 바꾸면 그때부터 제대로 작동하는 "미래 배선"으로 넣어둔 것.
 - Gemma 4는 아예 다른 메커니즘(`<|think|>` 토큰을 system 프롬프트 맨 앞에 직접 삽입 — JSON 파라미터 아님)이라 `reasoning_effort`로 커버 안 됨. 아직 미구현.
 
+### 설정 읽기/쓰기 규약 (writer가 둘 — 어기면 조용한 데이터 손실)
+
+설정 편집 표면이 popup 하나였을 땐 "열 때 로드한 스냅샷을 통째로 저장"이 안전했지만, options 페이지가 두 번째 writer가 되면서 깨졌다. 지금 지켜야 하는 것:
+
+1. **쓰기는 반드시 `writeSettings(patch)`** (popup·options 각각에 같은 형태로 존재) — `get` → 병합 → `set`. 전체 객체를 통째로 쓰면 그 사이 다른 페이지가 저장한 변경이 소실된다. 같은 페이지 내 연속 저장은 `settingsWriteChain` promise 체인으로 직렬화(`updateTranslationState()`와 같은 패턴)
+2. **읽기는 반드시 `normalizeSettings()`를 거침** — 옛 `lmStudioUrl` → `serverUrl` 승계 지점. popup/options/background/content **네 곳 모두**에 같은 형태로 중복 존재(모듈 시스템 없음). 하나라도 빠지면 그 컨텍스트만 기본 주소로 되돌아간다. `serverUrl`이 이미 있으면 옛 키는 무시하고, 결과에서 옛 키를 지우므로 첫 저장 때 storage에서 자연 소멸
+3. **background는 세션 시작마다 `await loadSettings()`** (`handleStartTranslate` 진입) — popup이 `start-translate`에 싣는 건 `{sourceLang, translationMode}`뿐이라, options에서 바뀐 서버·튜닝 설정은 이 재로드로만 신선해진다. **기동 시 1회 로드에만 의존하던 옛 구조는 popup이 매번 전체 설정을 보내서 가려져 있던 버그** — 팝업에서 항목을 뺀 지금은 재로드가 유일한 신선도 보장 수단이다
+4. **`DEFAULT_SETTINGS`는 popup/options/background 3곳에 중복** — 키·값이 정확히 일치해야 하고, 이건 `test/options-logic.test.js`가 파일에서 리터럴을 뽑아 비교해 강제한다(content.js는 `maxSegmentChars`만 소비하는 부분 기본값이라 비교 대상 아님). 통합한다면 `DEFAULT_SETTINGS` + `normalizeSettings` + `writeSettings` 셋을 한 모듈로
+
+화면 동기화는 위와 **별개 축**이다. `chrome.storage.onChanged`로 popup·options가 서로의 변경을 폼에 반영한다 — `sourceLang`/`translationMode`가 양쪽에 노출되므로 없으면 두 화면에 다른 값이 동시에 보인다. options는 편집 중(`document.activeElement`) 입력을 갱신에서 제외해 커서가 튀지 않게 하고, popup은 `serverUrl`이 바뀌면 `checkConnection()`을 다시 돌린다(상태 표시줄이 옛 서버 기준으로 남지 않도록). Safari에서 이 이벤트가 안 와도 저장값·번역 동작은 1~3이 독립적으로 보장한다 — **화면 동기화에 정합성을 의존하지 말 것**.
+
+옵션 페이지는 `chrome.tabs.create({url: chrome.runtime.getURL('options/options.html')})`로 연다. `chrome.runtime.openOptionsPage()`는 Safari에서 동작이 불확실해 쓰지 않는다 — 매니페스트의 `options_ui` 선언은 Safari 확장 관리 UI의 진입점 용도.
+
 ## 상태 관리 (탭별 세션)
 
 background 메모리의 `sessions` Map(tabId → `{abortController, cancelled, progress, startedAt}`)이 진행 중 세션의 진실의 원천. UI 영속 상태는 `chrome.storage.local`의 단일 키
@@ -195,7 +214,7 @@ translationState = {
 
 - `start-translate` → `createSession(tabId)`. 같은 탭 이중 시작(`sessions.has(tabId)`)은 `action: 'error'`로 거부
 - `cancel-translate {tabId}` → `cancelSession(tabId)`: `cancelled = true` 세운 뒤 `.abort()` — **의도적 중단은 반드시 cancelled를 먼저 세움** (타임아웃과 구분하는 유일한 수단; 옛 "전역 abortController가 null이면 취소" 트릭은 폐지)
-- 취소 판별은 `err.name === 'AbortError' && session.cancelled` — `handleStartTranslate`의 catch, `filterUnits`의 catch(fail-open 예외로 전파), `buildContextBlock`의 catch(동일), `callLMStudioApi`의 retry 탈출 네 곳에서 이 조건으로 판별
+- 취소 판별은 `err.name === 'AbortError' && session.cancelled` — `handleStartTranslate`의 catch, `filterUnits`의 catch(fail-open 예외로 전파), `buildContextBlock`의 catch(동일), `callChatCompletions`의 retry 탈출 네 곳에서 이 조건으로 판별
 - 탭 닫힘/이동 정리(`cleanupTab()`)도 `cancelSession()`을 통해 `cancelled = true`를 세움 — retry 없이 즉시 종료됨(의도)
 - 타임아웃용 로컬 `AbortController`와 세션의 `abortController.signal`은 `combineSignals()`로 결합해서 `fetch`에 전달 (기존과 동일)
 - `combineSignals()`는 `AbortSignal.any()` 우선 사용, 미지원 구버전 Safari는 `addEventListener` → 그것도 안 되면 50ms `setInterval` 폴링까지 단계적 폴백
@@ -211,7 +230,7 @@ translationState = {
 
 - **취소 완료 메시지가 에러 UI로 표시됨**: `'번역이 취소되었습니다.'`가 `action: 'error'` + 빨간 에러박스로 뜸. 사용자가 직접 취소한 건데 에러처럼 보임 — 별도 상태(success 스타일)로 분리하면 UX 개선됨
 - **Cancel 버튼에 중복클릭 방지 가드 없음**: `btnUndo`는 `disabled` 체크가 있는데 `btnCancel`은 없음. 기능적으로는 무해(background의 `cancelCurrentTranslation()`이 idempotent)하지만 스타일 불일치
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 세 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 14개, `test/background-logic.test.js` 58개, 총 117개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시), background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사 포함)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 14개, `test/background-logic.test.js` 70개, `test/options-logic.test.js` 16개, 총 145개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시), background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 설정 재로드·리네임 마이그레이션 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari로는 현재 구조 그대로 이식 불가**: `persistent: true` background page(iOS는 비영속 요구)와 로컬 네트워크 접근이 블로커. 타깃은 macOS Safari임. 조사 메모는 `docs/ios-portability.md` 참고 (실기 검증 전이라 추정 포함)
 
@@ -223,6 +242,6 @@ translationState = {
 Fix: cancel short-circuits retry loop, add AbortSignal.any Safari fallback; tune prompt for natural translation
 
 background:
-- callLMStudioApi: 사용자 취소(AbortError) 감지 시 retry 루프 즉시 탈출
+- callChatCompletions: 사용자 취소(AbortError) 감지 시 retry 루프 즉시 탈출
 - combineSignals(): AbortSignal.any 미지원 구버전 Safari 대응 폴백
 ```

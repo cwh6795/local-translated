@@ -2,7 +2,7 @@
  * background.js — 번역 오케스트레이션 (persistent background page)
  *
  * - popup에서 'start-translate' 수신 → 번역 파이프라인 실행
- * - 오케스트레이션: extract-nodes → callLMStudioApi → parseLineTranslations → inject-translations
+ * - 오케스트레이션: extract-nodes → callChatCompletions → parseLineTranslations → inject-translations
  * - progress/done/error 메시지를 popup으로 전송
  * - 탭별 sessions Map(메모리) + translationState(storage) — Undo/Cancel 버튼 영속성 지원
  */
@@ -16,8 +16,10 @@ const CONFIG = {
 
 // ── 상태 ─────────────────────────────────────────────────
 
-let settings = {
-  lmStudioUrl: 'http://localhost:1234',
+// 설정 기본값 — popup.js / options.js의 DEFAULT_SETTINGS와 키·값이 정확히 일치해야 함
+// (모듈 시스템이 없어 중복 배치. 통합한다면 normalizeSettings와 한 덩어리로)
+const DEFAULT_SETTINGS = {
+  serverUrl: 'http://localhost:1234',
   model: 'qwen3:8b',
   sourceLang: 'auto',
   translationMode: 'batch',
@@ -31,6 +33,8 @@ let settings = {
   maxConcurrentRequests: 1,
 };
 
+let settings = { ...DEFAULT_SETTINGS };
+
 // ── 탭별 번역 세션 ───────────────────────────────────────
 // AbortController는 직렬화 불가 → 메모리 Map. UI 상태는 팝업 재오픈에도 보여야 함 → storage.
 // Map에 존재한다 = 그 탭에서 번역 진행 중.
@@ -43,7 +47,7 @@ const sessions = new Map(); // tabId → { abortController, cancelled, progress:
 const contextCache = new Map(); // tabId → { url, block }
 
 // ── 전역 LLM 요청 세마포어 ───────────────────────────────
-// LM Studio로 나가는 모든 fetch(번역 그룹·필터 그룹·브리프)의 동시 실행 총량을 제한 —
+// LLM 서버로 나가는 모든 fetch(번역 그룹·필터 그룹·브리프)의 동시 실행 총량을 제한 —
 // 탭(세션) 수와 무관한 전역 예산. 기본 1 = FIFO 순차라 기존 동작과 동등, 서버의 병렬
 // 처리 설정과 맞출 때만 올리는 opt-in (maxConcurrentRequests 설정).
 // acquire(cb)는 슬롯 확보 시점에 cb(release)를 동기 호출 — 프로미스·타이머 없는 순수
@@ -189,26 +193,23 @@ sweepOnStartup();
 function loadSettings() {
   return new Promise((resolve) => {
     chrome.storage.local.get('settings', (data) => {
-      if (data.settings) {
-        settings = {
-          lmStudioUrl: 'http://localhost:1234',
-          model: 'qwen3:8b',
-          sourceLang: 'auto',
-          translationMode: 'batch',
-          maxTokens: 0,
-          apiTimeout: 0,
-          reasoningEffort: 'none',
-          maxSegmentChars: 0,
-          nodeFallback: true,
-          filterEnabled: true,
-          contextEnabled: true,
-          maxConcurrentRequests: 1,
-          ...data.settings,
-        };
-      }
+      settings = normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}) });
       resolve();
     });
   });
+}
+
+// 옛 키 승계 전용 순수 함수 — lmStudioUrl → serverUrl (2026-07-26 백엔드 중립 리네임).
+// settings를 읽는 모든 컨텍스트(popup/options/background/content)에 같은 형태로 존재.
+// serverUrl이 이미 있으면 옛 키는 무시 — 다운그레이드 후 재업그레이드에서 옛 값이 새 값을
+// 덮어쓰지 않도록. 쓰기 경로가 이 결과를 저장하므로 옛 키는 첫 저장 시 storage에서 소멸
+function normalizeSettings(raw) {
+  const s = { ...(raw || {}) };
+  if (s.serverUrl === undefined && typeof s.lmStudioUrl === 'string') {
+    s.serverUrl = s.lmStudioUrl;
+  }
+  delete s.lmStudioUrl;
+  return s;
 }
 
 // ── 메시지 리스너 ────────────────────────────────────────
@@ -252,8 +253,12 @@ async function handleStartTranslate(tabId, incomingSettings) {
   }
   const session = createSession(tabId);
 
+  // 세션 시작마다 storage에서 재로드 — popup은 실행용 일부(sourceLang/translationMode)만
+  // 보내므로, 옵션 페이지에서 바뀐 서버·튜닝 설정은 여기서만 신선해진다
+  await loadSettings();
+
   // 설정 병합 (incoming은 부분 설정일 수 있음)
-  const mergedSettings = { ...settings, ...incomingSettings };
+  const mergedSettings = normalizeSettings({ ...settings, ...incomingSettings });
 
   // 전역 세마포어 한도 갱신 — 설정은 전역 storage라 마지막 시작 세션 값이 곧 현재 설정값
   llmSemaphore.setLimit(effectiveMaxConcurrent(mergedSettings));
@@ -538,7 +543,7 @@ Respond with EXACTLY one line per unit:
 
 Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
 
-    const url = settings.lmStudioUrl.replace(/\/$/, '');
+    const url = settings.serverUrl.replace(/\/$/, '');
     const body = {
       model: settings.model,
       messages: [{ role: 'user', content: prompt }],
@@ -821,7 +826,7 @@ Glossary:
 
 List up to 15 key terms in the Glossary that must be translated consistently across the document. If there are none, omit the Glossary section. Keep every value short — no explanations, no parentheses.`;
 
-    const url = settings.lmStudioUrl.replace(/\/$/, '');
+    const url = settings.serverUrl.replace(/\/$/, '');
     const body = {
       model: settings.model,
       messages: [{ role: 'user', content: prompt }],
@@ -942,7 +947,7 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
     async function runGroup(group) {
       let rawResponse;
       try {
-        rawResponse = await callLMStudioApi(group.map((u) => u.text), effectiveLang, settings, session, contextBlock);
+        rawResponse = await callChatCompletions(group.map((u) => u.text), effectiveLang, settings, session, contextBlock);
       } catch (err) {
         if (!firstError) firstError = err;
         aborted = true;
@@ -989,10 +994,10 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
   return translations;
 }
 
-// ── LM Studio API 호출 ──────────────────────────────────
+// ── LLM 서버 API 호출 ──────────────────────────────────
 
-async function callLMStudioApi(texts, sourceLang, settings, session, contextBlock) {
-  const url = settings.lmStudioUrl.replace(/\/$/, '');
+async function callChatCompletions(texts, sourceLang, settings, session, contextBlock) {
+  const url = settings.serverUrl.replace(/\/$/, '');
   const apiUrl = `${url}/v1/chat/completions`;
 
   const sourceLangLabel =
@@ -1095,8 +1100,8 @@ async function callLMStudioApi(texts, sourceLang, settings, session, contextBloc
       const isTimeout = isAbort && !isUserCancel;
       const isCORS = err.message.includes('CORS') || err.message.includes('NetworkError') ||
                      err.message.includes('Load failed') || err.message.includes('blocked');
-      const hint = isTimeout ? ' (타임아웃 — LM Studio 응답이 너무 느림)' :
-                   isCORS ? ' (CORS — LM Studio 설정에서 "Allow all origins" 체크)' : '';
+      const hint = isTimeout ? ' (타임아웃 — LLM 서버 응답이 너무 느림)' :
+                   isCORS ? ' (CORS — LLM 서버에서 교차 출처 요청 허용 필요. LM Studio는 "Allow all origins")' : '';
       console.error(`[LM Translate Background] attempt ${attempt} FAILED:${hint}`, err.name, err.message);
       lastError = err;
       if (attempt < CONFIG.API_RETRIES) {

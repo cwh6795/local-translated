@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Local Translate 설정</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="layout">
+    <nav class="sidebar">
+      <h1>🌐 Local Translate</h1>
+      <ul class="nav-list">
+        <li><button class="nav-item" data-section="translation">번역</button></li>
+        <li><button class="nav-item" data-section="server">서버</button></li>
+        <li><button class="nav-item" data-section="quality">번역 품질</button></li>
+        <li><button class="nav-item" data-section="performance">성능</button></li>
+      </ul>
+    </nav>
+
+    <main class="content">
+      <div class="save-toast" id="saveToast">저장됨 ✓</div>
+
+      <!-- 번역 -->
+      <section class="panel" id="panel-translation" hidden>
+        <h2>번역</h2>
+        <p class="panel-desc">팝업에서도 바꿀 수 있는 항목입니다. 한쪽에서 바꾸면 다른 쪽에도 즉시 반영됩니다.</p>
+
+        <div class="field">
+          <label for="sourceLang">원본 언어</label>
+          <select id="sourceLang">
+            <option value="auto">자동 감지</option>
+            <option value="en">영어</option>
+            <option value="ja">일본어</option>
+            <option value="zh">중국어</option>
+            <option value="de">독일어</option>
+            <option value="fr">프랑스어</option>
+            <option value="es">스페인어</option>
+          </select>
+          <span class="hint">자동 감지는 페이지 첫 단위의 문자 종류 비율로 판정합니다.</span>
+        </div>
+
+        <div class="field">
+          <label for="translationMode">번역 모드</label>
+          <select id="translationMode">
+            <option value="batch">Batch — 빠름, 요청당 글자 예산으로 나눠 보냄</option>
+            <option value="full">Full — 느림, 페이지 전체를 한 번에 보냄</option>
+          </select>
+          <span class="hint">Full은 문맥이 가장 넓지만 항목이 많으면 작은 모델에서 누락이 늘어납니다.</span>
+        </div>
+      </section>
+
+      <!-- 서버 -->
+      <section class="panel" id="panel-server" hidden>
+        <h2>서버</h2>
+        <p class="panel-desc">번역은 전적으로 이 로컬 서버에서 처리됩니다. 클라우드 API는 쓰지 않습니다.</p>
+
+        <div class="field">
+          <label for="serverUrl">서버 주소</label>
+          <input type="text" id="serverUrl" placeholder="http://localhost:1234" spellcheck="false">
+          <span class="hint">로컬 LLM 서버 주소 (LM Studio, vLLM, Ollama 등). OpenAI 호환 <code>/v1</code> 엔드포인트를 제공해야 합니다.</span>
+        </div>
+
+        <div class="field">
+          <label for="model">모델</label>
+          <input type="text" id="model" placeholder="qwen3:8b" spellcheck="false">
+          <span class="hint">서버에 로드된 모델 이름.</span>
+        </div>
+      </section>
+
+      <!-- 번역 품질 -->
+      <section class="panel" id="panel-quality" hidden>
+        <h2>번역 품질</h2>
+        <p class="panel-desc">번역 결과의 자연스러움과 서식 보존에 영향을 주는 항목입니다.</p>
+
+        <div class="field">
+          <label for="maxSegmentChars">요청당 글자 예산</label>
+          <input type="number" id="maxSegmentChars" min="0" placeholder="0 = 기본 1500">
+          <span class="hint">번역 단위 절단 한도이자 한 요청에 채우는 글자 예산입니다. 0이면 1500, 하한은 300으로 클램프됩니다.</span>
+        </div>
+
+        <div class="field checkbox-field">
+          <label for="nodeFallback">
+            <input type="checkbox" id="nodeFallback">
+            <span>서식 실패 시 노드별 재번역</span>
+          </label>
+          <span class="hint">모델이 서식 마커를 망가뜨린 단위를 텍스트 노드 단위로 다시 번역해 링크·굵게 등을 살립니다. 끄면 해당 단위는 서식 없는 평문으로 주입됩니다.</span>
+        </div>
+
+        <div class="field checkbox-field">
+          <label for="filterEnabled">
+            <input type="checkbox" id="filterEnabled">
+            <span>번역 전 전처리 (LLM 필터링)</span>
+          </label>
+          <span class="hint">JS 코드·식별자처럼 번역할 필요 없는 단위를 같은 모델에게 YES/NO로 물어 걸러냅니다. LLM 왕복이 한 번 더 돌기 때문에 큰 페이지에서는 시간이 늘어날 수 있습니다.</span>
+        </div>
+
+        <div class="field checkbox-field">
+          <label for="contextEnabled">
+            <input type="checkbox" id="contextEnabled">
+            <span>문맥 주입 (문서 전역 컨텍스트)</span>
+          </label>
+          <span class="hint">페이지 시작 시 장르·톤·용어 글로서리 브리프를 1회 만들어 모든 요청에 함께 보냅니다. 문서 전체에서 용어 번역이 일관되게 유지됩니다.</span>
+        </div>
+      </section>
+
+      <!-- 성능 -->
+      <section class="panel" id="panel-performance" hidden>
+        <h2>성능</h2>
+        <p class="panel-desc">서버 처리 능력에 맞춰 조정하세요. 기본값은 어떤 서버에서도 안전한 값입니다.</p>
+
+        <div class="field">
+          <label for="maxConcurrentRequests">동시 요청 수</label>
+          <input type="number" id="maxConcurrentRequests" min="1" max="16">
+          <span class="hint">LLM 서버의 병렬 처리 설정과 맞추세요 — 서버가 순차 처리라면 올려도 효과가 없습니다. 1~16, 기본 1.</span>
+        </div>
+
+        <div class="field">
+          <label for="maxTokens">Max Tokens</label>
+          <input type="number" id="maxTokens" min="0" placeholder="0 = 자동 계산">
+          <span class="hint">0이면 요청 글자 수에 따라 자동 계산합니다.</span>
+        </div>
+
+        <div class="field">
+          <label for="apiTimeout">API 타임아웃 (ms)</label>
+          <input type="number" id="apiTimeout" min="0" placeholder="0 = 자동 계산">
+          <span class="hint">0이면 요청 글자 수에 따라 자동 계산합니다 (최대 10분).</span>
+        </div>
+
+        <div class="field">
+          <label for="reasoningEffort">Reasoning Effort</label>
+          <select id="reasoningEffort">
+            <option value="none">끔</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+          </select>
+          <span class="hint">OpenAI 표준 <code>reasoning_effort</code> 필드를 그대로 전달합니다. vLLM·Ollama는 서버가 알아서 변환하지만, LM Studio는 아직 안정적으로 지원하지 않습니다.</span>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="options.js"></script>
+</body>
+</html>

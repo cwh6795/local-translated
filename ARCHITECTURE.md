@@ -7,9 +7,13 @@ manifest.json          # Extension manifest (MV2, persistent background)
 background.html        # persistent background page 진입점
 background.js          # 번역 오케스트레이션 — API 호출, 배치 처리, 상태 관리
 popup/
-  popup.html           # 툴바 팝업 UI
-  popup.js             # 팝업 UI 로직 (메시징, 상태 표시, 설정)
+  popup.html           # 툴바 팝업 UI (실행 표면 — 번역/취소/Undo, 상태, 언어·모드)
+  popup.js             # 팝업 UI 로직 (메시징, 상태 표시)
   popup.css            # 팝업 스타일
+options/
+  options.html         # 설정 전용 페이지 (2열 마스터-디테일, 확장 자신의 탭에서 열림)
+  options.js           # 설정 폼 로드/저장(부분 갱신), 섹션 라우팅, storage 동기화
+  options.css          # 설정 페이지 스타일
 content.js             # DOM 조작 — 텍스트 추출/주입, undo, progress bar
 content.css            # 콘텐츠 스크립트용 스타일 (페이지 progress bar)
 icons/icon*.png        # 익스텐션 아이콘
@@ -43,7 +47,7 @@ icons/icon*.png        # 익스텐션 아이콘
 │  │  Background (persistent)                  │           │
 │  │  • start-translate 수신                   │           │
 │  │  • extract-units → content script         │           │
-│  │  • callLMStudioApi → fetch()              │           │
+│  │  • callChatCompletions → fetch()              │           │
 │  │  • parseLineTranslations → 라인 파싱      │           │
 │  │  • inject-units → content script          │           │
 │  │  • progress/done/error → popup (tabId 포함)│           │
@@ -52,7 +56,7 @@ icons/icon*.png        # 익스텐션 아이콘
 │  └──────────────────────────────────────────┘           │
 │                                                         │
 │  ┌──────────────────────────────────────────┐           │
-│  │         LM Studio (localhost:1234)        │           │
+│  │      LLM 서버 (localhost:1234)            │           │
 │  │     POST /v1/chat/completions            │           │
 │  └──────────────────────────────────────────┘           │
 └─────────────────────────────────────────────────────────┘
@@ -64,7 +68,7 @@ icons/icon*.png        # 익스텐션 아이콘
 - **Popup은 컨트롤 패널** — 버튼 클릭, 설정, 진행률/상태 피드백
 - **Background ↔ Popup** — `chrome.runtime.sendMessage()` (단방향 push)
 - **Background ↔ Content** — `chrome.tabs.sendMessage()` (양방향, sendResponse 지원)
-- **Content ↔ LM Studio** — ❌ 안 함. Background가 fetch() 호출 (CORS, 팝업 생명주기 문제 해결)
+- **Content ↔ LLM 서버** — ❌ 안 함. Background가 fetch() 호출 (CORS, 팝업 생명주기 문제 해결)
 - **chrome.storage.local** — 상태 지속성 (translationState, settings). 진행 중 세션의 진실의 원천은 background 메모리의 `sessions` Map(탭별) — storage는 UI 영속용 미러
 
 ---
@@ -110,7 +114,7 @@ icons/icon*.png        # 익스텐션 아이콘
 
 | key | value | 설명 |
 |-----|-------|------|
-| `settings` | `{ lmStudioUrl, model, sourceLang, translationMode, maxTokens, apiTimeout, reasoningEffort, maxSegmentChars, nodeFallback, filterEnabled, contextEnabled, maxConcurrentRequests }` | 사용자 설정 |
+| `settings` | `{ serverUrl, model, sourceLang, translationMode, maxTokens, apiTimeout, reasoningEffort, maxSegmentChars, nodeFallback, filterEnabled, contextEnabled, maxConcurrentRequests }` | 사용자 설정 |
 | `translationState` | `{ "<tabId>": { status: 'inProgress' } \| { status: 'done', segments, elapsedSec } }` | 탭별 UI 영속 상태. 엔트리가 객체인 이유는 완료 문구(세그먼트 수+소요시간)를 팝업 재오픈 후에도 복원하기 위함 — 읽을 땐 항상 `entryStatus(entry)`를 거칠 것(옛 버전이 저장한 문자열 엔트리도 마이그레이션 없이 읽히는 지점, 이 경우 소요시간이 없어 진행률 줄 없이 Undo 버튼만 복원). **background만 접근**(popup은 `get-session-state` 질의), 쓰기는 `updateTranslationState()`로 직렬화. 진행 중 세션 자체(AbortController 등)의 진실의 원천은 background 메모리의 `sessions` Map — 이 키는 미러일 뿐. 옛 단일 슬롯 키 `translationInProgress`/`translationDone`은 폐지(기동 시 청소만 함) |
 
 ---
@@ -206,7 +210,7 @@ start-translate 수신
            │
            ▼
 ┌─────────────────────────────┐
-│  callLMStudioApi             │  POST /v1/chat/completions
+│  callChatCompletions             │  POST /v1/chat/completions
 │  워커 풀로 그룹 병렬 호출     │  system: 번역 프롬프트 +
 │  (워커 수 =                  │  reasoning_effort 지원
 │   effectiveMaxConcurrent,   │  timeout 자동 계산 +
@@ -367,12 +371,12 @@ function detectLanguage(text) {
 
 ---
 
-## 8. LM Studio API 호출
+## 8. LLM 서버 API 호출
 
 ### 요청 형식
 
 ```
-POST {lmStudioUrl}/v1/chat/completions
+POST {serverUrl}/v1/chat/completions
 Content-Type: application/json
 
 {
@@ -422,7 +426,7 @@ Content-Type: application/json
 
 ### 동시 요청 세마포어 (`llmSemaphore`)
 
-LM Studio로 나가는 모든 fetch(번역 그룹·필터 그룹·브리프)가 공유하는 전역 슬롯 풀. 탭(세션) 수와 무관하게 서버로 나가는 동시 요청 총량을 한도로 제한한다.
+LLM 서버로 나가는 모든 fetch(번역 그룹·필터 그룹·브리프)가 공유하는 전역 슬롯 풀. 탭(세션) 수와 무관하게 서버로 나가는 동시 요청 총량을 한도로 제한한다.
 
 ```
 createLlmSemaphore(initialLimit)
@@ -437,7 +441,7 @@ const llmSemaphore = createLlmSemaphore(1)   ← 전역 싱글턴
 acquireLlmSlot()  =  new Promise(r => llmSemaphore.acquire(r))
     │
     ▼  슬롯 적용 3곳 (fetch 한 번 = 슬롯 한 번, 반납은 무조건 finally)
-    ├─ callLMStudioApi   — retry 루프 안, 시도마다 재획득
+    ├─ callChatCompletions   — retry 루프 안, 시도마다 재획득
     ├─ filterUnits#runFilterGroup — 그룹마다 획득
     └─ buildContextBlock — 브리프 fetch 1회
     │
@@ -447,7 +451,7 @@ acquireLlmSlot()  =  new Promise(r => llmSemaphore.acquire(r))
 ```
 
 - `setLimit(n)`: 상향 시 대기자 즉시 깨움, 하향 시 새 배정만 축소(이미 잡힌 슬롯은 자연 반납). `handleStartTranslate()`가 세션 생성 직후 `llmSemaphore.setLimit(effectiveMaxConcurrent(mergedSettings))`로 갱신 — 전역 싱글턴 + 전역 storage 설정이라 마지막 시작 세션 값이 현재 한도가 됨
-- `translateItems#requestGroups`의 워커 풀은 슬롯을 직접 획득하지 않음 — 슬롯 획득은 `callLMStudioApi` 내부에서만 일어남(워커가 바깥에서 한 번 더 잡으면 `maxConcurrentRequests: 1`에서 데드락)
+- `translateItems#requestGroups`의 워커 풀은 슬롯을 직접 획득하지 않음 — 슬롯 획득은 `callChatCompletions` 내부에서만 일어남(워커가 바깥에서 한 번 더 잡으면 `maxConcurrentRequests: 1`에서 데드락)
 - `release()`는 중복 호출 방어(내부 플래그) — 이중 반납으로 한도 초과 실행되는 사고 방지
 - `effectiveMaxConcurrent(settings)`: 0 이하/미설정 → 1, 상한 16
 
@@ -481,43 +485,43 @@ cancel-translate({tabId}) → cancelSession(tabId)
 
 ---
 
-## 9. Popup UI 레이아웃
+## 9. UI 레이아웃 (popup + options)
+
+팝업은 **실행 표면**, 설정은 **별도 페이지**로 분리됨 (2026-07-26). 설계 근거는
+`docs/superpowers/specs/2026-07-26-options-page-design.md`.
 
 ```
-┌──────────────────────────┐
-│  🌐 Local Translate       │
-├──────────────────────────┤
-│  [Translate to Korean]    │  ← 메인 버튼 (80% 너비)
-│  [↩ Undo Translation]     │  ← 완료 후 표시 (80%)
-│  [✕ Cancel Translation]   │  ← 번역 중 표시 (80%, 빨강)
-│                           │
-│  ████░░ 60%               │  ← 진행률 바 + 문구
-│  60% — 번역 중… (3/8)      │     (번역 중 / 완료 후 표시)
-│                           │
-│  🤖 LM Studio: ● 연결됨    │  ← 상태 (초록/빨강)
-│                           │
+┌──────────────────────────┐        options/options.html (일반 탭)
+│  🌐 Local Translate       │        ┌────────────┬──────────────────────────┐
+├──────────────────────────┤        │ Local Tr…  │  서버                     │
+│  [Translate to Korean]    │        │            │                          │
+│  [↩ Undo Translation]     │        │  번역      │  서버 주소                │
+│  [✕ Cancel Translation]   │        │▶ 서버      │  [http://localhost:1234] │
+│                           │        │  번역 품질 │  로컬 LLM 서버 주소…      │
+│  ████░░ 60%               │        │  성능      │                          │
+│  60% — 번역 중… (3/8)      │        │            │  모델                     │
+│                           │        │            │  [qwen3:8b]              │
+│  ● 연결됨 (localhost:1234) │        │            │              저장됨 ✓     │
+│                           │        └────────────┴──────────────────────────┘
 │  ─────────────────────    │
-│  Source: [English ▼]      │  ← 언어 선택
-│  Mode: [Batch ▼]          │  ← Batch / Full
-│  ⚙ Settings               │  ← 설정 토글
-│                           │
-│  ┌─ Settings ───────────┐ │
-│  │ LM Studio URL         │ │
-│  │ Model Name            │ │
-│  │ Max Chars per Request │ │
-│  │ ☑ 노드별 재번역 폴백    │ │
-│  │ ☑ 번역 전 전처리       │ │
-│  │ ☑ 문맥 주입            │ │
-│  │ 동시 요청 수 (기본 1)  │ │
-│  │ Max Tokens (0=자동)   │ │
-│  │ API Timeout ms (0=자동)│ │
-│  │ Reasoning Effort      │ │
-│  │ [Save Settings]       │ │
-│  └──────────────────────┘ │
+│  Source: [English ▼]      │  ← options에도 중복 노출 (양방향 동기화)
+│  Mode: [Batch ▼]          │  ← 〃
+│  ⚙ 설정 열기               │  ← tabs.create로 options 페이지 열기
 │                           │
 │  [에러 메시지]             │  ← 에러 시 표시 (빨강 배경)
 └──────────────────────────┘
 ```
+
+**섹션 구성** (좌측 목록 = 마스터, 우측 = 디테일. 패널은 전부 DOM에 두고 `hidden` 토글, 해시 라우팅 `#server` 지원):
+
+| 섹션 | 항목 |
+|---|---|
+| 번역 | `sourceLang`, `translationMode` — 팝업과 공유 |
+| 서버 | `serverUrl`, `model` |
+| 번역 품질 | `maxSegmentChars`, `nodeFallback`, `filterEnabled`, `contextEnabled` |
+| 성능 | `maxConcurrentRequests`, `maxTokens`, `apiTimeout`, `reasoningEffort` |
+
+**Save 버튼 없음** — `change` 이벤트(텍스트는 blur·Enter)마다 즉시 저장하고 "저장됨 ✓"를 2초 표시. Save 버튼을 두면 미저장 이탈과 페이지 간 스냅샷 불일치가 남는다.
 
 **상태별 UI:**
 | 상태 | Translate | Undo | Cancel | Progress |
@@ -528,7 +532,7 @@ cancel-translate({tabId}) → cancelSession(tabId)
 | 에러 | 표시 | 숨김 | 숨김 | 숨김 |
 
 - 완료 상태에서 Translate를 숨기지 않는 이유: 번역 후 동적으로 추가된 콘텐츠(무한 스크롤 등)를 이어서 번역할 수 있어야 함
-- 완료 문구는 팝업을 닫았다 열어도 `restoreSessionState()`가 `translationState`에서 복원. 사라지는 시점은 Undo / 재번역 시작 / 페이지 이동·탭 닫힘 / 에러·취소. 상태 표시줄(LM Studio 연결 상태)은 건드리지 않아 서로 충돌하지 않음
+- 완료 문구는 팝업을 닫았다 열어도 `restoreSessionState()`가 `translationState`에서 복원. 사라지는 시점은 Undo / 재번역 시작 / 페이지 이동·탭 닫힘 / 에러·취소. 상태 표시줄(LLM 서버 연결 상태)은 건드리지 않아 서로 충돌하지 않음
 
 ---
 
@@ -536,7 +540,7 @@ cancel-translate({tabId}) → cancelSession(tabId)
 
 ```json
 {
-  "lmStudioUrl": "http://localhost:1234",
+  "serverUrl": "http://localhost:1234",
   "model": "qwen3:8b",
   "sourceLang": "auto",
   "translationMode": "batch",
@@ -553,7 +557,7 @@ cancel-translate({tabId}) → cancelSession(tabId)
 
 | 필드 | 기본값 | 설명 |
 |------|--------|------|
-| `lmStudioUrl` | `http://localhost:1234` | LM Studio 서버 주소 |
+| `serverUrl` | `http://localhost:1234` | 로컬 LLM 서버 주소 (LM Studio, vLLM, Ollama 등). 옛 키 `lmStudioUrl`은 `normalizeSettings()`가 승계 |
 | `model` | `qwen3:8b` | 사용할 모델 이름 |
 | `sourceLang` | `auto` | `auto` 또는 `en`, `ja`, `zh`, `de`, `fr`, `es` |
 | `translationMode` | `batch` | `batch`(빠름, 배치 단위 컨텍스트) / `full`(느림, 전체 페이지 컨텍스트) |
@@ -566,6 +570,16 @@ cancel-translate({tabId}) → cancelSession(tabId)
 | `contextEnabled` | `true` | 문맥 주입 — 문서 전역 컨텍스트(메타데이터+브리프)를 모든 요청에 주입 (fail-open) |
 | `maxConcurrentRequests` | `1` | 전역 동시 LLM 요청 수. `effectiveMaxConcurrent()`가 1~16 클램프. 1(기본) = FIFO 순차로 기존과 동등, 서버가 병렬 추론을 지원할 때만 올릴 것 |
 
+### 읽기/쓰기 규약 (writer가 둘)
+
+설정 페이지 분리로 `settings` 키에 쓰는 컨텍스트가 popup·options 둘이 됐다. 지켜야 할 세 가지:
+
+1. **쓰기는 항상 부분 갱신** — `writeSettings(patch)`가 `get` → 병합 → `set`. 전체 객체를 통째로 저장하면 그 사이 다른 페이지가 저장한 변경이 소실된다. 같은 페이지 내 연속 저장은 promise 체인으로 직렬화
+2. **읽기는 항상 `normalizeSettings()`를 거침** — 옛 `lmStudioUrl` 값을 `serverUrl`로 승계하는 지점. popup/options/background/content 네 곳 모두에 같은 형태로 존재하고, 하나라도 빠지면 그 컨텍스트만 기본 주소로 되돌아간다. `serverUrl`이 이미 있으면 옛 키는 무시
+3. **background는 세션 시작마다 재로드** — `handleStartTranslate()`가 `await loadSettings()`. popup이 `start-translate`에 실어 보내는 건 실행용 2개(`sourceLang`/`translationMode`)뿐이라, options에서 바뀐 서버·튜닝 설정은 이 재로드로만 신선해진다. (기동 시 1회 로드에만 의존하던 옛 구조는 팝업이 매번 전체 설정을 보내서 가려져 있던 버그였음)
+
+화면 동기화는 별개로 `chrome.storage.onChanged`가 담당한다 — `sourceLang`/`translationMode`가 양쪽에 노출되므로 한쪽 변경이 다른 쪽 폼에 반영돼야 하고, popup은 `serverUrl` 변경 시 연결 상태도 다시 확인한다. options는 편집 중(`document.activeElement`) 입력을 갱신에서 제외해 커서가 튀지 않게 한다. Safari에서 이 이벤트가 안 와도 저장값·번역 동작은 위 1~3이 독립적으로 보장한다.
+
 ---
 
 ## 11. Safari Extension 유효성
@@ -577,11 +591,15 @@ cancel-translate({tabId}) → cancelSession(tabId)
   "manifest_version": 2,
   "name": "Local Translate - Korean",
   "version": "1.0.0",
-  "description": "Translate web pages to Korean using local LM Studio",
+  "description": "Translate web pages to Korean using a local LLM server",
   "permissions": ["activeTab", "storage"],
   "background": {
     "page": "background.html",
     "persistent": true
+  },
+  "options_ui": {
+    "page": "options/options.html",
+    "open_in_tab": true
   },
   "browser_action": {
     "default_popup": "popup/popup.html"
@@ -601,6 +619,7 @@ cancel-translate({tabId}) → cancelSession(tabId)
 
 - `chrome.storage` → Safari 네임스페이스로 지원
 - `browser_action` (Safari 용어) — popup 연결
+- `options_ui`는 Safari 확장 관리 UI의 진입점 용도로만 선언. 팝업의 설정 버튼은 `chrome.runtime.openOptionsPage()`가 아니라 `chrome.tabs.create({url: chrome.runtime.getURL('options/options.html')})`를 쓴다 — Safari에서 `openOptionsPage()`는 동작이 불확실
 - `content_scripts`의 `matches`: `file://` 제외 (http/https만)
 - `AbortSignal.any()` polyfill 포함 (Safari < 16.4 대응)
 - regex character class에서 CJK/Hangul 범위 사용 금지 (`countAllLetters` 참고)
@@ -636,6 +655,6 @@ cancel-translate({tabId}) → cancelSession(tabId)
 [parseLineTranslations]  ← expected N, got M, missing: [...] 요약
 ```
 
-- `callLMStudioApi`에서 request/response 양쪽 모두 덤프 + 포맷팅
+- `callChatCompletions`에서 request/response 양쪽 모두 덤프 + 포맷팅
 - `parseLineTranslations`에서 중복 raw 응답 로그 제거
 - popup의 모든 로그는 background로 이동 (popup은 transient하므로)
