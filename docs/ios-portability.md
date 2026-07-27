@@ -266,6 +266,8 @@ iOS Safari 확장의 메모리 상한은 한때 6MB였고 iOS 15.1에서 80MB로
 
 ## 4.5 이식 실무 메모 (실측 중 걸린 것)
 
+> 프로젝트 재생성 명령과 빌드·설치 절차는 **`docs/xcode-build.md`**로 옮겼다. 아래는 이식 과정에서 부딪힌 원인·증상 기록이다.
+
 - **`xcrun safari-web-extension-converter`는 웹 자산을 복사하지 않고 원본 경로로 참조 등록한다** (`path = ../../../<repo>/<dir>/popup.js`). 장점은 소스를 고치면 다시 빌드만 해도 반영된다는 것. 함정은 **변환 이후 새로 만든 파일은 프로젝트에 등록되지 않아 번들에 안 들어간다**는 것 — manifest만 최신이라 "선언은 있는데 파일이 없는" 상태가 되고, content script라면 `무응답`으로 나타난다. 본 확장은 파일이 많으므로(`content.js`, `content.css`, `options/*`, `icons/*`) 이식 직후 **번들 안 파일 목록을 실제로 확인할 것**:
   ```sh
   ls "<DerivedData>/Build/Products/Debug-iphoneos/<name> Extension.appex"

@@ -56,10 +56,38 @@ console.log('[LM Translate Popup] init');
 let currentTabId = null;
 loadSettings();       // 연결 확인은 설정 로드 후 — 그전엔 serverUrl이 기본값이라 엉뚱한 서버를 찌름
 setupStorageSync();
-chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-  currentTabId = tabs[0] ? tabs[0].id : null;
+resolveActiveTabId().then((id) => {
+  currentTabId = id;
   restoreSessionState();
 });
+
+// 활성 탭 탐색. **iOS Safari에서 currentWindow 필터가 빈 결과를 주는 경우가 있어**
+// 조건을 단계적으로 완화하며 찾는다. 첫 질의만 하고 포기하면 멀쩡한 탭을 두고도
+// '활성 탭을 찾을 수 없습니다'가 뜨고, currentTabId가 null로 굳어 팝업을 다시 열기
+// 전까지 회복되지 않는다 (조회가 init에서 1회뿐이었음).
+function queryTabs(criteria) {
+  return new Promise((resolve) => {
+    try {
+      chrome.tabs.query(criteria, (tabs) => resolve(tabs || []));
+    } catch (err) {
+      resolve([]);
+    }
+  });
+}
+
+async function resolveActiveTabId() {
+  const criteria = [
+    { active: true, currentWindow: true },
+    { active: true, lastFocusedWindow: true },
+    { active: true },
+    {},
+  ];
+  for (const c of criteria) {
+    const tabs = await queryTabs(c);
+    if (tabs.length && tabs[0].id != null) return tabs[0].id;
+  }
+  return null;
+}
 
 // 팝업 오픈 시 background에 단일 질의로 버튼 상태+진행률 복원.
 // storage 직접 접근 없음 — translationState는 background 전용 소유
@@ -210,7 +238,7 @@ function hideStatus() {
 
 // ── 번역 버튼 클릭 → background script에 요청 ────────────
 
-btnTranslate.addEventListener('click', () => {
+btnTranslate.addEventListener('click', async () => {
   if (btnTranslate.disabled) return;
 
   settings.sourceLang = sourceLang.value;
@@ -223,9 +251,15 @@ btnTranslate.addEventListener('click', () => {
   progressText.textContent = '0%';
   hideError();
 
+  // init 시점 조회가 실패했어도 여기서 한 번 더 시도한다 —
+  // 팝업 오픈 직후엔 탭 조회가 비었다가 나중에 되는 경우가 있다(iOS)
+  if (currentTabId === null) {
+    currentTabId = await resolveActiveTabId();
+  }
   if (currentTabId === null) {
     resetToIdle();
-    showError('활성 탭을 찾을 수 없습니다.');
+    showError('활성 탭을 찾을 수 없습니다. 일반 웹페이지(http/https) 탭에서 열었는지, '
+      + '확장의 웹사이트 접근 권한이 "허용"인지 확인해 주세요.');
     return;
   }
   chrome.runtime.sendMessage({

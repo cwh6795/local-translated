@@ -132,6 +132,25 @@ test('부분 갱신: writeSettings가 읽은 값 위에 patch를 얹고 직렬�
   }
 });
 
+test('popup: 활성 탭 조회가 단계적 폴백을 가짐 (iOS currentWindow 빈 결과 대응)', () => {
+  assert.ok(popupSrc.includes('function resolveActiveTabId'), 'resolveActiveTabId가 있어야 함');
+  const fn = popupSrc.slice(popupSrc.indexOf('async function resolveActiveTabId'));
+  const body = fn.slice(0, fn.indexOf('\n}'));
+  assert.ok(body.includes('currentWindow: true'), '1순위: currentWindow');
+  assert.ok(body.includes('lastFocusedWindow: true'), '2순위: lastFocusedWindow');
+  assert.ok(/\{\s*active: true\s*\}/.test(body), '3순위: active만');
+  assert.ok(body.includes('{},'), '4순위: 무조건 — 여기까지 와야 iOS에서 안 막힌다');
+  assert.ok(!popupSrc.includes('chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {'),
+    '단일 질의 직접 호출이 남아있으면 폴백을 우회한다');
+});
+
+test('popup: 번역 클릭 시 활성 탭을 재조회한다 (init 실패 후 회복)', () => {
+  const start = popupSrc.indexOf("btnTranslate.addEventListener('click'");
+  const handler = popupSrc.slice(start, popupSrc.indexOf('활성 탭을 찾을 수 없습니다', start));
+  assert.ok(handler.includes('await resolveActiveTabId()'),
+    'init 조회가 비었을 때 재시도가 없으면 currentTabId가 null로 굳는다');
+});
+
 test('부분 갱신: popup이 start-translate에 실행용 설정만 실어 보냄', () => {
   assert.ok(popupSrc.includes('settings: { sourceLang: settings.sourceLang, translationMode: settings.translationMode }'),
     '서버·튜닝 설정은 background가 storage에서 재로드하므로 보낼 필요 없음');
