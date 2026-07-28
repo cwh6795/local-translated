@@ -297,7 +297,7 @@ test('resolveSessionState: done은 percent 100 + 완료 문구, 레거시 문자
 });
 
 test('배치 폴백 + silent 회복 배선 (문자열 수준)', () => {
-  assert.ok(src.includes('function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock)'),
+  assert.ok(src.includes('function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock, onGroupTranslated)'),
     'translateItems가 signal 대신 session을 받아야 함 (contextBlock 추가)');
   assert.ok(src.includes("phase === 'main' && !silent"),
     'silent일 때 진행률 보고를 생략해야 함 (회복 라운드 진행률 역행 방지)');
@@ -562,7 +562,7 @@ test('배선: callChatCompletions가 contextBlock을 받아 buildSystemPrompt로
 });
 
 test('배선: translateItems가 contextBlock을 받아 callChatCompletions에 전달', () => {
-  assert.ok(src.includes('function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock)'),
+  assert.ok(src.includes('function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock, onGroupTranslated)'),
     'translateItems 시그니처에 contextBlock');
   assert.ok(src.includes('callChatCompletions(group.map((u) => u.text), effectiveLang, settings, session, contextBlock)'),
     '그룹 요청에 contextBlock 전달');
@@ -574,8 +574,8 @@ test('배선: handleStartTranslate가 필터 뒤에 buildContextBlock 호출, �
   const iCtx = src.indexOf('await buildContextBlock(translateUnits');
   const iDetect = src.indexOf('const detectedLang = detectLanguage(');
   assert.ok(iCtx !== -1 && iDetect !== -1 && iCtx < iDetect, '컨텍스트 조립은 언어 감지 앞');
-  assert.ok(src.includes('translateItems(reps, mergedSettings, effectiveLang, session, tabId, false, contextBlock)'),
-    '메인 패스에 contextBlock 전달');
+  assert.ok(src.includes('translateItems(reps, mergedSettings, effectiveLang, session, tabId, false, contextBlock, injectBatch)'),
+    '메인 패스에 contextBlock 전달 (+ 부분 적용 훅)');
   assert.ok(src.includes('translateItems(allSegs, segSettings, effectiveLang, session, tabId, true, contextBlock)'),
     '폴백 회복 라운드에도 같은 contextBlock 전달');
 });
@@ -691,6 +691,59 @@ test('배선: translateItems 워커 풀 — aborted 중단, 완료 순서 진행
   assert.ok(fn.includes('Math.min(effectiveMaxConcurrent(settings), groups.length)'), '워커 수 = 동시성 한도');
   assert.ok(fn.includes('번역 중… (${doneGroups}/${groups.length})'), '진행률 텍스트가 완료 순서 기준');
   assert.ok(!fn.includes('for (let i = 0; i < groups.length; i++)'), '순차 for 루프 제거');
+});
+
+// ── 부분 적용 (streaming injection) ─────────────────────
+// 그룹이 끝날 때마다 그 그룹만 즉시 주입. JSC 동기 러너로는 async 흐름을 실행할 수
+// 없으므로(세마포어가 콜백 동기 코어인 것과 같은 이유) 배선을 문자열 수준으로 박제한다
+
+test('배선: translateItems가 그룹 완료마다 훅을 부른다 (채워진 항목만, 예외는 삼킴)', () => {
+  const start = src.indexOf('async function translateItems(');
+  const fn = src.slice(start, src.indexOf('\n}', start));
+  assert.ok(fn.includes("translated.push({ id: u.id, translated: results[j] })"),
+    '빈 줄/누락은 translations.set과 같은 조건에서만 훅으로 나가야 함');
+  assert.ok(fn.includes('await onGroupTranslated(translated)'),
+    '주입이 끝난 뒤 다음 그룹으로 — 훅을 기다려야 주입 순서가 보장된다');
+  assert.ok(/try \{[\s\S]*?await onGroupTranslated\(translated\);[\s\S]*?\} catch/.test(fn),
+    '주입 실패로 번역 세션을 죽이면 안 됨');
+  const iHook = fn.indexOf('onGroupTranslated(translated)');
+  const iPhase = fn.indexOf("if (phase === 'main' && !silent)");
+  assert.ok(iHook !== -1 && iPhase !== -1 && iHook < iPhase,
+    '훅은 phase 가드 밖 — retry로 늦게 도착한 유닛도 즉시 적용돼야 함');
+});
+
+test('배선: handleStartTranslate의 injectBatch — 직렬화, dup 팬아웃, invalid 누적, 최종 스윕', () => {
+  const hsStart = src.indexOf('async function handleStartTranslate(');
+  const hsFn = src.slice(hsStart, src.indexOf('\n}', hsStart));
+  assert.ok(hsFn.includes('injectChain = injectChain.then('),
+    '워커 풀이 병렬이라 주입은 프로미스 체인으로 직렬화해야 함');
+  assert.ok(hsFn.includes("for (const dupId of (groups.get(id) || []))"),
+    '대표 번역을 중복 유닛에 그 자리에서 팬아웃 (중복은 어떤 그룹에도 없으므로 이중 주입 없음)');
+  assert.ok(hsFn.includes("if (s.status === 'invalid') invalidIdSet.add(s.id)"),
+    'invalid는 배치마다 누적 — 회복 패스가 전체를 봐야 함');
+  assert.ok(hsFn.includes('!injectedIds.has(r.id)'),
+    '최종 스윕은 부분 주입에서 빠진 것만 (훅 누락·주입 실패 안전망)');
+  assert.ok(hsFn.includes('await injectChain;'),
+    '마지막 배치가 반영된 뒤에야 invalid 집계가 완전해진다');
+  const iSweep = hsFn.indexOf('const leftover =');
+  const iInvalid = hsFn.indexOf('const invalidIds = Array.from(invalidIdSet)');
+  assert.ok(iSweep !== -1 && iInvalid !== -1 && iSweep < iInvalid, '회복 패스는 스윕 뒤');
+});
+
+test('배선: 취소·실패해도 부분 적용분은 done으로 남고 Undo가 살아난다', () => {
+  const hsStart = src.indexOf('async function handleStartTranslate(');
+  const hsFn = src.slice(hsStart, src.indexOf('\n}', hsStart));
+  assert.ok(hsFn.includes('let appliedCount = 0;\n\n  try {'),
+    '집계는 catch에서도 읽어야 하므로 try 바깥 선언');
+  assert.ok(hsFn.includes("else if (s.status === 'ok') appliedCount++"),
+    "'gone'/'invalid'는 DOM을 안 건드리므로 Undo 대상이 아님");
+  assert.ok(hsFn.includes('const undoable = appliedCount > 0'), '부분 적용 여부 판별');
+  assert.ok(hsFn.includes("state[tabId] = { status: 'done', segments: appliedCount, elapsedSec: partialElapsedSec }"),
+    '엔트리를 지우면 팝업이 Undo를 숨겨 반쯤 번역된 페이지를 되돌릴 수 없다');
+  assert.ok(hsFn.includes("message: '번역이 취소되었습니다.', undoable"),
+    '취소 메시지에 undoable — popup이 Undo 표시 여부를 여기서 정함');
+  assert.ok(/message: `번역 실패: \$\{err\.message\}`, undoable/.test(hsFn),
+    '실패 메시지에도 undoable');
 });
 
 test('배선: filterUnits allSettled 병렬 + handleStartTranslate setLimit', () => {

@@ -401,6 +401,13 @@ async function handleStartTranslate(tabId, incomingSettings) {
   chrome.tabs.sendMessage(tabId, { action: 'showProgress' }).catch(() => {});
   reportProgress(tabId, session, 0, '페이지 텍스트 추출 중…');
 
+  // 부분 적용 집계 — catch에서도 읽어야 하므로 try 바깥에 둔다.
+  // 취소·실패로 중단돼도 실제로 적용된 게 있으면 done 엔트리를 남겨 Undo를 살린다.
+  // injectedIds는 "주입을 시도한" id(최종 스윕 중복 방지용), appliedCount는 "실제로
+  // 바뀐" 유닛 수('gone'/'invalid'는 DOM을 안 건드리므로 Undo 대상이 아님)
+  const injectedIds = new Set();
+  let appliedCount = 0;
+
   try {
     // 1. content script에서 번역 단위 추출
     console.log(`[LM Translate Background] Starting translation for tab ${tabId}, mode: ${mergedSettings.translationMode}`);
@@ -455,19 +462,51 @@ async function handleStartTranslate(tabId, incomingSettings) {
       console.log(`[LM Translate Background] Dedup: ${translateUnits.length} units → ${reps.length} representatives`);
     }
 
-    // 5. 번역 (그룹 요청 + 누락 재요청) + 대표 번역을 중복 유닛에 팬아웃
-    const translations = await translateItems(reps, mergedSettings, effectiveLang, session, tabId, false, contextBlock);
-    fanOutTranslations(translations, groups);
+    // 5. 번역 — 그룹이 끝날 때마다 그 그룹만 즉시 주입(부분 적용). 대표 번역의
+    //    중복 팬아웃은 여기서 그 자리에 함께 처리한다(중복 id는 어떤 그룹에도 없으므로 이중 주입 없음).
+    //    워커 풀이 병렬이라 동시 완료가 가능하므로 주입은 프로미스 체인으로 직렬화 —
+    //    DOM 변형 순서를 하나로 묶어두는 편이 추론 비용이 싸고 저장소의 기존 패턴과 일치
+    const invalidIdSet = new Set();
+    let injectChain = Promise.resolve();
 
-    // 6. 주입 — content가 단위별 검증 후 상태 반환
+    function injectBatch(entries) {
+      injectChain = injectChain.then(async () => {
+        const batch = [];
+        for (const { id, translated } of entries) {
+          batch.push({ id, translated });
+          injectedIds.add(id);
+          for (const dupId of (groups.get(id) || [])) {
+            batch.push({ id: dupId, translated });
+            injectedIds.add(dupId);
+          }
+        }
+        const statuses = await chrome.tabs.sendMessage(tabId, { action: 'inject-units', results: batch }).catch(() => []);
+        for (const s of (statuses || [])) {
+          if (s.status === 'invalid') invalidIdSet.add(s.id);
+          else if (s.status === 'ok') appliedCount++;
+        }
+      }).catch((err) => {
+        console.error(`[LM Translate Background] Partial inject failed: ${err.message}`);
+      });
+      return injectChain;
+    }
+
+    const translations = await translateItems(reps, mergedSettings, effectiveLang, session, tabId, false, contextBlock, injectBatch);
+    fanOutTranslations(translations, groups); // 완료 세그먼트 수·평문 폴백 경로가 이 맵을 씀
+
+    // 6. 최종 스윕 — 부분 주입에서 빠진 것만 (정상 흐름에선 보통 비어 있는 안전망)
     const results = [];
     translations.forEach((translated, id) => results.push({ id, translated }));
-    console.log(`[LM Translate Background] Injecting ${results.length} units`);
-    reportProgress(tabId, session, 100, '번역 결과 적용 중…');
-    const statuses = await chrome.tabs.sendMessage(tabId, { action: 'inject-units', results });
+    const leftover = results.filter((r) => !injectedIds.has(r.id));
+    if (leftover.length > 0) {
+      console.log(`[LM Translate Background] Injecting ${leftover.length} leftover units`);
+      reportProgress(tabId, session, 100, '번역 결과 적용 중…');
+      await injectBatch(leftover);
+    }
+    await injectChain; // 마지막 배치까지 반영된 뒤에야 invalid 집계가 완전해짐
 
     // 7. 마커 검증 실패 단위 회복
-    const invalidIds = (statuses || []).filter((s) => s.status === 'invalid').map((s) => s.id);
+    const invalidIds = Array.from(invalidIdSet);
     if (invalidIds.length > 0) {
       console.log(`[LM Translate Background] ${invalidIds.length} units failed marker validation`);
       // 회복 패스는 translateItems를 silent로 부르므로(메인 바 재주행 방지) 단계 문구는 여기서만 씀
@@ -512,13 +551,24 @@ async function handleStartTranslate(tabId, incomingSettings) {
 
   } catch (err) {
     const isUserCancel = err.name === 'AbortError' && session.cancelled;
-    await updateTranslationState((state) => { delete state[tabId]; return state; });
+    // 부분 적용된 게 있으면 엔트리를 지우지 않고 done으로 남긴다 — 지우면 팝업이
+    // Undo를 숨겨 반쯤 번역된 페이지를 되돌릴 방법이 없어진다
+    const undoable = appliedCount > 0;
+    const partialElapsedSec = Math.max(1, Math.round((Date.now() - session.startedAt) / 1000));
+    await updateTranslationState((state) => {
+      if (undoable) {
+        state[tabId] = { status: 'done', segments: appliedCount, elapsedSec: partialElapsedSec };
+      } else {
+        delete state[tabId];
+      }
+      return state;
+    });
     if (isUserCancel) {
       console.log('[LM Translate Background] Translation cancelled by user');
-      chrome.runtime.sendMessage({ action: 'error', tabId, message: '번역이 취소되었습니다.' });
+      chrome.runtime.sendMessage({ action: 'error', tabId, message: '번역이 취소되었습니다.', undoable });
     } else {
       console.error(`[LM Translate Background] Translation failed, sending error to popup: ${err.message}`);
-      chrome.runtime.sendMessage({ action: 'error', tabId, message: `번역 실패: ${err.message}` });
+      chrome.runtime.sendMessage({ action: 'error', tabId, message: `번역 실패: ${err.message}`, undoable });
     }
   } finally {
     sessions.delete(tabId);
@@ -1059,8 +1109,11 @@ function packUnits(units, limit) {
 // 그룹 요청 → 라인 파싱 → id별 수집, 누락분은 1회 재패킹 재요청.
 // 반환 Map에 없는 id = 재시도까지 실패 (원문 유지가 올바른 처리)
 // silent=true: 진행률 보고 생략 (폴백/회복 라운드에서 메인 진행률 역행 방지)
+// onGroupTranslated: 그룹이 끝날 때마다 그 그룹에서 채워진 {id, translated}[]로 호출 —
+//   호출부가 부분 결과를 즉시 페이지에 적용하는 지점(main/retry 두 phase 모두).
+//   말미 인자라 넘기지 않는 호출부(§8 회복 패스)는 기존 동작 그대로
 
-async function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock) {
+async function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock, onGroupTranslated) {
   const limit = effectiveMaxSegmentChars(settings);
   const translations = new Map();
 
@@ -1090,9 +1143,21 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
         return;
       }
       const { results } = parseLineTranslations(rawResponse, group.length);
+      const translated = [];
       group.forEach((u, j) => {
-        if (results[j] !== undefined && results[j].trim() !== '') translations.set(u.id, results[j]);
+        if (results[j] !== undefined && results[j].trim() !== '') {
+          translations.set(u.id, results[j]);
+          translated.push({ id: u.id, translated: results[j] });
+        }
       });
+      // 부분 적용 훅 — 주입 실패로 번역 세션을 죽일 이유가 없으므로 삼킨다
+      if (onGroupTranslated && translated.length > 0) {
+        try {
+          await onGroupTranslated(translated);
+        } catch (err) {
+          console.error(`[LM Translate Background] Partial inject hook failed: ${err.message}`);
+        }
+      }
       done += group.length;
       doneGroups++;
       if (phase === 'main' && !silent) {

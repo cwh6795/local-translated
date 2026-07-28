@@ -105,7 +105,7 @@ test-page.html           # 수동 테스트 픽스처 (http로 서빙해서 열 
 |-----------|--------|---------|------|
 | B→C | `extract-units` | `{}` | 번역 단위 추출 요청 |
 | C→B | (response) | `{ id, text }[]` | 추출된 단위 목록 |
-| B→C | `inject-units` | `{ results: [{ id, translated }] }` | 번역 결과 주입 |
+| B→C | `inject-units` | `{ results: [{ id, translated }] }` | 번역 결과 주입 — **그룹 완료마다 여러 번** (부분 적용) |
 | C→B | (response) | `{ id, status }[]` | 주입 상태 (ok/invalid/gone) |
 | B→C | `extract-fallback-nodes` | `{ unitId }` | 마커 검증 실패 단위 폴백 노드 추출 |
 | C→B | (response) | `{ id, text }[]` | 폴백 세그먼트 목록 |
@@ -236,12 +236,13 @@ start-translate 수신
            │
            ▼
 ┌─────────────────────────────┐
-│  inject-units (content)      │  마커 문자열 파싱 + 검증
+│  inject-units (content)      │  ★ 그룹 완료마다 즉시 (부분 적용)
+│                             │  마커 문자열 파싱 + 검증
 │                             │  validateAgainstMarkers:
 │                             │  - 번호 정확히 1회 등장
 │                             │  - kind 일치
 │                             │  - 교차 중첩 없음
-│  ▸ "번역 결과 적용 중…"      │  주입 직전 (percent 100 고정)
+│  ▸ "번역 결과 적용 중…"      │  최종 스윕에 남은 게 있을 때만
 └──────────┬──────────────────┘
            │
            ▼
@@ -354,6 +355,15 @@ validateAgainstMarkers(tree, markers)
 
 긴 텍스트(1500자 초과)는 DOM `splitText`로 분할 → 재조립 (`reassembleParts`).
 분할 노드는 WeakSet + originalMap으로 추적, undo 시 `originalFull`로 전체 복원.
+
+### 부분 적용 (streaming injection)
+
+`translateItems`가 그룹 완료마다 말미 인자 `onGroupTranslated`를 부르고, `handleStartTranslate`의 `injectBatch`가 그 그룹만 즉시 주입한다. 전부 모아 한 번에 덮어쓰지 않는다.
+
+- 성립 근거: content의 `inject-units` 핸들러가 **호출마다 무상태**(`unitMap`은 세션 내내 유지, `unitUndoRecords`는 append)이고 유닛끼리 노드 집합이 겹치지 않는다
+- 워커 풀이 병렬이라 주입은 `injectChain` 프로미스 체인으로 **직렬화**. 훅이 던져도 삼킨다(주입 실패로 번역 세션을 죽이지 않음)
+- 대표→중복 팬아웃은 주입 시점에 그 자리에서(`groups.get(id)`). 마지막에 `injectedIds`에 없는 것만 한 번 더 훑는 **최종 스윕**이 안전망
+- **취소·실패해도 적용분은 되돌리지 않는다** — `appliedCount > 0`이면 `translationState`에 `done` 엔트리를 남기고 `error` 메시지에 `undoable: true`를 실어 popup이 Undo를 살려둔다. 안 그러면 반쯤 번역된 페이지를 되돌릴 방법이 없다
 
 ---
 
@@ -499,24 +509,28 @@ cancel-translate({tabId}) → cancelSession(tabId)
 ```
 ┌──────────────────────────┐        options/options.html (일반 탭)
 │  🌐 Local Translate       │        ┌────────────┬──────────────────────────┐
-├──────────────────────────┤        │ Local Tr…  │  서버                     │
-│  [Translate to Korean]    │        │            │                          │
-│  [↩ Undo Translation]     │        │  번역      │  서버 주소                │
-│  [✕ Cancel Translation]   │        │▶ 서버      │  [http://localhost:1234] │
-│                           │        │  번역 품질 │  로컬 LLM 서버 주소…      │
-│  ████░░ 60%               │        │  성능      │                          │
-│  60% — 번역 중… (3/8)      │        │            │  모델                     │
-│                           │        │            │  [qwen3:8b]              │
-│  ● 연결됨 (localhost:1234) │        │            │              저장됨 ✓     │
-│                           │        └────────────┴──────────────────────────┘
-│  ─────────────────────    │
-│  Source: [English ▼]      │  ← options에도 중복 노출 (양방향 동기화)
-│  Mode: [Batch ▼]          │  ← 〃
+│  ● 연결됨 (localhost:1234) │        │ Local Tr…  │  서버                     │
+│                           │        │            │                          │
+│  [    한국어로 번역     ]  │        │  번역      │  서버 주소                │
+│  [   ↩ 원문 복원      ]   │        │▶ 서버      │  [http://localhost:1234] │
+│  [   ✕ 번역 취소      ]   │        │  번역 품질 │  로컬 LLM 서버 주소…      │
+│                           │        │  성능      │                          │
+│  ████░░ 60%               │        │  표시      │  모델                     │
+│  60% — 번역 중… (3/8)      │        │            │  [qwen3:8b]              │
+│                           │        │            │              저장됨 ✓     │
+│  ─────────────────────    │        └────────────┴──────────────────────────┘
+│  원본 언어    [영어 ▼]     │
+│  번역 모드  [Batch — 빠름▼]│  ← 둘 다 options에도 중복 노출 (양방향 동기화)
 │  ⚙ 설정 열기               │  ← tabs.create로 options 페이지 열기
 │                           │
 │  [에러 메시지]             │  ← 에러 시 표시 (빨강 배경)
 └──────────────────────────┘
 ```
+
+iOS에서는 팝업이 시트로 뜨면서 시트 헤더에도 확장 이름이 박히지만, 팝업 자신의 제목 줄은
+그대로 둔다(중복이 어색하다고 판단해 지웠다가 되돌림 — 제목이 없는 쪽이 더 허전했다).
+`body`는 폭을 고정하지 않는다(`min-width: 360px` + `max-width: 100%`) — 예전의
+`width: 360px`은 macOS 팝업 폭과 같았지만 iOS 시트에서는 오른쪽에 죽은 여백이 됐다.
 
 **섹션 구성** (좌측 목록 = 마스터, 우측 = 디테일. 패널은 전부 DOM에 두고 `hidden` 토글, 해시 라우팅 `#server` 지원):
 

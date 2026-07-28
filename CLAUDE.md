@@ -82,7 +82,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 **background → content** (`chrome.tabs.sendMessage`, content script 없으면 `.catch(() => {})`으로 무시)
 - `{action: 'extract-units'}` → content가 블록 단위 배열(`{id, text}[]`, text는 마커 문자열) `sendResponse`
-- `{action: 'inject-units', results}` — 단위별 번역 결과 주입, content가 단위별 상태(`'ok'|'invalid'|'gone'`) 배열 `sendResponse`
+- `{action: 'inject-units', results}` — 단위별 번역 결과 주입, content가 단위별 상태(`'ok'|'invalid'|'gone'`) 배열 `sendResponse`. **한 세션에 여러 번 온다**(그룹 완료마다 = 부분 적용, 아래 "번역 파이프라인" §6 참고) — 핸들러가 호출마다 무상태여야 하는 이유이고, 여기서 표시기를 내리면 안 되는 이유
 - `{action: 'extract-fallback-nodes', unitId}` — 마커 검증 실패 단위의 서브트리를 노드별 세그먼트로 재추출(레거시 폴백 경로 진입점), content가 세그먼트 배열 `sendResponse`
 - `{action: 'inject-translations', translations}` — 번역 결과 DOM에 주입. **레거시 노드별 경로** — invalid 단위 회복 라운드(nodeFallback ON, 아래 "번역 파이프라인" §8 참고)에서 실제로 사용됨
 - `{action: 'extract-nodes'}` → content가 텍스트 노드 배열 `sendResponse` — content.js 핸들러는 남아있지만 **background.js 어디에서도 더 이상 이 액션을 보내지 않는 미사용 잔존 코드** (회복 라운드는 `extract-fallback-nodes`를 씀; grep 확인 — `extract-nodes` 문자열은 로그/주석에만 남아 있고 `sendMessage` 호출부는 없음)
@@ -117,7 +117,11 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
    - **그룹 요청은 `requestGroups()`의 워커 풀이 처리** — 워커 수 = `Math.min(effectiveMaxConcurrent(settings), groups.length)`, 각 워커는 `aborted` 플래그를 확인하며 `groups` 배열에서 다음 그룹을 커서(`next`)로 집어 순서 없이 병렬 소진. 실제 서버로 나가는 동시 요청 총량은 워커 수와 무관하게 전역 세마포어 `llmSemaphore`가 최종 보장(탭 수와도 무관, 아래 "동시 요청 세마포어" 참고). 그룹 하나가 확정 실패하면(`firstError` 기록) `aborted = true`로 새 그룹 착수만 막고, 이미 착수한 워커들은 완주시킨 뒤 `Promise.all` 완료 후 `firstError`를 rethrow — "그룹 실패 = 세션 실패" 의미론은 유지하되 진행 중이던 요청을 강제로 끊지는 않음. progress 보고는 완료 순서 기준(`doneGroups`, `done`)이라 병렬 완료 순서가 뒤섞여도 percent는 단조 증가만 함(먼저 끝난 그룹이 먼저 반영)
    - 두 모드 모두 응답에서 `id`가 없거나 빈 줄로 번역된 항목은 **누락**으로 집계 → 누락분만 모아 `packUnits`로 재패킹해 **1회만** 재요청(이 재요청도 같은 워커 풀 경유). 이 재요청은 내부적으로 `requestGroups(..., 'retry')`로 실행되는데, progress 보고 가드가 `phase === 'main' && !silent`라서 **retry phase는 `silent` 값과 무관하게 항상 보고가 생략됨**(phase 불일치 때문). `silent: true` 인자는 별도 용도로, invalid 단위 회복 라운드(§8)가 실패 세그먼트를 위해 `translateItems`를 다시 호출할 때 **그 두 번째 호출 자신의 main phase** 진행률 보고를 끄는 데 쓰임(메인 진행률 바가 0→100%로 두 번 도는 것 방지). 재시도 후에도 없는 id는 원문 유지로 넘어감. **full 모드에서 인덱스 하나만 누락돼도 전체를 batch로 처음부터 다시 돌리던 예전 방식은 폐지** — 아래 "알려진 이슈" 참고
 5. `background.js#callChatCompletions()` — LLM 서버의 OpenAI 호환 `/v1/chat/completions` 호출. 번호 매긴 라인 포맷(`0: text\n1: text...`) 유지 — 시스템 프롬프트에 마커(`<a0>`/`<code1/>`) 보존 규칙이 추가됨 (아래 "시스템 프롬프트 설계" 참고)
-6. `background.js#parseLineTranslations()` — 응답을 라인 파싱, 누락 인덱스 수집. markdown 코드펜스(` ``` `) 자동 제거. 로직은 이전과 동일
+6. **부분 적용 (streaming injection)** — `translateItems`는 그룹이 끝날 때마다 그 그룹에서 채워진 `{id, translated}[]`로 말미 인자 `onGroupTranslated`를 부르고, `handleStartTranslate`의 `injectBatch`가 **그 그룹만 즉시 `inject-units`로 주입**한다(main/retry 두 phase 모두). 전부 끝난 뒤 한 번에 덮어쓰던 예전 방식은 폐지 — 큰 페이지에서 마지막 그룹이 끝날 때까지 화면이 원문 그대로라 체감 대기가 실제보다 길었고, 중간 취소 시 그때까지의 번역이 통째로 버려졌다. 성립 근거는 content의 `inject-units` 핸들러가 **호출마다 무상태**(`unitMap`은 세션 내내 유지, `unitUndoRecords`는 append)이고 유닛끼리 노드 집합이 겹치지 않는다는 것
+   - 대표→중복 **팬아웃은 주입 시점에 그 자리에서** 한다(`groups.get(id)`). 중복 id는 어떤 그룹에도 안 들어가므로(reps에서 빠짐) 이중 주입이 안 생긴다. 반환 Map 대상의 `fanOutTranslations()`는 그대로 유지 — 완료 세그먼트 수와 §8 평문 폴백 경로가 그 맵을 쓴다
+   - 워커 풀이 병렬이라 **주입은 `injectChain` 프로미스 체인으로 직렬화**한다(`updateTranslationState`와 같은 패턴). 훅이 던져도 삼킨다 — 주입 실패로 번역 세션을 죽일 이유가 없다
+   - `translateItems` 반환 후 **최종 스윕**: `injectedIds`에 없는 것만 한 번 더 주입(훅 누락·주입 실패 안전망, 정상 흐름에선 보통 비어 있음). 그 뒤 `await injectChain`을 거쳐야 invalid 집계가 완전해진다
+   - `injectedIds`(주입을 **시도한** id)와 `appliedCount`(상태가 `'ok'`인 것만)를 구분한다 — 전자는 스윕 중복 방지용, 후자는 "실제로 DOM이 바뀌었나"라서 취소 시 Undo 노출 판단에 쓴다(아래 "취소 흐름" 참고)
 7. `content.js#injectUnit()` — 단위 하나를 검증 후 원자적으로 교체:
    - `parseMarkerString()`으로 응답을 트리로 파싱 → `validateAgainstMarkers()`로 단위의 기대 마커(직렬화 시 기록) 대비 번호별 정확히 1회·kind 일치 검증. 실패하면 `'invalid'` 반환, **DOM은 전혀 건드리지 않음**
    - 검증 통과 시: DOM 변형 전에 재사용될 마커 요소 전부를 한 번에 스냅샷(순서 무관하게 안전하려면 지연 촬영 금지 — 먼저 변형하면 재부모교체로 아직 안 찍은 조상이 자식을 잃은 채 찍혀버림) → `buildNodesFromTree()`가 pair 마커는 **원본 요소 실체를 재사용**(이벤트 리스너·프레임워크 연결 보존)해 재조립 → 원본 노드들을 떼고 새 노드열을 삽입 → 삽입된 최상위 노드를 `translatedNodes`에 기록
@@ -147,11 +151,12 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 | `translateItems#requestGroups` main 진입 | 시작 | 0 | `번역 중… (0/N)` |
 | 번역 그룹 완료마다 | 진척 | 계산값 | `번역 중… (g/N)` |
 | 동 retry 패스 진입 | 시작 | 직전값 유지 | `누락분 재요청 중…` |
-| `inject-units` 직전 | 시작 | 100 | `번역 결과 적용 중…` |
+| 최종 스윕 직전 (남은 게 있을 때만) | 시작 | 100 | `번역 결과 적용 중…` |
 | invalid 단위 회복 패스 진입 | 시작 | 100 | `서식 복구 중…` |
 | 완료(`action: 'done'`) | 종료 | 100 | `번역 완료 · N개 세그먼트 · S초` |
 
 - 필터·분석 단계가 percent 0 고정인 이유는 위와 같음(메인 바 재주행 방지). 주입·회복 단계가 100 고정인 것도 같은 이유
+- **부분 적용(§6) 이후 `번역 중… (g/N)`은 "번역 + 페이지 적용까지 끝난 분량"을 뜻한다** — 별도의 적용 단계가 사실상 사라져 `번역 결과 적용 중…`은 최종 스윕이 비어있지 않을 때만 뜬다(정상 흐름에선 거의 안 뜸)
 - **`silent: true`로 부른 `translateItems`(§8 회복 패스)는 단계 시작 보고도 생략한다** — 그 단계 문구는 `handleStartTranslate`가 `'서식 복구 중…'`으로 이미 썼고, 여기서 또 쓰면 메인 진행률이 0→100%로 두 번 돈다
 - 스킵되는 단계는 문구도 안 뜬다(필터 off, 문맥 off, `contextCache` 히트로 브리프 생략). 이땐 직전 단계 문구가 다음 단계 진입까지 유지되지만, 모든 단계가 시작 시점 보고를 하므로 침묵 구간이 한 단계를 넘지 않음
 - 세션 시작 직후(`createSession`)의 `session.progress`는 `{percent: 0, text: ''}`인데, popup은 `text`가 비면 `'번역 중...'` 폴백을 쓴다(`popup.js#restoreSessionState`). 첫 시작 보고가 즉시 나가므로 이 폴백은 사실상 안 보임
@@ -279,19 +284,22 @@ translationState = {
 - 탭 닫힘/이동 정리(`cleanupTab()`)도 `cancelSession()`을 통해 `cancelled = true`를 세움 — retry 없이 즉시 종료됨(의도)
 - 타임아웃용 로컬 `AbortController`와 세션의 `abortController.signal`은 `combineSignals()`로 결합해서 `fetch`에 전달 (기존과 동일)
 - `combineSignals()`는 `AbortSignal.any()` 우선 사용, 미지원 구버전 Safari는 `addEventListener` → 그것도 안 되면 50ms `setInterval` 폴링까지 단계적 폴백
+- **부분 적용분은 취소·실패해도 되돌리지 않고 남긴다** (부분 적용 도입 후, 위 "번역 파이프라인" §6 참고). `handleStartTranslate`의 catch가 `appliedCount > 0`이면 `translationState` 엔트리를 지우는 대신 `{status: 'done', segments: appliedCount, elapsedSec}`로 남기고, `action: 'error'` 메시지에 `undoable: true`를 실어 popup이 Undo 버튼을 살려둔다(`popup.js`의 `case 'error'`). **엔트리를 지우면 popup이 Undo를 무조건 숨겨 반쯤 번역된 페이지를 되돌릴 방법이 없어진다** — 조기 return 경로(추출 실패, 필터 후 0건)는 적용된 게 없으므로 `undoable`을 안 실어 기존대로 숨겨진다
 
 ## Safari 특유의 이슈 (재발 방지용 기록)
 
 - **정규식 문자 클래스에 CJK/한글 유니코드 범위를 넣으면 Safari가 `Invalid regular expression`을 던짐.** `countUnicodeRange()`처럼 `charCodeAt` 순회로 직접 범위 비교하는 방식으로 우회함 (`background.js`, `content.js` 둘 다 동일 로직 중복 존재 — 리팩터링 시 공유 모듈로 뺄 수 있으면 좋음)
 - **background script는 감싸는 HTML 문서 없이 로드하면 charset이 Latin-1로 기본 설정됨** (위 "왜 background.html로 감쌌는가" 참고)
 - `AbortSignal.any()`는 비교적 최근 API — 구버전 Safari 대응 폴백이 `combineSignals()`에 들어있음 (검증 안 됨, 실제 구버전에서 테스트 필요)
+- **iOS Safari는 포커스된 입력의 글자가 16px 미만이면 화면을 확대한다**(그리고 되돌리지 않는다). `popup.css`·`options.css` 끝의 `@media (pointer: coarse), (max-width: …)` 블록이 폼 컨트롤만 16px로 올려 확대 조건 자체를 없앤다 — `user-scalable=no`로 줌을 막는 방향은 안 씀(핀치 줌은 살려둔다). **폼 컨트롤을 추가하면 이 블록에도 넣을 것**
+- **팝업 `body`에 폭을 고정하지 말 것**: iOS 팝업은 시트로 뜨고 폭이 기기마다 다르다. `width: 360px`이면 시트 오른쪽에 죽은 여백이 남으므로 `min-width: 360px`(=macOS 팝업 폭) + `max-width: 100%`로 둔다. `<meta name="viewport" content="width=device-width, initial-scale=1">`도 함께 필요
 - **content script가 없는 탭에 `chrome.tabs.sendMessage`를 보내면 Safari는 reject하지 않고 `undefined`로 resolve함** (Chrome은 reject). 그래서 `file://` 페이지(manifest matches가 http/https뿐이라 미주입)에서 번역하면 에러가 아니라 "응답 없음"처럼 보임 — `background.js#classifyExtractedNodes()`가 `undefined`(미주입)와 빈 배열(텍스트 없음)을 구분해서 각각 다른 안내 메시지를 냄
 
 ## 알려진 이슈 / 미해결
 
 - **취소 완료 메시지가 에러 UI로 표시됨**: `'번역이 취소되었습니다.'`가 `action: 'error'` + 빨간 에러박스로 뜸. 사용자가 직접 취소한 건데 에러처럼 보임 — 별도 상태(success 스타일)로 분리하면 UX 개선됨
 - **Cancel 버튼에 중복클릭 방지 가드 없음**: `btnUndo`는 `disabled` 체크가 있는데 `btnCancel`은 없음. 기능적으로는 무해(background의 `cancelCurrentTranslation()`이 idempotent)하지만 스타일 불일치
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 31개, `test/background-logic.test.js` 85개, `test/options-logic.test.js` 21개, 총 182개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 2파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 32개, `test/background-logic.test.js` 88개, `test/options-logic.test.js` 21개, 총 186개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 2파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**

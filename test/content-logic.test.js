@@ -468,6 +468,15 @@ test('배선: showProgress/hideProgress가 세션 핑을 켜고 끈다', () => {
     'hideProgress에서 안 끄면 핑이 세션 후에도 계속 돈다');
 });
 
+// 부분 적용(streaming injection)으로 inject-units는 한 세션에 여러 번 온다 —
+// 여기서 표시기를 내리면 첫 그룹이 적용되는 순간 진행률이 사라진다
+test('배선: inject-units는 표시기를 내리지 않는다 (부분 적용으로 여러 번 온다)', () => {
+  const handler = src.slice(src.indexOf("case 'inject-units'"), src.indexOf("case 'extract-fallback-nodes'"));
+  assert.ok(handler.includes('sendResponse(statuses)'), 'inject-units 핸들러를 찾았는지 확인');
+  assert.ok(!/^\s*hideProgressBar\(\);/m.test(handler),
+    'inject-units에서 표시기를 내리면 부분 적용 중간에 진행률이 사라진다 — hideProgress가 내린다');
+});
+
 test('startSessionKeepalive: 중복 시작해도 타이머는 하나', () => {
   assert.ok(/function startSessionKeepalive\(\)[\s\S]*?if \(sessionKeepalive\) return;/.test(src),
     '중복 시작 방어가 없으면 재번역 때 핑이 두 벌 돈다');

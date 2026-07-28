@@ -304,7 +304,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     case 'error':
       resetToIdle();
-      btnUndo.style.display = 'none';
+      // undoable = 취소·실패 전에 일부라도 페이지에 적용됨 — Undo를 살려둬야 되돌릴 수 있다
+      btnUndo.style.display = message.undoable ? '' : 'none';
       progressContainer.classList.remove('visible');
       showError(message.message);
       break;
@@ -329,7 +330,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 function resetToIdle() {
   btnTranslate.style.display = '';
   btnTranslate.disabled = false;
-  btnTranslate.textContent = 'Translate to Korean';
+  btnTranslate.textContent = '한국어로 번역';
   btnCancel.style.display = 'none';
 }
 

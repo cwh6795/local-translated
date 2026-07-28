@@ -1004,7 +1004,8 @@ function setupMessageHandler() {
           return { id, status: injectUnit(unit, translated, !!plain) };
         });
         console.log(`[LM Translate] inject-units: ${JSON.stringify(statuses.map((s) => s.status))}`);
-        hideProgressBar();
+        // 표시기를 여기서 내리지 말 것 — 부분 적용으로 이 메시지가 세션 중 여러 번 오므로
+        // 첫 그룹이 적용되는 순간 진행률이 사라진다. 표시기는 hideProgress가 확실히 내린다
         sendResponse(statuses);
         return false;
       }
