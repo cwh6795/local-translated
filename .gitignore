@@ -1,0 +1,7 @@
+# macOS
+.DS_Store
+
+# Xcode 프로젝트는 생성물이라 저장소에 두지 않는다 (docs/xcode-build.md 참고).
+# 형제 디렉터리(../lt-xcode-all)에 만드는 게 기본이지만 repo 안에 만든 경우 대비
+*.xcodeproj/
+DerivedData/
