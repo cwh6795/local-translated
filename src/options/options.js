@@ -24,6 +24,7 @@ const DEFAULT_SETTINGS = {
   filterEnabled: true,
   contextEnabled: true,
   maxConcurrentRequests: 1,
+  progressStyle: 'bar',
 };
 
 // 폼 필드 정의 — id는 설정 키와 동일. kind가 값 읽기/쓰기 방식을 결정
@@ -41,9 +42,10 @@ const FIELDS = [
   { id: 'nodeFallback', kind: 'bool' },
   { id: 'filterEnabled', kind: 'bool' },
   { id: 'contextEnabled', kind: 'bool' },
+  { id: 'progressStyle', kind: 'select' },
 ];
 
-const SECTIONS = ['translation', 'server', 'quality', 'performance'];
+const SECTIONS = ['translation', 'server', 'quality', 'performance', 'display'];
 
 const $ = (sel) => document.querySelector(sel);
 const saveToast = $('#saveToast');

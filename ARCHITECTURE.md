@@ -15,8 +15,8 @@ src/                     # ← 배포되는 확장 자산은 전부 여기. Xcod
     options.html         # 설정 전용 페이지 (2열 마스터-디테일, 확장 자신의 탭에서 열림)
     options.js           # 설정 폼 로드/저장(부분 갱신), 섹션 라우팅, storage 동기화
     options.css          # 설정 페이지 스타일
-  content.js             # DOM 조작 — 텍스트 추출/주입, undo, progress bar
-  content.css            # 콘텐츠 스크립트용 스타일 (페이지 progress bar)
+  content.js             # DOM 조작 — 텍스트 추출/주입, undo, 진행률 표시기
+  content.css            # 콘텐츠 스크립트용 스타일 (하단 막대 / 우하단 도넛 표시기)
   icons/icon*.png        # 익스텐션 아이콘
 
 docs/  test/  spike/     # 배포물 아님 (번들에 안 들어감)
@@ -42,7 +42,7 @@ test-page.html           # 수동 테스트 픽스처 (http로 서빙해서 열 
 │  │  • Progress  │msg  │  • Unit extraction           │   │
 │  │  • Settings  │◀────│  • Translation injection     │   │
 │  │  • Status    │msg  │  • Undo                      │   │
-│  │  • Cancel    │────▶│  • Page progress bar         │   │
+│  │  • Cancel    │────▶│  • Page progress indicator   │   │
 │  └──────────────┘    └──────────┬───────────────────┘   │
 │         │                       │                        │
 │         │  chrome.storage       │  chrome.tabs           │
@@ -110,9 +110,9 @@ test-page.html           # 수동 테스트 픽스처 (http로 서빙해서 열 
 | B→C | `extract-fallback-nodes` | `{ unitId }` | 마커 검증 실패 단위 폴백 노드 추출 |
 | C→B | (response) | `{ id, text }[]` | 폴백 세그먼트 목록 |
 | B→C | `inject-translations` | `{ translations: [{ id, translation }] }` | 레거시 노드별 주입 (폴백) |
-| B→C | `setProgress` | `{ percent, text }` | 페이지 progress bar 업데이트 |
-| B→C | `showProgress` | `{}` | progress bar 표시 |
-| B→C | `hideProgress` | `{}` | progress bar 숨김 |
+| B→C | `setProgress` | `{ percent, text }` | 페이지 진행률 표시기 갱신 (스타일은 content가 결정) |
+| B→C | `showProgress` | `{}` | 표시기 표시 + 세션 keepalive 시작 |
+| B→C | `hideProgress` | `{}` | 표시기 숨김 + 세션 keepalive 종료 |
 | P→C | `undo` | `{}` | 마지막 번역 되돌리기 |
 | C→P, C→B | `undone` | `{}` | 원문 복원 완료. popup은 `sender.tab.id !== currentTabId`면 무시. background도 수신해 `translationState`의 해당 탭 `done` 엔트리를 정리 |
 
@@ -120,7 +120,7 @@ test-page.html           # 수동 테스트 픽스처 (http로 서빙해서 열 
 
 | key | value | 설명 |
 |-----|-------|------|
-| `settings` | `{ serverUrl, model, sourceLang, translationMode, maxTokens, apiTimeout, reasoningEffort, maxSegmentChars, nodeFallback, filterEnabled, contextEnabled, maxConcurrentRequests }` | 사용자 설정 |
+| `settings` | `{ serverUrl, model, sourceLang, translationMode, maxTokens, apiTimeout, reasoningEffort, maxSegmentChars, nodeFallback, filterEnabled, contextEnabled, maxConcurrentRequests, progressStyle }` | 사용자 설정 |
 | `translationState` | `{ "<tabId>": { status: 'inProgress' } \| { status: 'done', segments, elapsedSec } }` | 탭별 UI 영속 상태. 엔트리가 객체인 이유는 완료 문구(세그먼트 수+소요시간)를 팝업 재오픈 후에도 복원하기 위함 — 읽을 땐 항상 `entryStatus(entry)`를 거칠 것(옛 버전이 저장한 문자열 엔트리도 마이그레이션 없이 읽히는 지점, 이 경우 소요시간이 없어 진행률 줄 없이 Undo 버튼만 복원). **background만 접근**(popup은 `get-session-state` 질의), 쓰기는 `updateTranslationState()`로 직렬화. 진행 중 세션 자체(AbortController 등)의 진실의 원천은 background 메모리의 `sessions` Map — 이 키는 미러일 뿐. 옛 단일 슬롯 키 `translationInProgress`/`translationDone`은 폐지(기동 시 청소만 함) |
 
 ---
@@ -526,6 +526,7 @@ cancel-translate({tabId}) → cancelSession(tabId)
 | 서버 | `serverUrl`, `model` |
 | 번역 품질 | `maxSegmentChars`, `nodeFallback`, `filterEnabled`, `contextEnabled` |
 | 성능 | `maxConcurrentRequests`, `maxTokens`, `apiTimeout`, `reasoningEffort` |
+| 표시 | `progressStyle` — 페이지 진행률 표시기 (번역 동작에는 무영향) |
 
 **Save 버튼 없음** — `change` 이벤트(텍스트는 blur·Enter)마다 즉시 저장하고 "저장됨 ✓"를 2초 표시. Save 버튼을 두면 미저장 이탈과 페이지 간 스냅샷 불일치가 남는다.
 
@@ -557,7 +558,8 @@ cancel-translate({tabId}) → cancelSession(tabId)
   "nodeFallback": true,
   "filterEnabled": true,
   "contextEnabled": true,
-  "maxConcurrentRequests": 1
+  "maxConcurrentRequests": 1,
+  "progressStyle": "bar"
 }
 ```
 
@@ -575,6 +577,7 @@ cancel-translate({tabId}) → cancelSession(tabId)
 | `filterEnabled` | `true` | 번역 전 LLM 전처리 — 비번역 단위(JS 코드·식별자 등) YES/NO 분류로 제거 |
 | `contextEnabled` | `true` | 문맥 주입 — 문서 전역 컨텍스트(메타데이터+브리프)를 모든 요청에 주입 (fail-open) |
 | `maxConcurrentRequests` | `1` | 전역 동시 LLM 요청 수. `effectiveMaxConcurrent()`가 1~16 클램프. 1(기본) = FIFO 순차로 기존과 동등, 서버가 병렬 추론을 지원할 때만 올릴 것 |
+| `progressStyle` | `bar` | 페이지 진행률 표시기 — `bar`(하단 막대) / `circle`(우하단 도넛) / `none`(숨김). content.js만 소비하며, `none`이어도 세션 keepalive는 그대로 동작 |
 
 ### 읽기/쓰기 규약 (writer가 둘)
 

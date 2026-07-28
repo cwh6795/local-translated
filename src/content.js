@@ -41,12 +41,13 @@ const INLINE_TAGS = new Set([
 
 // ── 상태 ─────────────────────────────────────────────────
 
-// content script가 실제로 소비하는 설정은 maxSegmentChars 하나뿐 (getMaxSegmentChars).
-// 나머지 키는 storage에서 그대로 들어와 보관만 됨
+// content script가 실제로 소비하는 설정은 maxSegmentChars(getMaxSegmentChars)와
+// progressStyle(resolveProgressStyle) 둘뿐. 나머지 키는 storage에서 그대로 들어와 보관만 됨
 let settings = {
   serverUrl: 'http://localhost:1234',
   model: 'qwen3:8b',
   sourceLang: 'auto',
+  progressStyle: 'bar',
 };
 
 let originalMap = new Map();  // id → { node, originalText }
@@ -70,34 +71,113 @@ init();
 async function init() {
   await loadSettings();
   setupMessageHandler();
+  setupSettingsSync();
   observeMutations();
-  createProgressBar();
+  renderProgress();
 }
 
-function createProgressBar() {
-  const bar = document.createElement('div');
-  bar.id = 'lm-translate-progress';
-  bar.innerHTML = '<div class="bar"></div>';
-  document.body.appendChild(bar);
+// ── 진행률 표시기 ────────────────────────────────────────
+//
+// 표시 스타일은 settings.progressStyle로 고른다:
+//   'bar'    — 페이지 하단 가로 막대 (기본, 옛 동작 그대로)
+//   'circle' — 우하단 도넛형 원 (가운데 구멍 + 퍼센트 숫자)
+//   'none'   — 표시 안 함
+//
+// **표시 여부와 세션 keepalive는 별개 관심사다.** 'none'이어도 showProgress/hideProgress
+// 메시지는 그대로 오고 startSessionKeepalive/stopSessionKeepalive는 계속 돈다 —
+// 여기서 두 관심사를 섞으면 표시를 끈 사용자만 iOS에서 background가 죽어 번역이 끊긴다.
+
+const PROGRESS_ID = 'lm-translate-progress';
+const PROGRESS_STYLES = ['bar', 'circle', 'none'];
+const PROGRESS_RING_CIRCUMFERENCE = 125.664; // 2π×20 — content.css의 r=20과 함께 바뀌어야 함
+
+// 표시기의 진실의 원천. 스타일 변경 시 DOM을 통째로 갈아끼우므로
+// (막대 ↔ 원은 구조가 다름) 진행 상태를 DOM 밖에 들고 있어야 재조립할 수 있다
+let progressState = { percent: 0, text: '', visible: false };
+
+function resolveProgressStyle(raw) {
+  return PROGRESS_STYLES.indexOf(raw) >= 0 ? raw : 'bar';
+}
+
+// SVG 도넛의 채움 길이 — stroke-dasharray를 둘레로 고정하고 offset을 줄여 채운다
+function progressDashOffset(percent) {
+  return PROGRESS_RING_CIRCUMFERENCE * (1 - clampPercent(percent) / 100);
+}
+
+function clampPercent(percent) {
+  const n = Number(percent);
+  if (!isFinite(n)) return 0;
+  return Math.max(0, Math.min(100, n));
+}
+
+// 클래스 이름은 전부 lm- 접두사를 붙인다. **여긴 페이지의 전역 CSS 네임스페이스다** —
+// `ring`/`bar`/`visible` 같은 흔한 이름을 쓰면 사이트 CSS가 우리 요소를 그대로 때린다
+// (실제로 어떤 사이트의 `.ring` 규칙이 SVG에 파란 배경을 칠해 원 위에 파란 사각형이 떴다).
+// 컨테이너 id만 네임스페이스하고 자식 클래스를 안 하면 반쪽짜리 방어다
+function progressMarkup(style) {
+  if (style === 'circle') {
+    return '<svg class="lm-ring" viewBox="0 0 48 48" aria-hidden="true">'
+      + '<circle class="lm-ring-track" cx="24" cy="24" r="20"></circle>'
+      + '<circle class="lm-ring-fill" cx="24" cy="24" r="20"></circle>'
+      + '</svg><span class="lm-ring-label">0%</span>';
+  }
+  return '<div class="lm-bar"></div>';
+}
+
+// 현재 스타일에 맞는 표시기 요소를 보장한다 ('none'이면 제거하고 null).
+// 스타일이 바뀌었으면 기존 요소를 버리고 새로 만든다 — 구조가 달라 재사용 불가
+function ensureProgressIndicator() {
+  const style = resolveProgressStyle(settings.progressStyle);
+  let el = document.getElementById(PROGRESS_ID);
+  if (style === 'none') {
+    if (el) el.remove();
+    return null;
+  }
+  if (el && el.dataset.progressStyle === style) return el;
+  if (el) el.remove();
+  if (!document.body) return null;
+  el = document.createElement('div');
+  el.id = PROGRESS_ID;
+  el.dataset.progressStyle = style;
+  el.className = `lm-style-${style}`;
+  el.innerHTML = progressMarkup(style);
+  document.body.appendChild(el);
+  return el;
+}
+
+// progressState → DOM. 스타일 전환·설정 변경·진행률 갱신이 전부 이 하나를 거친다
+function renderProgress() {
+  const el = ensureProgressIndicator();
+  if (!el) return;
+  el.classList.toggle('lm-visible', progressState.visible);
+  el.title = progressState.text || '';
+  const percent = clampPercent(progressState.percent);
+  const bar = el.querySelector('.lm-bar');
+  if (bar) bar.style.width = `${percent}%`;
+  const fill = el.querySelector('.lm-ring-fill');
+  if (fill) {
+    fill.style.strokeDasharray = String(PROGRESS_RING_CIRCUMFERENCE);
+    fill.style.strokeDashoffset = String(progressDashOffset(percent));
+  }
+  const label = el.querySelector('.lm-ring-label');
+  if (label) label.textContent = `${Math.round(percent)}%`;
 }
 
 function hideProgressBar() {
-  const bar = document.getElementById('lm-translate-progress');
-  if (bar) bar.classList.remove('visible');
+  progressState.visible = false;
+  renderProgress();
 }
 
 function showProgressBar() {
-  const bar = document.getElementById('lm-translate-progress');
-  if (bar) bar.classList.add('visible');
+  progressState = { percent: 0, text: '', visible: true };
+  renderProgress();
 }
 
 function updateProgressBar(percent, text) {
-  const bar = document.getElementById('lm-translate-progress');
-  if (!bar) return;
-  bar.classList.add('visible');
-  const innerBar = bar.querySelector('.bar');
-  if (innerBar) innerBar.style.width = `${percent}%`;
-  if (text) bar.title = text;
+  progressState.visible = true;
+  progressState.percent = clampPercent(percent);
+  if (text) progressState.text = text;
+  renderProgress();
 }
 
 // ── 설정 ─────────────────────────────────────────────────
@@ -108,6 +188,19 @@ function loadSettings() {
       settings = normalizeSettings({ ...settings, ...(data.settings || {}) });
       resolve();
     });
+  });
+}
+
+// content script는 페이지 수명 내내 살아있으므로 init의 1회 로드만으로는
+// 옵션 페이지에서 바꾼 progressStyle이 다음 페이지 로드 전까지 반영되지 않는다.
+// maxSegmentChars는 세션 시작 시점에 읽히므로 이 동기화 없이도 신선하지만,
+// 표시기는 이미 화면에 있는 DOM이라 즉시 다시 그려야 한다
+function setupSettingsSync() {
+  if (!chrome.storage || !chrome.storage.onChanged) return;
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !changes.settings) return;
+    settings = normalizeSettings({ ...settings, ...(changes.settings.newValue || {}) });
+    renderProgress();
   });
 }
 

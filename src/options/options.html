@@ -15,6 +15,7 @@
         <li><button class="nav-item" data-section="server">서버</button></li>
         <li><button class="nav-item" data-section="quality">번역 품질</button></li>
         <li><button class="nav-item" data-section="performance">성능</button></li>
+        <li><button class="nav-item" data-section="display">표시</button></li>
       </ul>
     </nav>
 
@@ -145,6 +146,22 @@
             <option value="high">High</option>
           </select>
           <span class="hint">OpenAI 표준 <code>reasoning_effort</code> 필드를 그대로 전달합니다. vLLM·Ollama는 서버가 알아서 변환하지만, LM Studio는 아직 안정적으로 지원하지 않습니다.</span>
+        </div>
+      </section>
+
+      <!-- 표시 -->
+      <section class="panel" id="panel-display" hidden>
+        <h2>표시</h2>
+        <p class="panel-desc">번역 중인 페이지에 나타나는 진행 표시에 대한 항목입니다. 번역 동작 자체에는 영향을 주지 않습니다.</p>
+
+        <div class="field">
+          <label for="progressStyle">진행률 표시</label>
+          <select id="progressStyle">
+            <option value="bar">하단 막대 — 페이지 맨 아래 가로 진행 바</option>
+            <option value="circle">우하단 원형 — 도넛형 원 + 퍼센트 숫자</option>
+            <option value="none">표시 안 함</option>
+          </select>
+          <span class="hint">표시를 꺼도 번역 진행 상황은 팝업에서 그대로 볼 수 있고, 번역 속도·동작은 달라지지 않습니다.</span>
         </div>
       </section>
     </main>

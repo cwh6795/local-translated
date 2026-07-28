@@ -241,8 +241,19 @@ test('폼 필드 정의가 DEFAULT_SETTINGS의 설정 키를 빠짐없이 덮음
 
 // ── 섹션 라우팅 ──────────────────────────────────────────
 
+test('SECTIONS의 모든 섹션이 HTML에 패널·네비 항목을 갖는다', () => {
+  const m = optionsSrc.match(/const SECTIONS = \[[^\]]*\];/);
+  assert.ok(m, 'SECTIONS 정의를 찾을 수 없음');
+  const SECTIONS = new Function(m[0] + '\nreturn SECTIONS;')();
+  const html = readFile('options/options.html');
+  for (const name of SECTIONS) {
+    assert.ok(html.includes(`id="panel-${name}"`), `${name} 패널이 HTML에 없음 (빈 화면이 됨)`);
+    assert.ok(html.includes(`data-section="${name}"`), `${name} 네비 항목이 HTML에 없음 (진입 불가)`);
+  }
+});
+
 test('sectionFromHash: 알 수 없는 해시는 첫 섹션으로', () => {
-  const SECTIONS = ['translation', 'server', 'quality', 'performance'];
+  const SECTIONS = ['translation', 'server', 'quality', 'performance', 'display'];
   const { sectionFromHash } = loadFrom(optionsSrc, ['sectionFromHash'], { SECTIONS });
   assert.strictEqual(sectionFromHash('#server'), 'server');
   assert.strictEqual(sectionFromHash('server'), 'server', '# 없이도 허용');

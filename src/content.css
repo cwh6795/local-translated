@@ -1,30 +1,131 @@
 /**
  * content.css — 번역 진행 상태 표시
  *
- * 페이지 하단에 얇은 progress bar를 표시하여
- * 번역 중임을 사용자에게 알려줌.
+ * 표시기는 settings.progressStyle에 따라 두 형태 중 하나로 렌더된다
+ * (content.js#ensureProgressIndicator가 요소를 통째로 갈아끼움):
+ *   .lm-style-bar    — 페이지 하단 가로 막대 (기본, 옛 동작 그대로)
+ *   .lm-style-circle — 우하단 도넛형 원 (가운데 구멍 + 퍼센트 숫자)
+ * 'none'이면 요소 자체가 DOM에 없다.
+ *
+ * **클래스 이름은 전부 lm- 접두사를 붙인다.** 여긴 임의의 웹페이지 DOM이고
+ * 클래스는 그 페이지의 전역 CSS 네임스페이스다 — `ring`/`bar`/`visible` 같은 흔한
+ * 이름을 쓰면 사이트 CSS가 우리 요소를 그대로 때린다 (실제로 어떤 사이트의 `.ring`
+ * 규칙이 SVG에 파란 배경을 칠해 원 위에 파란 사각형이 떴다. `.visible`이 물렸다면
+ * 표시기가 통째로 안 보였을 것).
+ *
+ * 같은 이유로 상속·기본값을 기대하지 않는다 — 폰트·박스 모델·색·배경을 전부 명시하고,
+ * 페이지가 태그 선택자(`svg`, `span`, `circle`)로 건드릴 수 있는 것은 되돌려 놓는다.
  */
 
 #lm-translate-progress {
   position: fixed;
+  z-index: 2147483647;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+  /* 표시기는 페이지 콘텐츠가 아니라 오버레이 — 선택 대상이 되면 안 된다.
+     pointer-events: none은 마우스 드래그만 막고 Cmd+A는 못 막는다 */
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#lm-translate-progress.lm-visible {
+  opacity: 1;
+}
+
+/* 그래도 선택 범위에 들어갔을 때를 위한 2차 방어 */
+#lm-translate-progress ::selection {
+  background: transparent;
+}
+
+/* ── 하단 막대 ────────────────────────────────────────── */
+
+#lm-translate-progress.lm-style-bar {
   bottom: 0;
   left: 0;
   right: 0;
   height: 4px;
   background: transparent;
-  z-index: 2147483647;
-  pointer-events: none;
-  transition: opacity 0.3s ease;
 }
 
-#lm-translate-progress.visible {
-  opacity: 1;
-}
-
-#lm-translate-progress .bar {
+#lm-translate-progress.lm-style-bar .lm-bar {
+  display: block;
   height: 100%;
   width: 0%;
+  margin: 0;
+  padding: 0;
+  border: 0;
   background: linear-gradient(90deg, #4f46e5, #7c3aed);
   border-radius: 0 2px 2px 0;
   transition: width 0.3s ease;
+}
+
+/* ── 우하단 도넛 ──────────────────────────────────────── */
+
+#lm-translate-progress.lm-style-circle {
+  bottom: 16px;
+  right: 16px;
+  width: 56px;
+  height: 56px;
+  box-sizing: border-box;
+  padding: 4px;
+  border-radius: 50%;
+  background: rgba(17, 17, 20, 0.86);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
+}
+
+#lm-translate-progress.lm-style-circle .lm-ring {
+  display: block;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none; /* 사이트가 svg에 배경을 주는 경우 대비 */
+  /* 12시 방향에서 시계방향으로 차오르게 (SVG 원의 시작점은 3시) */
+  transform: rotate(-90deg);
+}
+
+#lm-translate-progress.lm-style-circle .lm-ring-track,
+#lm-translate-progress.lm-style-circle .lm-ring-fill {
+  fill: none;
+  stroke-width: 5;
+}
+
+#lm-translate-progress.lm-style-circle .lm-ring-track {
+  stroke: rgba(255, 255, 255, 0.18);
+}
+
+#lm-translate-progress.lm-style-circle .lm-ring-fill {
+  stroke: #8b7cf6;
+  stroke-linecap: round;
+  /* dasharray/dashoffset은 content.js가 인라인으로 씀 (둘레 125.664 = 2π×20) */
+  transition: stroke-dashoffset 0.3s ease;
+}
+
+#lm-translate-progress.lm-style-circle .lm-ring-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  font-style: normal;
+  line-height: 1;
+  letter-spacing: 0;
+  text-transform: none;
+  color: #ffffff;
+  text-shadow: none;
 }

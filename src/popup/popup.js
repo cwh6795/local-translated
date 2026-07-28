@@ -30,6 +30,7 @@ const DEFAULT_SETTINGS = {
   maxTokens: 0,              // 0 = auto-calculate
   apiTimeout: 0,             // 0 = auto-calculate
   reasoningEffort: 'none',   // 'none' | 'low' | 'medium' | 'high'
+  progressStyle: 'bar',      // 'bar' | 'circle' | 'none' — 페이지 진행률 표시기 (content script가 소비)
 };
 
 // DOM 요소

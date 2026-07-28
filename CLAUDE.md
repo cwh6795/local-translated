@@ -19,7 +19,7 @@ popup (팝업, ephemeral)          background page (event page)         content 
 
 options 페이지 (확장 자신의 탭)
 ──────────────────────────
-설정 13개 전부 편집 → chrome.storage.local
+설정 14개 전부 편집 → chrome.storage.local
 메시지 안 주고받음. background가 세션 시작 시 storage에서 읽어감
 ```
 
@@ -69,8 +69,8 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 | `background.html` | `background.js`를 감싸는 얇은 wrapper (charset 고정용, 로직 없음) |
 | `background.js` | 번역 오케스트레이션 전체: 메시지 리스너, LLM 서버 API 호출, 번역 파싱, 언어 감지, 취소 처리 |
 | `popup/popup.html`, `popup.js`, `popup.css` | 실행 표면. 버튼 3개(Translate/Undo/Cancel), 진행률, 연결 상태, 원본 언어·번역 모드, 설정 페이지 열기 |
-| `options/options.html`, `options.js`, `options.css` | 설정 전용 페이지(2026-07-26 분리). 2열 마스터-디테일 4섹션, 설정 13개 편집, Save 버튼 없이 즉시 저장. 설계 근거는 `docs/superpowers/specs/2026-07-26-options-page-design.md` |
-| `content.js`, `content.css` | 블록 단위 추출/직렬화/절단·마커 주입·Undo(주 경로) + 텍스트 노드 추출(TreeWalker, 폴백 경로), 페이지 하단 progress bar |
+| `options/options.html`, `options.js`, `options.css` | 설정 전용 페이지(2026-07-26 분리). 2열 마스터-디테일 5섹션(번역/서버/번역 품질/성능/표시), 설정 14개 편집, Save 버튼 없이 즉시 저장. 설계 근거는 `docs/superpowers/specs/2026-07-26-options-page-design.md` |
+| `content.js`, `content.css` | 블록 단위 추출/직렬화/절단·마커 주입·Undo(주 경로) + 텍스트 노드 추출(TreeWalker, 폴백 경로), 페이지 진행률 표시기(`progressStyle`로 하단 막대/우하단 도넛/숨김) |
 | `test-page.html` | 수동 테스트용 로컬 픽스처 페이지 |
 
 ## 메시지 프로토콜
@@ -86,7 +86,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - `{action: 'extract-fallback-nodes', unitId}` — 마커 검증 실패 단위의 서브트리를 노드별 세그먼트로 재추출(레거시 폴백 경로 진입점), content가 세그먼트 배열 `sendResponse`
 - `{action: 'inject-translations', translations}` — 번역 결과 DOM에 주입. **레거시 노드별 경로** — invalid 단위 회복 라운드(nodeFallback ON, 아래 "번역 파이프라인" §8 참고)에서 실제로 사용됨
 - `{action: 'extract-nodes'}` → content가 텍스트 노드 배열 `sendResponse` — content.js 핸들러는 남아있지만 **background.js 어디에서도 더 이상 이 액션을 보내지 않는 미사용 잔존 코드** (회복 라운드는 `extract-fallback-nodes`를 씀; grep 확인 — `extract-nodes` 문자열은 로그/주석에만 남아 있고 `sendMessage` 호출부는 없음)
-- `{action: 'showProgress' | 'hideProgress'}`, `{action: 'setProgress', percent, text}` — 페이지 하단 progress bar
+- `{action: 'showProgress' | 'hideProgress'}`, `{action: 'setProgress', percent, text}` — 페이지 진행률 표시기 (표시 스타일과 무관하게 항상 전송 — content가 그릴지 말지 결정)
 - `{action: 'undo'}` — 원문 복원 (블록 단위 + 레거시 노드 단위 모두 복원)
 
 **background → popup** (`chrome.runtime.sendMessage`, 팝업 닫혀있으면 그냥 안 옴). 전부 `tabId` 포함 — popup은 `message.tabId !== currentTabId`면 무시(다른 탭 진행률이 새지 않도록)
@@ -129,7 +129,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 ### 진행률 보고 시점 (`reportProgress`)
 
-팝업(`action: 'progress'`) + 페이지 하단 바(`action: 'setProgress'`) + `session.progress`(팝업 재오픈 복원용) 세 채널을 `reportProgress(tabId, session, percent, text, current, total)` 하나가 동기화한다. **보고 종류가 두 가지이고, 섞으면 안 된다**:
+팝업(`action: 'progress'`) + 페이지 표시기(`action: 'setProgress'`, 위 "페이지 진행률 표시기" 참고) + `session.progress`(팝업 재오픈 복원용) 세 채널을 `reportProgress(tabId, session, percent, text, current, total)` 하나가 동기화한다. **보고 종류가 두 가지이고, 섞으면 안 된다**:
 
 - **단계 시작 보고** — 단계에 진입하는 즉시 그 단계 이름을 쓴다. 단계 전환을 사용자가 제때 인지하는 유일한 수단
 - **단계 내 진척 보고** — 한 단계가 N개 요청으로 쪼개질 때만, 요청 완료마다 `(g/N)`을 갱신
@@ -157,6 +157,17 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - 세션 시작 직후(`createSession`)의 `session.progress`는 `{percent: 0, text: ''}`인데, popup은 `text`가 비면 `'번역 중...'` 폴백을 쓴다(`popup.js#restoreSessionState`). 첫 시작 보고가 즉시 나가므로 이 폴백은 사실상 안 보임
 - **완료 문구만 `reportProgress`를 안 거친다** — 세션이 이미 끝나 `session.progress`가 무의미하고(`finally`에서 `sessions.delete`), 영속 복원은 `translationState`의 done 엔트리가 담당하기 때문. popup의 `done` 핸들러가 `showDoneProgress(message.text)`로 진행률 줄을 **숨기지 않고** 문구만 교체한다(바는 100%로 채운 채). 소요시간은 `createSession`의 `startedAt` 기준이라 추출·전처리·분석·번역·주입 전부 포함 — 사용자가 버튼 누르고 기다린 시간과 일치. 1초 미만도 `Math.max(1, …)`로 `1초`로 표시
 - 완료 문구가 사라지는 시점: Undo(`undone` → background가 done 엔트리 삭제, popup이 진행률 줄 숨김) / 재번역 시작 / 페이지 이동·탭 닫힘(`cleanupTab`) / 에러·취소. 상태 표시줄(`statusText`)은 건드리지 않으므로 LLM 서버 연결 상태 표시와 충돌하지 않는다
+
+### 페이지 진행률 표시기 (`progressStyle`)
+
+번역 중인 페이지에 얹히는 표시기는 `settings.progressStyle`로 고른다 — `'bar'`(하단 가로 막대, 기본·옛 동작 그대로) / `'circle'`(우하단 도넛, 가운데 구멍 + 퍼센트 숫자) / `'none'`(표시 안 함). background는 이 값을 보지 않는다: `showProgress`/`setProgress`/`hideProgress`는 스타일과 무관하게 **항상** 나가고, 그릴지 말지는 content script가 정한다.
+
+- **표시와 세션 keepalive는 별개 관심사다.** `'none'`이어도 `showProgress`/`hideProgress` 케이스는 `startSessionKeepalive`/`stopSessionKeepalive`를 그대로 호출한다 — 여기서 두 관심사를 섞으면 **표시를 끈 사용자만** iOS에서 background가 유휴로 죽어 번역이 끊긴다. `showProgressBar`/`hideProgressBar`/`updateProgressBar` 어느 것도 keepalive를 만지지 않는 게 그 경계이고, 테스트가 문자열 수준으로 박제한다
+- 상태는 DOM이 아니라 `progressState = {percent, text, visible}`에 있다 — 막대와 도넛은 마크업이 달라 스타일이 바뀌면 요소를 통째로 갈아끼우는데(`ensureProgressIndicator`), 그때 진행 중인 세션의 진행률을 재조립하려면 DOM 밖에 원본이 있어야 한다. 같은 스타일이면 요소를 재사용한다
+- 도넛은 SVG 원 하나(`r=20`, viewBox 48) + `stroke-dasharray`를 둘레(125.664 = 2π×20)로 고정하고 `stroke-dashoffset`을 줄여 채운다. **둘레 상수는 `content.js`와 `content.css`의 `r`이 함께 바뀌어야 맞는다**
+- content script는 페이지 수명 내내 살아있어 init의 1회 설정 로드로는 옵션 변경이 반영되지 않는다 → `setupSettingsSync()`가 `chrome.storage.onChanged`를 구독해 즉시 다시 그린다. (`maxSegmentChars`는 세션 시작 시점에 읽히므로 이 동기화 없이도 신선했지만, 표시기는 이미 화면에 있는 DOM이라 다르다)
+- **클래스 이름은 전부 `lm-` 접두사** (`lm-visible`/`lm-bar`/`lm-ring*`, 컨테이너 id는 이미 `lm-translate-progress`). 여긴 그 페이지의 전역 CSS 네임스페이스라, `ring`·`bar` 같은 흔한 이름을 쓰면 사이트 CSS가 우리 요소를 그대로 때린다 — 실제로 어떤 사이트의 `.ring` 규칙이 SVG에 파란 배경을 칠해 도넛 위에 파란 사각형이 떴다. `.visible`이 물렸다면 표시기가 통째로 안 보였을 것(원인 추적이 훨씬 어려운 증상). 테스트가 마크업·CSS 양쪽에서 접두사 없는 이름을 금지한다
+- 같은 이유로 표시기 CSS는 **상속·기본값을 기대하지 않는다** — 폰트·박스 모델·색·배경을 전부 명시하고, 페이지가 태그 선택자(`svg`, `span`)로 건드릴 수 있는 것은 되돌려 놓는다. 오버레이지 페이지 콘텐츠가 아니므로 `user-select: none`도 함께 붙인다
 
 ### 동시 요청 세마포어 (`llmSemaphore`)
 
@@ -224,6 +235,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
   filterEnabled: true,       // true = 번역 전 LLM 전처리 — 비번역 단위(JS 코드·식별자 등)를 YES/NO 분류로 제외 (파이프라인 §2, fail-open)
   contextEnabled: true,      // true = 문맥 주입 — 문서 전역 컨텍스트(메타데이터+브리프)를 모든 요청에 주입 (파이프라인 §2.5, fail-open)
   maxConcurrentRequests: 1,  // 전역 동시 LLM 요청 수. effectiveMaxConcurrent()가 1~16 클램프. 1(기본) = FIFO 순차로 기존과 동등. 서버가 병렬 추론을 지원할 때만 올릴 것 (LM Studio 병렬 설정 / vLLM / Ollama num_parallel)
+  progressStyle: 'bar',      // 'bar'(하단 막대) | 'circle'(우하단 도넛) | 'none'(숨김). content.js만 소비 — 아래 "페이지 진행률 표시기" 참고
 }
 ```
 
@@ -279,7 +291,7 @@ translationState = {
 
 - **취소 완료 메시지가 에러 UI로 표시됨**: `'번역이 취소되었습니다.'`가 `action: 'error'` + 빨간 에러박스로 뜸. 사용자가 직접 취소한 건데 에러처럼 보임 — 별도 상태(success 스타일)로 분리하면 UX 개선됨
 - **Cancel 버튼에 중복클릭 방지 가드 없음**: `btnUndo`는 `disabled` 체크가 있는데 `btnCancel`은 없음. 기능적으로는 무해(background의 `cancelCurrentTranslation()`이 idempotent)하지만 스타일 불일치
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 23개, `test/background-logic.test.js` 85개, `test/options-logic.test.js` 20개, 총 173개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시), background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 2파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 31개, `test/background-logic.test.js` 85개, `test/options-logic.test.js` 21개, 총 182개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 2파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**

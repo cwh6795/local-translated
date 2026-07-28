@@ -32,6 +32,7 @@ const DEFAULT_SETTINGS = {
   filterEnabled: true,
   contextEnabled: true,
   maxConcurrentRequests: 1,
+  progressStyle: 'bar',      // content script 전용 표시 설정 (background는 소비 안 함, 3파일 일치용)
 };
 
 let settings = { ...DEFAULT_SETTINGS };
