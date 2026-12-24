@@ -993,7 +993,7 @@ test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는
     const { renderChatPresets } = load(['renderChatPresets', 'chatPresetList'], {
       chatUi: { presets, input: { value: over.typed || '' } }, chatOpen: true, chatView: over.view || 'talk',
       chatQuote: over.quote || null, isAskableImage: () => true, startImagePick: () => sent.push('PICK'), document: { images: over.images || [] },
-      chatList: [{ id: 'c', url: over.url || 'here' }], chatCurrent: 'c', chatPageUrl: () => 'here',
+      chatList: [{ id: 'c', url: over.url || 'here', turns: over.turns || [] }], chatCurrent: 'c', chatPageUrl: () => 'here',
       settings: { chatPresets: 'presets' in over ? over.presets : ['요약해줘', ' '], imagePresets: ['사진 설명'] },
       chatButton: (cls, text, onPress) => ({ text, onPress }), sendQuestion: (q) => sent.push(q),
     });
@@ -1006,6 +1006,9 @@ test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는
   shown.els[0].onPress();
   assert.strictEqual(sent.join('|'), '요약해줘');
   assert.strictEqual(run({ typed: '근' }).hidden, true);
+  assert.strictEqual(run({ turns: [{ state: 'waiting' }] }).hidden, true, '보낸 뒤에는 질문만 남긴다');
+  assert.strictEqual(run({ turns: [{ state: 'waiting' }], quote: { image: 'a.png' } }).hidden, false, '기다리는 중에 새 사진을 붙이면 보인다');
+  assert.strictEqual(run({ turns: [{ state: 'done' }] }).hidden, false);
   assert.strictEqual(run({ view: 'list' }).hidden, true);
   assert.strictEqual(run({ url: 'before' }).hidden, true);
   assert.strictEqual(run({ presets: [] }).hidden, true);
@@ -1015,6 +1018,21 @@ test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는
   assert.strictEqual(pickable.hidden, false, '페이지에 사진이 있으면 고르기 버튼은 남는다');
   pickable.els[0].onPress();
   assert.strictEqual(sent.pop(), 'PICK');
+});
+
+test('sendQuestion: 보내면 붙인 사진을 떼고, 실패하면 그대로 둔다', () => {
+  let message;
+  // 바깥 변수(chatQuote)가 바뀌는지 봐야 해서 load 대신 직접 평가한다
+  const run = (reply) => new Function('sendToBackground', `
+    let chatSending = false, chatView = 'talk', chatCurrent = 'c', chatQuote = { text: '', around: '', image: 'a.png' };
+    const chatUi = { input: { value: '' }, hint: {}, body: {} };
+    const growChatInput = () => {}, applyChats = () => {}, isTouchDevice = () => false;
+    ${extract('sendQuestion')}
+    sendQuestion('번역해줘');
+    return chatQuote;`)((m) => { message = m; return { then: (done) => done(reply) }; });
+  assert.strictEqual(run({ chatId: 'c', chats: [] }), null);
+  assert.strictEqual(message.image, 'a.png');
+  assert.strictEqual(run(undefined).image, 'a.png');
 });
 
 // ── 실행 ─────────────────────────────────────────────────

@@ -1959,6 +1959,7 @@ function sendQuestion(preset) {
   const question = preset || chatUi.input.value.trim();
   if (!question || chatSending) return;
   chatSending = true;
+  const sent = chatQuote;
   const message = { action: 'chat-ask', chatId: chatCurrent, question, quote: chatQuote ? chatQuote.text : '', around: chatQuote ? chatQuote.around : '', image: (chatQuote && chatQuote.image) || '' };
   if (!chatCurrent) message.page = { url: chatPageUrl(), title: document.title.trim() || location.hostname, text: chatPageText() };
   sendToBackground(message).then((r) => {
@@ -1967,6 +1968,7 @@ function sendQuestion(preset) {
     if (!preset) chatUi.input.value = '';
     growChatInput();
     if (isTouchDevice()) chatUi.input.blur(); // 키보드를 내려 답이 보이게
+    if (chatQuote === sent) chatQuote = null; // 보낸 글·사진은 대화에 남아 있어 이어서 물을 수 있다
     chatCurrent = r.chatId;
     chatView = 'talk';
     applyChats(r.chats);
@@ -2178,7 +2180,7 @@ function chatPresetList(value) {
   return Array.isArray(value) ? value.filter((q) => typeof q === 'string' && q.trim() !== '') : [];
 }
 
-// 직접 쓰는 중에는 숨긴다. 이전 페이지의 대화를 보는 중에도 숨긴다 —
+// 직접 쓰는 중이거나 답을 기다리는 중에는 숨긴다. 이전 페이지의 대화를 보는 중에도 숨긴다 —
 // '요약해줘'가 지금 페이지가 아니라 이전 페이지에 대한 질문이 되기 때문
 function renderChatPresets() {
   if (!chatUi || !chatOpen) return;
@@ -2186,7 +2188,8 @@ function renderChatPresets() {
   const elsewhere = !!chat && chat.url !== chatPageUrl();
   const list = chatPresetList(chatQuote && chatQuote.image ? settings.imagePresets : settings.chatPresets);
   const canPick = !chatQuote && settings.imageButton !== false && Array.from(document.images).some(isAskableImage);
-  chatUi.presets.hidden = (list.length === 0 && !canPick) || chatView === 'list' || elsewhere || chatUi.input.value !== '';
+  const waiting = !!chat && !chatQuote && chat.turns.some((t) => t.state === 'waiting');
+  chatUi.presets.hidden = waiting || (list.length === 0 && !canPick) || chatView === 'list' || elsewhere || chatUi.input.value !== '';
   const drawn = JSON.stringify([canPick, list]);
   if (chatUi.presets.dataset.drawn === drawn) return; // 누르는 도중에 버튼이 바뀌지 않게
   chatUi.presets.dataset.drawn = drawn;
