@@ -69,7 +69,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 | `manifest.json` | MV2. `background.page: "background.html"`, **`persistent: false`**(2026-07-26, iOS 이식 2단계 — 아래 "비영속 background와 세션 keepalive" 참고). content_scripts는 모든 `http(s)://*/*`에 `document_idle`로 주입 |
 | `background.html` | `background.js`를 감싸는 얇은 wrapper (charset 고정용, 로직 없음) |
 | `background.js` | 번역 오케스트레이션 전체: 메시지 리스너, LLM 서버 API 호출, 번역 파싱, 언어 감지, 취소 처리 |
-| `popup/popup.html`, `popup.js`, `popup.css` | 실행 표면. 버튼 3개(번역/원문 ↔ 번역 보기/취소), 진행률, 연결 상태, 원본 언어·번역 모드·모델 선택·서버 전환(2개 이상 등록 시), 설정 페이지 열기 |
+| `popup/popup.html`, `popup.js`, `popup.css` | 실행 표면. 버튼 3개(번역/원문 ↔ 번역 보기/취소), 진행률, 연결 상태, 원본 언어·번역 모드·서버·모델 선택, 설정 페이지 열기 |
 | `options/options.html`, `options.js`, `options.css` | 설정 전용 페이지(2026-07-26 분리). 2열 마스터-디테일 5섹션(번역/서버/번역 품질/성능/표시), 설정 편집·서버 여러 개 등록·모델 목록 조회(연결 테스트)·기본값 복원, Save 버튼 없이 즉시 저장. 설계 근거는 `docs/superpowers/specs/2026-07-26-options-page-design.md` |
 | `content.js`, `content.css` | 블록 단위 추출/직렬화/절단·마커 주입·원문 ↔ 번역 전환(주 경로) + 텍스트 노드 추출(TreeWalker, 폴백 경로), 페이지 진행률 표시기(`progressStyle`로 하단 막대/우하단 도넛/숨김) |
 | `test-page.html` | 수동 테스트용 로컬 픽스처 페이지 |
@@ -363,7 +363,8 @@ translationState = {
 - **정규식 문자 클래스에 CJK/한글 유니코드 범위를 넣으면 Safari가 `Invalid regular expression`을 던짐.** `countUnicodeRange()`처럼 `charCodeAt` 순회로 직접 범위 비교하는 방식으로 우회함 (`background.js`, `content.js` 둘 다 동일 로직 중복 존재 — 리팩터링 시 공유 모듈로 뺄 수 있으면 좋음)
 - **background script는 감싸는 HTML 문서 없이 로드하면 charset이 Latin-1로 기본 설정됨** (위 "왜 background.html로 감쌌는가" 참고)
 - `AbortSignal.any()`는 비교적 최근 API — 구버전 Safari 대응 폴백이 `combineSignals()`에 들어있음 (검증 안 됨, 실제 구버전에서 테스트 필요)
-- **iOS Safari는 포커스된 입력의 글자가 16px 미만이면 화면을 확대한다**(그리고 되돌리지 않는다). `popup.css`·`options.css` 끝의 `@media (pointer: coarse), (max-width: …)` 블록이 폼 컨트롤만 16px로 올려 확대 조건 자체를 없앤다 — `user-scalable=no`로 줌을 막는 방향은 안 씀(핀치 줌은 살려둔다). **폼 컨트롤을 추가하면 이 블록에도 넣을 것**
+- **iOS Safari는 포커스된 입력의 글자가 16px 미만이면 화면을 확대한다**(그리고 되돌리지 않는다). `popup.css`(`pointer: coarse`)·`options.css`(폭 조건도 포함) 끝의 `@media` 블록이 폼 컨트롤만 16px로 올려 확대 조건 자체를 없앤다 — `user-scalable=no`로 줌을 막는 방향은 안 씀(핀치 줌은 살려둔다). **폼 컨트롤을 추가하면 이 블록에도 넣을 것**
+- **팝업을 연 직후 높이가 바뀌는 요소를 두지 말 것**: 설정을 읽은 뒤 서버 줄을 끼워 넣었더니 macOS 팝업 아래가 잘렸다(2026-12-24, 원인은 추정). 터치용 스타일에 폭 조건을 거는 것도 금물 — macOS 팝업이 360px라 함께 걸린다
 - **팝업 `body`에 폭을 고정하지 말 것**: iOS 팝업은 시트로 뜨고 폭이 기기마다 다르다. `width: 360px`이면 시트 오른쪽에 죽은 여백이 남으므로 `min-width: 360px`(=macOS 팝업 폭) + `max-width: 100%`로 둔다. `<meta name="viewport" content="width=device-width, initial-scale=1">`도 함께 필요
 - **content script가 없는 탭에 `chrome.tabs.sendMessage`를 보내면 Safari는 reject하지 않고 `undefined`로 resolve함** (Chrome은 reject). 그래서 `file://` 페이지(manifest matches가 http/https뿐이라 미주입)에서 번역하면 에러가 아니라 "응답 없음"처럼 보임 — `background.js#classifyExtractedNodes()`가 `undefined`(미주입)와 빈 배열(텍스트 없음)을 구분해서 각각 다른 안내 메시지를 냄
 

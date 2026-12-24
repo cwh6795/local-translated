@@ -212,11 +212,6 @@ body {
   margin-bottom: 8px;
 }
 
-/* display: flex가 hidden 속성을 이기므로 명시 */
-.lang-row[hidden] {
-  display: none;
-}
-
 .lang-row label {
   flex: 0 0 auto;
   white-space: nowrap; /* 라벨이 2줄로 깨지는 대신 select가 줄어들도록 */
@@ -299,7 +294,7 @@ body {
    확대 자체를 막는 대신 컨트롤 글자를 16px로 올려 확대 조건을 없앤다
    (핀치 줌은 그대로 살아있음). 탭 타깃도 함께 키운다.
    options.css에 같은 취지의 블록이 있다 — 함께 유지할 것 */
-@media (pointer: coarse), (max-width: 380px) {
+@media (pointer: coarse) { /* 폭 조건을 걸면 360px인 macOS 팝업에도 적용된다 */
   .lang-row select {
     font-size: 16px;
     padding: 8px 10px;

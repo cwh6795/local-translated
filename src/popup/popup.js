@@ -53,7 +53,6 @@ const statusDot = $('#statusDot');
 const statusText = $('#statusText');
 const sourceLang = $('#sourceLang');
 const translationMode = $('#translationMode');
-const serverRow = $('#serverRow');
 const serverSelect = $('#serverSelect');
 const modelSelect = $('#modelSelect');
 const btnSettings = $('#btnSettings');
@@ -200,10 +199,9 @@ function applySettingsToForm(s) {
   renderModelSelect();
 }
 
-// 서버가 하나면 고를 게 없으므로 줄 자체를 숨긴다
+// 서버가 하나여도 숨기지 않는다 — 팝업이 열린 뒤 줄이 끼어들면 Safari가 늘어난 높이를 못 따라가 아래가 잘린다
 function renderServerSelect(s) {
   const list = serverList(s);
-  serverRow.hidden = list.length < 2;
   serverSelect.textContent = '';
   for (const server of list) {
     const option = document.createElement('option');
