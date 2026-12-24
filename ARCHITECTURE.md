@@ -119,7 +119,7 @@ test-page.html           # 수동 테스트 픽스처 (http로 서빙해서 열 
 | C→B | `translate-text` | `{requestId, text, context}` | 선택 번역 요청. 즉시 응답하고 결과는 아래 메시지로 보냄 |
 | C→B | `cancel-text` | `{requestId}` | 선택 번역 취소(`×`·페이지 이동) |
 | B→C | `text-translated` | `{requestId, text}` 또는 `{requestId, error}` | 선택 번역 결과 |
-| C→B | `chat-ask` | `{chatId, question, quote, around, page, at}` | 질문하기. `chatId`가 없으면 `page`로 새 대화를 만듦. `{chatId, chats}` 응답 |
+| C→B | `chat-ask` | `{chatId, question, quote, around, image, page, at}` | 질문하기. `chatId`가 없으면 `page`로 새 대화를 만듦. `{chatId, chats}` 응답 |
 | C→B | `chat-stop` `chat-retry` `chat-seen` `chat-delete` `chat-list` `chat-ping` | `{chatId, turnId, at}` | 대화 조작·조회. `{chats}` 응답 |
 | B→C | `chat-state` / `chat-delta` | `{chats}` / `{chatId, turnId, answer, phase}` | 대화 상태 / 만들어지는 중인 답 |
 | B→C | `chat-nudge` | `{}` | background를 깨워 두도록 `chat-ping`을 보내 달라는 요청 |
@@ -590,7 +590,9 @@ iOS에서는 팝업이 시트로 뜨면서 시트 헤더에도 확장 이름이 
   "pageButton": "auto",
   "selectionTranslate": true,
   "chatButton": true,
-  "chatPresets": ["세 줄로 요약해줘", "쉽게 설명해줘", "핵심 용어를 설명해줘"]
+  "chatPresets": ["세 줄로 요약해줘", "쉽게 설명해줘", "핵심 용어를 설명해줘"],
+  "imageButton": true,
+  "imagePresets": ["이 사진 설명해줘", "사진 속 글자 번역해줘", "이 도표 해석해줘"]
 }
 ```
 
@@ -617,6 +619,8 @@ iOS에서는 팝업이 시트로 뜨면서 시트 헤더에도 확장 이름이 
 | `selectionTranslate` | `true` | 글을 선택하면 번역 버튼을 띄우고, 맡긴 번역이 끝나면 말풍선이나 알림으로 표시 |
 | `chatButton` | `true` | 페이지 구석의 질문 버튼 표시 |
 | `chatPresets` | 질문 3개 | 질문 창에 버튼으로 미리 두는 질문. 빈 배열이면 버튼 없음 |
+| `imageButton` | `true` | 사진에 질문하기 (마우스를 올리면 버튼, 터치는 창 안의 '사진 고르기') |
+| `imagePresets` | 질문 3개 | 사진을 붙였을 때 `chatPresets` 대신 보이는 질문 |
 
 ### 읽기/쓰기 규약 (writer가 둘)
 

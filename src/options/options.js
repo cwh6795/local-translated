@@ -34,6 +34,8 @@ const DEFAULT_SETTINGS = {
   selectionTranslate: true,  // 글을 선택하면 번역 버튼을 띄운다 (content가 소비)
   chatButton: true,          // 페이지 구석의 질문 버튼 (content가 소비)
   chatPresets: ['세 줄로 요약해줘', '쉽게 설명해줘', '핵심 용어를 설명해줘'], // 질문 창에 미리 두는 질문 (content가 소비)
+  imageButton: true,         // 사진에 마우스를 올리면 질문 버튼 (content가 소비)
+  imagePresets: ['이 사진 설명해줘', '사진 속 글자 번역해줘', '이 도표 해석해줘'], // 사진에 미리 두는 질문 (content가 소비)
   servers: [],               // 등록 서버 [{id, name, serverUrl, apiToken, model}] — serverList() 참고
   activeServerId: '',
 };
@@ -62,6 +64,8 @@ const FIELDS = [
   { id: 'pageButton', kind: 'select' },
   { id: 'chatButton', kind: 'bool' },
   { id: 'chatPresets', kind: 'lines' },
+  { id: 'imageButton', kind: 'bool' },
+  { id: 'imagePresets', kind: 'lines' },
 ];
 
 // 서버마다 따로 갖는 값 — 저장 시 등록 목록의 해당 서버에도 함께 쓴다

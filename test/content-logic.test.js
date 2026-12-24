@@ -990,8 +990,9 @@ test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는
     const presets = { dataset: {}, replaceChildren(...els) { this.els = els; } };
     const { renderChatPresets } = load(['renderChatPresets', 'chatPresetList'], {
       chatUi: { presets, input: { value: over.typed || '' } }, chatOpen: true, chatView: over.view || 'talk',
+      chatQuote: over.quote || null, isAskableImage: () => true, startImagePick: () => sent.push('PICK'), document: { images: over.images || [] },
       chatList: [{ id: 'c', url: over.url || 'here' }], chatCurrent: 'c', chatPageUrl: () => 'here',
-      settings: { chatPresets: 'presets' in over ? over.presets : ['요약해줘', ' '] },
+      settings: { chatPresets: 'presets' in over ? over.presets : ['요약해줘', ' '], imagePresets: ['사진 설명'] },
       chatButton: (cls, text, onPress) => ({ text, onPress }), sendQuestion: (q) => sent.push(q),
     });
     renderChatPresets();
@@ -1007,6 +1008,11 @@ test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는
   assert.strictEqual(run({ url: 'before' }).hidden, true);
   assert.strictEqual(run({ presets: [] }).hidden, true);
   assert.strictEqual(run({ presets: undefined }).hidden, true);
+  assert.strictEqual(run({ quote: { image: 'a.png' }, images: [{}] }).els.map((e) => e.text).join('|'), '사진 설명', '사진을 붙였으면 사진용 질문');
+  const pickable = run({ presets: [], images: [{}] });
+  assert.strictEqual(pickable.hidden, false, '페이지에 사진이 있으면 고르기 버튼은 남는다');
+  pickable.els[0].onPress();
+  assert.strictEqual(sent.pop(), 'PICK');
 });
 
 // ── 실행 ─────────────────────────────────────────────────

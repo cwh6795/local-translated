@@ -846,17 +846,22 @@ test('배선: LLM 서버로 나가는 모든 fetch가 buildApiHeaders를 씀', (
   assert.strictEqual((src.match(/headers: buildApiHeaders\(settings\)/g) || []).length, 1,
     'postChat 한 곳 — 번역·필터·브리프가 전부 이걸 거친다 (누락 시 그 단계만 401)');
   assert.strictEqual(src.split('await postChat(').length - 1, 4);
-  assert.strictEqual((src.match(/(=>|await|return) fetch\(/g) || []).length, 2, 'postChat과 모델 정보 조회 말고 다른 요청이 있으면 안 됨');
-  assert.ok(extract('modelContextLength').includes('headers: buildApiHeaders(config)'));
+  assert.strictEqual((src.match(/(=>|await|return) fetch\(/g) || []).length, 3, 'postChat, 모델 정보 조회, 사진 받기 말고 다른 요청이 있으면 안 됨');
+  assert.ok(extract('modelInfo').includes('headers: buildApiHeaders(config)'));
+  assert.ok(!extract('loadPageImage').includes('buildApiHeaders'), '사진 서버에 API 토큰을 보내면 안 됨');
 });
 
-test('modelContextLength: LM Studio·vLLM·llama.cpp가 각자 알려주는 값을 모두 읽는다', () => {
-  const line = extract('modelContextLength').match(/const length = ([^;]+);/)[1];
-  const read = new Function('model', `return ${line};`);
-  assert.strictEqual(read({ loaded_context_length: 8192 }), 8192);
-  assert.strictEqual(read({ max_model_len: 40960 }), 40960);
-  assert.strictEqual(read({ meta: { n_ctx: 32768, n_ctx_train: 1048576 } }), 32768, '학습 최대치가 아니라 지금 띄운 크기');
-  assert.ok(!read({ id: 'm' }) && !read({ meta: null }) && !read(undefined));
+test('모델 정보: LM Studio·vLLM·llama.cpp가 각자 알려주는 값을 모두 읽는다', () => {
+  const { contextLength, readsImages } = load(['contextLength', 'readsImages']);
+  assert.strictEqual(contextLength({ loaded_context_length: 8192 }), 8192);
+  assert.strictEqual(contextLength({ max_model_len: 40960 }), 40960);
+  assert.strictEqual(contextLength({ meta: { n_ctx: 32768, n_ctx_train: 1048576 } }), 32768, '학습 최대치가 아니라 지금 띄운 크기');
+  assert.ok(!contextLength({ id: 'm' }) && !contextLength({ meta: null }) && !contextLength(null));
+  assert.strictEqual(readsImages({ architecture: { input_modalities: ['text', 'image'] } }), true);
+  assert.strictEqual(readsImages({ architecture: { input_modalities: ['text'] } }), false);
+  assert.strictEqual(readsImages({ type: 'vlm' }), true);
+  assert.strictEqual(readsImages({ type: 'llm' }), false);
+  assert.strictEqual(readsImages({ id: 'm', object: 'model' }), null, '모르면 막지 않는다');
 });
 
 // ── in-flight 추적 / keepalive 기반 취소 (iOS 이식 1단계) ──────────────
@@ -1378,6 +1383,20 @@ test('질문하기: 이전 문답을 함께 보내고, 같은 인용은 한 번�
   assert.strictEqual(messages[3].content, '둘');
   const tight = buildChatRequest({ ...chat, turns: [chatTurn({ answer: 'x'.repeat(9000) }), chatTurn()] }, chat.turns[2], '', 10000, 0);
   assert.strictEqual(tight.messages.length, 2, '너무 긴 이전 답은 보내지 않는다');
+});
+
+test('질문하기: 같은 사진은 한 번만 보내고, 다른 사진이면 새로 보낸다', () => {
+  const { buildChatRequest } = chatFns();
+  const chat = { title: 'T', url: 'u', turns: [
+    chatTurn({ question: '하나', image: 'a.png', quote: 'CAPTION', around: 'AROUND', answer: '답1' }),
+    chatTurn({ question: '둘', image: 'a.png', quote: 'CAPTION', answer: '답2' }),
+    chatTurn({ question: '셋', image: 'b.png' }),
+  ] };
+  const { messages } = buildChatRequest(chat, chat.turns[2], '', 10000, 0, { 'a.png': 'data:A', 'b.png': 'data:B' });
+  assert.strictEqual(messages[1].content[0].image_url.url, 'data:A');
+  assert.ok(/CAPTION[\s\S]*AROUND[\s\S]*하나/.test(messages[1].content[1].text));
+  assert.strictEqual(messages[3].content, '둘');
+  assert.strictEqual(messages[5].content[0].image_url.url, 'data:B');
 });
 
 test('질문하기: 다른 탭의 대화는 보이지 않고, 주변 글은 페이지로 보내지 않는다', () => {

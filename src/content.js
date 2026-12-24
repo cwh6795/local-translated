@@ -57,6 +57,8 @@ let settings = {
   selectionTranslate: true,
   chatButton: true,
   chatPresets: ['세 줄로 요약해줘', '쉽게 설명해줘', '핵심 용어를 설명해줘'],
+  imageButton: true,
+  imagePresets: ['이 사진 설명해줘', '사진 속 글자 번역해줘', '이 도표 해석해줘'],
 };
 
 let originalMap = new Map();  // id → { node, originalText }
@@ -84,6 +86,7 @@ async function init() {
   setupPageButton();
   setupSelectionTranslate();
   setupChat();
+  setupImageButton();
   renderProgress();
 }
 
@@ -214,6 +217,7 @@ function setupSettingsSync() {
     renderProgress();
     renderPageButton();
     renderChatPresets();
+    if (settings.imageButton === false) hideImageButton();
     if (settings.selectionTranslate === false) closeSelectionTranslate();
     if (settings.autoTranslate !== true) stopAuto('setting');
   });
@@ -1746,6 +1750,7 @@ function markChatSeen() {
 
 // mode 'ask': 지금 페이지에 묻는다 / 'resume': 진행 중이거나 최근의 대화를 본다
 function openChat(mode, quote) {
+  if (stopPicking) stopPicking();
   closeBubble();
   removeSelectionButton();
   chatOpen = true;
@@ -1793,9 +1798,10 @@ function passageAround(el, text) {
 }
 
 // 읽을 글만 모은다: 메뉴·꼬리말·버튼과 보이지 않는 것은 뺀다
-function readableText(root) {
+function readableText(root, image) {
   const out = [];
   const visit = (node) => {
+    if (node === image) { out.push(IMAGE_MARK); return; }
     if (node.nodeType === 3) { out.push(node.nodeValue.replace(/\s+/g, ' ')); return; }
     if (node.nodeType !== 1 || CHAT_SKIP_TAGS.has(node.tagName.toUpperCase())) return;
     if (/^lm-/.test(node.id) || node.getAttribute('aria-hidden') === 'true') return;
@@ -1810,6 +1816,132 @@ function readableText(root) {
   };
   visit(root);
   return out.join('').replace(/[ \t]*\n[ \t]*/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// ── 사진에 질문하기 ──
+
+const IMAGE_BUTTON_ID = 'lm-image-button';
+const IMAGE_PICK_ID = 'lm-image-pick';
+const IMAGE_MARK = '[IMAGE]';
+let hoveredImage = null;
+let stopPicking = null; // 사진을 고르는 중이면 그만두는 함수
+
+function setupImageButton() {
+  document.addEventListener('mouseover', (e) => {
+    if (isTouchDevice() || settings.imageButton === false || stopPicking) return;
+    if (e.target.id === IMAGE_BUTTON_ID) return;
+    const img = isChatHost(e.target) ? null : pageImageAt(e.target, e.clientX, e.clientY);
+    if (img === hoveredImage) return;
+    const attached = !!img && chatOpen && !!chatQuote && chatQuote.image === (img.currentSrc || img.src);
+    if (img && !attached) showImageButton(img); else hideImageButton();
+  }, { passive: true });
+  document.addEventListener('scroll', hideImageButton, { capture: true, passive: true });
+}
+
+// 사진 위에 투명한 요소를 덮어 두는 사이트가 많아 바로 아래까지 본다
+function pageImageAt(target, x, y) {
+  const img = [target, ...document.elementsFromPoint(x, y).slice(0, 4)].find((el) => el && el.tagName === 'IMG');
+  return img && isAskableImage(img) ? img : null;
+}
+
+// 아이콘과 아직 안 불러온 사진은 뺀다
+function isAskableImage(img) {
+  const box = img.getBoundingClientRect();
+  return box.width >= 120 && box.height >= 80 && img.naturalWidth > 1 && /^(https?|data|blob):/.test(img.currentSrc || img.src);
+}
+
+function showImageButton(img) {
+  hideImageButton();
+  hoveredImage = img;
+  const box = img.getBoundingClientRect();
+  withoutObserving(() => {
+    const el = makeSelectionUi('button', '', () => askAboutImage(img));
+    el.id = IMAGE_BUTTON_ID;
+    el.textContent = '질문';
+    el.setAttribute('aria-label', '이 사진에 질문하기');
+    document.body.appendChild(el);
+    // 사진이 화면 밖으로 나가 있어도 보이는 부분의 오른쪽 위에
+    el.style.left = `${Math.min(box.right, document.documentElement.clientWidth) - el.offsetWidth - 8}px`;
+    el.style.top = `${Math.max(box.top, 0) + 8}px`;
+  });
+}
+
+function hideImageButton() {
+  hoveredImage = null;
+  const el = document.getElementById(IMAGE_BUTTON_ID);
+  if (el) withoutObserving(() => el.remove());
+}
+
+function askAboutImage(img) {
+  hideImageButton();
+  const src = imageAddress(img);
+  if (!src) { showPageNotice('이 사진은 가져올 수 없습니다.'); return; }
+  const caption = img.closest('figure') && img.closest('figure').querySelector('figcaption');
+  const text = ((caption && caption.textContent) || img.alt || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  openChat('ask', { text, around: textAroundImage(img), image: src });
+}
+
+// blob: 주소는 이 페이지에서만 열리므로 여기서 바꿔 둔다
+function imageAddress(img) {
+  const src = img.currentSrc || img.src;
+  if (!src.startsWith('blob:')) return src;
+  const scale = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(img.naturalWidth * scale);
+  canvas.height = Math.round(img.naturalHeight * scale);
+  try {
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.88);
+  } catch (err) {
+    return '';
+  }
+}
+
+function textAroundImage(img) {
+  let holder = img.parentElement;
+  while (holder && holder.parentElement && holder !== document.body && holder.textContent.length < 1600) holder = holder.parentElement;
+  const whole = holder ? readableText(holder, img) : '';
+  const at = whole.indexOf(IMAGE_MARK);
+  return at < 0 ? '' : whole.slice(Math.max(0, at - 900), at + 900);
+}
+
+// 터치 기기에는 마우스가 없고 길게 누르기는 iOS 메뉴가 쓴다 → 창을 잠시 내리고 다음에 누른 사진을 받는다
+function startImagePick() {
+  closeChat();
+  let start = null;
+  const onStart = (e) => { const t = e.touches[0]; start = e.touches.length === 1 ? { x: t.clientX, y: t.clientY } : null; };
+  const pick = (e, x, y) => {
+    if (!e.isTrusted || isOwnSelectionUi(e.target)) return;
+    e.preventDefault(); // 사진에 걸린 링크로 넘어가지 않게
+    e.stopPropagation();
+    const img = pageImageAt(e.target, x, y);
+    if (!img) return;
+    stopPicking();
+    askAboutImage(img);
+  };
+  const onEnd = (e) => {
+    const t = e.changedTouches[0];
+    if (start && Math.hypot(t.clientX - start.x, t.clientY - start.y) < 10) pick(e, t.clientX, t.clientY); // 스크롤은 그대로 둔다
+  };
+  const onClick = (e) => pick(e, e.clientX, e.clientY);
+  const onKey = (e) => { if (e.key === 'Escape') cancel(); };
+  const bar = makeSelectionUi('button', '', () => cancel());
+  bar.id = IMAGE_PICK_ID;
+  bar.textContent = '질문할 사진을 누르세요 · 취소';
+  stopPicking = () => {
+    stopPicking = null;
+    document.removeEventListener('touchstart', onStart, true);
+    document.removeEventListener('touchend', onEnd, true);
+    document.removeEventListener('click', onClick, true);
+    document.removeEventListener('keydown', onKey, true);
+    withoutObserving(() => bar.remove());
+  };
+  const cancel = () => { stopPicking(); openChat('ask'); };
+  document.addEventListener('touchstart', onStart, { capture: true, passive: true });
+  document.addEventListener('touchend', onEnd, { capture: true, passive: false });
+  document.addEventListener('click', onClick, true);
+  document.addEventListener('keydown', onKey, true);
+  withoutObserving(() => document.body.appendChild(bar));
 }
 
 function chatPageText() {
@@ -1827,7 +1959,7 @@ function sendQuestion(preset) {
   const question = preset || chatUi.input.value.trim();
   if (!question || chatSending) return;
   chatSending = true;
-  const message = { action: 'chat-ask', chatId: chatCurrent, question, quote: chatQuote ? chatQuote.text : '', around: chatQuote ? chatQuote.around : '' };
+  const message = { action: 'chat-ask', chatId: chatCurrent, question, quote: chatQuote ? chatQuote.text : '', around: chatQuote ? chatQuote.around : '', image: (chatQuote && chatQuote.image) || '' };
   if (!chatCurrent) message.page = { url: chatPageUrl(), title: document.title.trim() || location.hostname, text: chatPageText() };
   sendToBackground(message).then((r) => {
     chatSending = false;
@@ -1852,7 +1984,7 @@ function chatLauncherLabel(list, offerNew) {
 }
 
 function phaseText(turn) {
-  if (turn.phase === 'reading') return '글을 읽는 중…';
+  if (turn.phase === 'reading') return turn.image ? '사진을 보는 중…' : '글을 읽는 중…';
   if (turn.phase === 'thinking') return '생각하는 중…';
   return turn.phase === 'writing' ? '' : '차례를 기다리는 중…';
 }
@@ -1927,7 +2059,9 @@ function buildChatUi() {
   ui.quoteText = chatEl('div', 'quote-text');
   const dropQuote = chatButton('text', '×', () => { chatQuote = null; renderChat(); });
   dropQuote.setAttribute('aria-label', '인용 빼고 페이지 전체에 질문');
-  ui.quote.append(ui.quoteText, dropQuote);
+  ui.quoteImage = chatEl('img', 'quote-image');
+  ui.quoteImage.alt = '';
+  ui.quote.append(ui.quoteImage, ui.quoteText, dropQuote);
   ui.elsewhere = chatButton('elsewhere', '이 페이지에 질문하기', () => { chatCurrent = null; renderChat(); ui.input.focus(); });
   const form = chatEl('div', 'form');
   ui.input = chatEl('textarea');
@@ -2018,8 +2152,11 @@ function renderChat() {
   chatUi.remove.textContent = chatDeleteArmed ? '정말 지우기' : '지우기';
   chatUi.elsewhere.hidden = !elsewhere || listing || !!chatQuote;
   chatUi.quote.hidden = !chatQuote || listing;
-  if (chatQuote) chatUi.quoteText.textContent = chatQuote.text;
-  chatUi.input.placeholder = chatQuote ? '선택한 글에 대해 물어보세요' : (elsewhere ? '이전 페이지에 대해 이어서 묻기' : '이 페이지에 대해 물어보세요');
+  if (chatQuote) chatUi.quoteText.textContent = chatQuote.text || '사진';
+  const image = (chatQuote && chatQuote.image) || '';
+  chatUi.quoteImage.hidden = !image;
+  if (image && chatUi.quoteImage.src !== image) chatUi.quoteImage.src = image;
+  chatUi.input.placeholder = image ? '사진에 대해 물어보세요' : chatQuote ? '선택한 글에 대해 물어보세요' : (elsewhere ? '이전 페이지에 대해 이어서 묻기' : '이 페이지에 대해 물어보세요');
   chatUi.hint.textContent = '';
   renderChatPresets();
   fitChatToKeyboard();
@@ -2033,7 +2170,7 @@ function renderChat() {
   chatDrawn = drawn;
   const stick = isChatAtBottom();
   chatUi.answers.clear();
-  chatUi.body.replaceChildren(...(listing ? chatList.map(chatListItem) : (chat ? chat.turns.map(chatTurn) : [chatEl('div', 'empty', chatQuote
+  chatUi.body.replaceChildren(...(listing ? chatList.map(chatListItem) : (chat ? chat.turns.map(chatTurn) : [chatEl('div', 'empty', image ? '사진과 그 주변 글을 보고 답합니다.' : chatQuote
     ? '선택한 글과 그 앞뒤를 읽고 답합니다.' : '이 페이지의 글을 읽고 답합니다. 보내고 나면 창을 내리거나 다른 페이지로 가도 됩니다.')])));
   if (chat && !listing) chat.turns.forEach(renderAnswer);
   if (stick) chatUi.body.scrollTop = chatUi.body.scrollHeight;
@@ -2049,12 +2186,15 @@ function renderChatPresets() {
   if (!chatUi || !chatOpen) return;
   const chat = chatList.find((c) => c.id === chatCurrent);
   const elsewhere = !!chat && chat.url !== chatPageUrl();
-  const list = chatPresetList(settings.chatPresets);
-  chatUi.presets.hidden = list.length === 0 || chatView === 'list' || elsewhere || chatUi.input.value !== '';
-  const drawn = JSON.stringify(list);
+  const list = chatPresetList(chatQuote && chatQuote.image ? settings.imagePresets : settings.chatPresets);
+  const canPick = !chatQuote && settings.imageButton !== false && Array.from(document.images).some(isAskableImage);
+  chatUi.presets.hidden = (list.length === 0 && !canPick) || chatView === 'list' || elsewhere || chatUi.input.value !== '';
+  const drawn = JSON.stringify([canPick, list]);
   if (chatUi.presets.dataset.drawn === drawn) return; // 누르는 도중에 버튼이 바뀌지 않게
   chatUi.presets.dataset.drawn = drawn;
-  chatUi.presets.replaceChildren(...list.map((q) => chatButton('preset', q, () => sendQuestion(q))));
+  const buttons = list.map((q) => chatButton('preset', q, () => sendQuestion(q)));
+  if (canPick) buttons.push(chatButton('preset pick', '사진 고르기', startImagePick));
+  chatUi.presets.replaceChildren(...buttons);
 }
 
 function isChatAtBottom() {
@@ -2072,7 +2212,13 @@ function chatListItem(chat) {
 function chatTurn(turn) {
   const el = chatEl('div', 'turn');
   const question = chatEl('div', 'question');
-  if (turn.quote) question.append(chatEl('div', 'question-quote', turn.quote));
+  if (turn.image) {
+    const img = chatEl('img', 'question-image');
+    img.alt = turn.quote;
+    img.addEventListener('error', () => img.remove()); // 옮겨 간 페이지의 CSP가 막을 수 있다
+    img.src = turn.image;
+    question.append(img);
+  } else if (turn.quote) question.append(chatEl('div', 'question-quote', turn.quote));
   question.append(chatEl('div', '', turn.question));
   const answer = chatEl('div', 'answer');
   const foot = chatEl('div', 'foot');
@@ -2167,12 +2313,15 @@ button { border: 0; background: none; cursor: pointer; }
 .elsewhere { margin: 0 14px 8px; padding: 7px 10px; border-radius: 8px; background: var(--soft); color: var(--accent); font-size: 13px; font-weight: 600; }
 .quote-bar { display: flex; align-items: flex-start; gap: 4px; margin: 0 14px 8px; padding: 7px 4px 7px 10px; border-radius: 8px; background: var(--soft); }
 .quote-text { flex: 1; min-width: 0; }
+.quote-image { flex: none; width: 56px; height: 42px; margin-right: 6px; border-radius: 5px; object-fit: cover; }
+.question-image { display: block; max-width: 100%; max-height: 120px; margin: 2px 0 6px auto; border-radius: 7px; }
 .presets { flex: none; display: flex; flex-wrap: wrap; gap: 6px; max-height: 92px; overflow-y: auto; margin: 0 14px 8px; }
 .preset {
   max-width: 100%; padding: 5px 11px; border: 1px solid var(--line); border-radius: 15px; color: var(--accent);
   font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .preset:hover { background: var(--soft); }
+.preset.pick { border-style: dashed; color: var(--dim); }
 .form { display: flex; align-items: flex-end; gap: 8px; padding: 0 14px; }
 textarea {
   flex: 1; min-width: 0; height: 38px; max-height: 120px; padding: 8px 11px; resize: none; border: 1px solid var(--line);

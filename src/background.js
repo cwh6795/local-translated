@@ -41,6 +41,8 @@ const DEFAULT_SETTINGS = {
   selectionTranslate: true,  // 글을 선택하면 번역 버튼을 띄운다 (content가 소비)
   chatButton: true,          // 페이지 구석의 질문 버튼 (content가 소비)
   chatPresets: ['세 줄로 요약해줘', '쉽게 설명해줘', '핵심 용어를 설명해줘'], // 질문 창에 미리 두는 질문 (content가 소비)
+  imageButton: true,         // 사진에 마우스를 올리면 질문 버튼 (content가 소비)
+  imagePresets: ['이 사진 설명해줘', '사진 속 글자 번역해줘', '이 도표 해석해줘'], // 사진에 미리 두는 질문 (content가 소비)
   servers: [],               // 등록 서버 목록 (popup/options 전용 — background는 위 serverUrl/apiToken/model만 봄)
   activeServerId: '',
 };
@@ -1439,12 +1441,15 @@ const CHAT_UNKNOWN_CONTEXT = 16000;    // 서버가 한도를 알려주지 않�
 const CHAT_IDLE_MS = 600000;
 const CHAT_LOST_MS = 7 * 86400000;     // Safari를 껐다 켠 뒤 주인 탭을 못 찾은 대화를 두는 기간
 const CHAT_DELTA_MS = 200;
+const CHAT_IMAGE_MAX_PX = 1280;        // 긴 변. 더 크면 읽는 시간만 늘어난다
+const NO_VISION = '지금 모델은 사진을 볼 수 없습니다. 사진을 볼 수 있는 모델로 바꿔 주세요.';
 
 let chats = {};            // chatId → { id, tabId, run, at, url, title, private, updatedAt, turns }
 let chatRun = '';          // Safari를 새로 켤 때마다 바뀌는 값
 let chatsLoading = null;
 let chatWriteChain = Promise.resolve();
 const chatPages = new Map(); // chatId → 본문
+const chatImages = new Map(); // 사진 주소 → 모델에 보낼 data URL. 이어지는 질문에서 다시 받지 않게
 const chatJobs = new Map();  // chatId → { turnId, controller }
 
 function loadChats() {
@@ -1507,7 +1512,7 @@ async function handleChatMessage(message, tab) {
     const target = mine || createChat(message.page, tab, message.at);
     target.turns.push({
       id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      question: message.question, quote: message.quote || '', around: message.around || '',
+      question: message.question, quote: message.quote || '', around: message.around || '', image: message.image || '',
       answer: '', state: 'waiting', phase: '', note: '', seen: false,
     });
     target.updatedAt = Date.now();
@@ -1546,7 +1551,7 @@ function tabChats(tabId) {
   return Object.values(chats).filter((c) => c.tabId === tabId).sort((a, b) => b.updatedAt - a.updatedAt)
     .map((c) => ({
       id: c.id, url: c.url, title: c.title,
-      turns: c.turns.map(({ id, question, quote, answer, state, phase, note, seen }) => ({ id, question, quote, answer, state, phase, note, seen })),
+      turns: c.turns.map(({ id, question, quote, image, answer, state, phase, note, seen }) => ({ id, question, quote, image, answer, state, phase, note, seen })),
     }));
 }
 
@@ -1642,11 +1647,14 @@ async function answerTurn(chat, turn, controller) {
   };
   try {
     if (turn.state !== 'waiting') return; // 차례를 기다리는 동안 중지했다
-    const pageText = turn.quote ? '' : await readChatPage(chat);
-    let context = await modelContextLength(config);
+    const pageText = turn.quote || turn.image ? '' : await readChatPage(chat);
+    const info = await modelInfo(config);
+    if (turn.image && info.vision === false) throw new Error(NO_VISION);
+    let context = info.context;
     touch();
+    const images = await loadChatImages(chat, turn, controller.signal);
     for (let attempt = 0; ; attempt++) {
-      const request = buildChatRequest(chat, turn, pageText, context, prepReasoningTokens(config));
+      const request = buildChatRequest(chat, turn, pageText, context, prepReasoningTokens(config), images);
       turn.note = request.percent < 100 ? `글이 길어 앞부분 ${request.percent}%만 읽고 답했어요.` : '';
       turn.phase = 'reading';
       publishChats(chat.tabId);
@@ -1668,6 +1676,50 @@ async function answerTurn(chat, turn, controller) {
   }
 }
 
+// 이 질문과 앞선 문답에 붙은 사진. 앞선 것은 못 가져오면 빼고 답한다
+async function loadChatImages(chat, turn, signal) {
+  const wanted = new Set(chat.turns.slice(0, chat.turns.indexOf(turn) + 1).map((t) => t.image).filter(Boolean));
+  const images = {};
+  for (const url of wanted) {
+    try {
+      if (!chatImages.has(url)) chatImages.set(url, await loadPageImage(url, signal));
+      images[url] = chatImages.get(url);
+    } catch (err) {
+      if (signal.aborted) throw err;
+      if (url === turn.image) throw new Error('사진을 가져오지 못했습니다.');
+    }
+  }
+  while (chatImages.size > 8) chatImages.delete(chatImages.keys().next().value);
+  return images;
+}
+
+// 페이지의 canvas로는 다른 서버의 사진을 읽을 수 없다. 확장은 읽을 수 있다(2026-12-24 macOS Safari 27.2 실측).
+// 모델이 모르는 형식(WebP, AVIF, SVG)도 있으므로 JPEG로 바꿔 보낸다
+async function loadPageImage(url, signal) {
+  if (!/^(https?:|data:image\/)/i.test(url)) throw new Error('지원하지 않는 주소');
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const objectUrl = URL.createObjectURL(await response.blob());
+  try {
+    const img = new Image();
+    img.src = objectUrl;
+    await img.decode();
+    const width = img.naturalWidth || 800; // 크기를 적지 않은 SVG
+    const height = img.naturalHeight || 600;
+    const scale = Math.min(1, CHAT_IMAGE_MAX_PX / Math.max(width, height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const pen = canvas.getContext('2d');
+    pen.fillStyle = '#fff'; // 투명한 곳이 검게 나오지 않게
+    pen.fillRect(0, 0, canvas.width, canvas.height);
+    pen.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.88);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 function readChatPage(chat) {
   if (chatPages.has(chat.id)) return Promise.resolve(chatPages.get(chat.id));
   return new Promise((resolve) => {
@@ -1680,9 +1732,10 @@ function readChatPage(chat) {
   });
 }
 
-// 모델이 한 번에 읽을 수 있는 토큰 수. LM Studio는 지금 올라간 크기를, vLLM은 최대 길이를 알려준다
-async function modelContextLength(config) {
+// 모델이 한 번에 읽을 수 있는 토큰 수(context)와 사진을 볼 수 있는지(vision). 서버마다 알려주는 필드가 다르다
+async function modelInfo(config) {
   const base = config.serverUrl.replace(/\/+$/, '');
+  let vision = null;
   for (const path of ['/api/v0/models', '/v1/models']) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3000);
@@ -1690,16 +1743,30 @@ async function modelContextLength(config) {
       const response = await fetch(base + path, { headers: buildApiHeaders(config), signal: controller.signal });
       const list = response.ok ? (await response.json()).data : null;
       const model = Array.isArray(list) ? list.find((m) => m && m.id === config.model) : null;
-      // 순서대로 LM Studio, vLLM, llama.cpp
-      const length = model && (model.loaded_context_length || model.max_model_len || (model.meta && model.meta.n_ctx));
-      if (length > 0) return length;
+      if (vision === null) vision = readsImages(model);
+      const context = contextLength(model);
+      if (context > 0) return { context, vision };
     } catch (err) {
       // 모르면 기본값으로
     } finally {
       clearTimeout(timer);
     }
   }
-  return CHAT_UNKNOWN_CONTEXT;
+  return { context: CHAT_UNKNOWN_CONTEXT, vision };
+}
+
+// 순서대로 LM Studio, vLLM, llama.cpp
+function contextLength(model) {
+  return (model && (model.loaded_context_length || model.max_model_len || (model.meta && model.meta.n_ctx))) || 0;
+}
+
+// 사진을 볼 수 있는 모델인가. 서버가 알려주지 않으면 null — 일단 보내 본다
+function readsImages(model) {
+  if (!model) return null;
+  const inputs = model.architecture && model.architecture.input_modalities; // llama.cpp
+  if (Array.isArray(inputs)) return inputs.includes('image');
+  if (model.type === 'vlm') return true; // LM Studio
+  return model.type === 'llm' ? false : null;
 }
 
 // 모델마다 다르므로 넉넉하게 어림한다 — 영어는 3~4글자, 한글·한자는 1글자 안팎이 1토큰
@@ -1723,7 +1790,7 @@ function fitTokens(text, max) {
 }
 
 // 본문이 맨 앞에 같은 길이로 고정돼야 이어지는 질문에서 서버가 다시 읽지 않는다(프롬프트 캐시)
-function buildChatRequest(chat, turn, pageText, context, reasoningTokens) {
+function buildChatRequest(chat, turn, pageText, context, reasoningTokens, images = {}) {
   const page = fitTokens(pageText, Math.min(CHAT_PAGE_MAX_TOKENS, Math.floor(context * 0.6)));
   let historyLeft = Math.floor(context * 0.15);
   const history = [];
@@ -1746,7 +1813,19 @@ function buildChatRequest(chat, turn, pageText, context, reasoningTokens) {
   ].join('\n') + (page.text ? `\n\nPage text${page.percent < 100 ? ' (beginning only; the rest was cut off)' : ''}:\n"""\n${page.text}\n"""` : '');
   const messages = [{ role: 'system', content: system }];
   let quoted = '';
+  let pictured = '';
   const ask = (t) => {
+    const picture = t.image !== pictured && images[t.image]; // 같은 사진을 이어서 물으면 한 번만 보낸다
+    pictured = t.image;
+    if (t.image) {
+      quoted = '';
+      if (!picture) return t.question;
+      const text = 'The reader attached this image from the page.'
+        + (t.quote ? `\nIts caption or description: ${t.quote}` : '')
+        + (t.around ? `\n\nText around the image ([IMAGE] marks its place):\n"""\n${t.around}\n"""` : '')
+        + `\n\nAnswer from what is visible in the image; use the surrounding text only as background.\nQuestion: ${t.question}`;
+      return [{ type: 'image_url', image_url: { url: picture } }, { type: 'text', text }];
+    }
     const fresh = t.quote && t.quote !== quoted;
     quoted = t.quote;
     if (!fresh) return t.question;
@@ -1762,6 +1841,7 @@ function buildChatRequest(chat, turn, pageText, context, reasoningTokens) {
 async function streamAnswer(chat, turn, config, request, controller, touch) {
   const fail = (message) => {
     const err = new Error(message);
+    if (turn.image && /image|vision|multimodal|mmproj/i.test(message)) return new Error(NO_VISION);
     err.tooLong = /context|too long|maximum.*tokens|n_ctx|exceed/i.test(message);
     return err;
   };

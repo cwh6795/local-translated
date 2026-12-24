@@ -296,6 +296,31 @@
 }
 
 /* 번역을 맡긴 글. 페이지 DOM은 그대로 두고 칠만 한다 */
+#lm-image-button,
+#lm-image-pick {
+  position: fixed;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 15px;
+  background: #4338ca;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 30px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+#lm-image-pick {
+  left: 50%;
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  height: 46px;
+  padding: 0 20px;
+  border-radius: 23px;
+  font-size: 15px;
+  line-height: 46px;
+  transform: translateX(-50%);
+}
+
 ::highlight(lm-selection) {
   background-color: rgba(99, 88, 238, 0.12);
   text-decoration: underline 2px rgba(99, 88, 238, 0.75);
