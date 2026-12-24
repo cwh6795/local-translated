@@ -1866,15 +1866,15 @@ function setupImageButton() {
 }
 
 // 사진 위에 투명한 요소를 덮어 두는 사이트가 많아 바로 아래까지 본다
-function pageImageAt(target, x, y) {
+function pageImageAt(target, x, y, anySize) {
   const img = [target, ...document.elementsFromPoint(x, y).slice(0, 4)].find((el) => el && el.tagName === 'IMG');
-  return img && isAskableImage(img) ? img : null;
+  return img && isAskableImage(img, anySize) ? img : null;
 }
 
 // 아이콘과 아직 안 불러온 사진은 뺀다
-function isAskableImage(img) {
+function isAskableImage(img, anySize) {
   const box = img.getBoundingClientRect();
-  return box.width >= 120 && box.height >= 80 && img.naturalWidth > 1 && /^(https?|data|blob):/.test(img.currentSrc || img.src);
+  return (anySize || (box.width >= 120 && box.height >= 80)) && img.naturalWidth > 1 && /^(https?|data|blob):/.test(img.currentSrc || img.src);
 }
 
 function showImageButton(img) {
@@ -1941,8 +1941,8 @@ function startImagePick() {
     if (!e.isTrusted || isOwnSelectionUi(e.target)) return;
     e.preventDefault(); // 사진에 걸린 링크로 넘어가지 않게
     e.stopPropagation();
-    const img = pageImageAt(e.target, x, y);
-    if (!img) return;
+    const img = pageImageAt(e.target, x, y, true); // 직접 골랐으니 작아도 받는다
+    if (!img) { bar.textContent = '여기에는 고를 수 있는 사진이 없어요 · 취소'; return; }
     stopPicking();
     askAboutImage(img);
   };
@@ -2236,7 +2236,8 @@ function renderChatPresets() {
   const chat = chatList.find((c) => c.id === chatCurrent);
   const elsewhere = !!chat && chat.url !== chatPageUrl();
   const list = chatPresetList(chatQuote && chatQuote.image ? settings.imagePresets : settings.chatPresets);
-  const canPick = !chatQuote && settings.imageButton !== false && Array.from(document.images).some(isAskableImage);
+  // 페이지에 사진이 있는지는 따지지 않는다 — 스크롤해야 불러오는 사진이 있다
+  const canPick = !chatQuote && settings.imageButton !== false;
   const waiting = !!chat && !chatQuote && chat.turns.some((t) => t.state === 'waiting');
   chatUi.presets.hidden = waiting || (list.length === 0 && !canPick) || chatView === 'list' || elsewhere || chatUi.input.value !== '';
   const drawn = JSON.stringify([canPick, list]);

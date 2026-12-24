@@ -196,7 +196,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 - 여는 곳: 팝업 버튼, `⌥X`, 질문 버튼(`chatButton`: 모든 페이지에 뜬다. 데스크톱은 오른쪽 아래 아이콘, 터치 기기는 왼쪽 아래 `질문`이고 아래로 스크롤하면 숨는다), 글 선택 시 `질문하기`(`#lm-ask-button`), 선택 번역 말풍선. 창은 저절로 뜨지 않고 버튼 글자만 `답변 중…` → `답변 완료` → `대화`로 바뀐다
 - 미리 둔 질문(`chatPresets`, 문자열 배열)은 입력칸 위의 버튼이고 누르면 바로 보낸다. 직접 쓰는 중, 답을 기다리는 중, 이전 페이지의 대화를 보는 중에는 숨긴다. 붙인 글·사진은 보내면 떼어 낸다(대화에 남아 있어 이어서 물을 수 있다). 빈 배열은 '버튼 없음'이므로 기본값으로 되돌리지 말 것
-- **사진 질문**: 데스크톱은 사진에 마우스를 올리면 뜨는 `질문`(`#lm-image-button`), 터치 기기는 창 안의 `사진 고르기`(`startImagePick` — 창을 내리고 다음에 누른 사진을 받는다). 인용과 같은 자리(`chatQuote.image`)를 쓰고 질문 버튼은 `imagePresets`로 바뀐다. 사진 설명과 주변 글(`textAroundImage`)을 함께 보낸다
+- **사진 질문**: 데스크톱은 사진에 마우스를 올리면 뜨는 `질문`(`#lm-image-button`), 터치 기기는 창 안의 `사진 고르기`(`startImagePick` — 창을 내리고 다음에 누른 사진을 크기와 상관없이 받는다. 버튼은 페이지에 사진이 없어도 보인다). 인용과 같은 자리(`chatQuote.image`)를 쓰고 질문 버튼은 `imagePresets`로 바뀐다. 사진 설명과 주변 글(`textAroundImage`)을 함께 보낸다
   - 사진은 **background가 주소로 직접 받는다**(`loadPageImage`). 페이지의 canvas·fetch는 다른 서버의 사진에서 막히고, 확장의 fetch는 CORS 허용이 없어도 된다(macOS Safari 27.2 실측, iOS 미확인). `captureVisibleTab`도 되지만 쓰지 않는다. 받을 때 API 토큰을 보내지 말 것
   - 긴 변 1280px JPEG로 바꿔 보내고, 같은 사진은 대화에 한 번만 싣는다. 사진을 못 보는 모델이라고 서버가 알려주면(`readsImages`) 보내지 않고 안내한다
   - CSS 배경 이미지와 `<canvas>`는 대상이 아니다

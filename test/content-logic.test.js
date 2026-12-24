@@ -1050,9 +1050,9 @@ test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는
     const presets = { dataset: {}, replaceChildren(...els) { this.els = els; } };
     const { renderChatPresets } = load(['renderChatPresets', 'chatPresetList'], {
       chatUi: { presets, input: { value: over.typed || '' } }, chatOpen: true, chatView: over.view || 'talk',
-      chatQuote: over.quote || null, isAskableImage: () => true, startImagePick: () => sent.push('PICK'), document: { images: over.images || [] },
+      chatQuote: over.quote || null, startImagePick: () => sent.push('PICK'),
       chatList: [{ id: 'c', url: over.url || 'here', turns: over.turns || [] }], chatCurrent: 'c', chatPageUrl: () => 'here',
-      settings: { chatPresets: 'presets' in over ? over.presets : ['요약해줘', ' '], imagePresets: ['사진 설명'] },
+      settings: { imageButton: over.imageButton, chatPresets: 'presets' in over ? over.presets : ['요약해줘', ' '], imagePresets: ['사진 설명'] },
       chatButton: (cls, text, onPress) => ({ text, onPress }), sendQuestion: (q) => sent.push(q),
     });
     renderChatPresets();
@@ -1060,7 +1060,7 @@ test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는
   };
   const shown = run({});
   assert.strictEqual(shown.hidden, false);
-  assert.strictEqual(shown.els.map((e) => e.text).join('|'), '요약해줘');
+  assert.strictEqual(shown.els.map((e) => e.text).join('|'), '요약해줘|사진 고르기');
   shown.els[0].onPress();
   assert.strictEqual(sent.join('|'), '요약해줘');
   assert.strictEqual(run({ typed: '근' }).hidden, true);
@@ -1069,11 +1069,11 @@ test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는
   assert.strictEqual(run({ turns: [{ state: 'done' }] }).hidden, false);
   assert.strictEqual(run({ view: 'list' }).hidden, true);
   assert.strictEqual(run({ url: 'before' }).hidden, true);
-  assert.strictEqual(run({ presets: [] }).hidden, true);
-  assert.strictEqual(run({ presets: undefined }).hidden, true);
-  assert.strictEqual(run({ quote: { image: 'a.png' }, images: [{}] }).els.map((e) => e.text).join('|'), '사진 설명', '사진을 붙였으면 사진용 질문');
-  const pickable = run({ presets: [], images: [{}] });
-  assert.strictEqual(pickable.hidden, false, '페이지에 사진이 있으면 고르기 버튼은 남는다');
+  assert.strictEqual(run({ presets: [], imageButton: false }).hidden, true);
+  assert.strictEqual(run({ presets: undefined, imageButton: false }).hidden, true);
+  assert.strictEqual(run({ quote: { image: 'a.png' } }).els.map((e) => e.text).join('|'), '사진 설명', '사진을 붙였으면 사진용 질문');
+  const pickable = run({ presets: [] });
+  assert.strictEqual(pickable.hidden, false, '고르기 버튼은 늘 남는다');
   pickable.els[0].onPress();
   assert.strictEqual(sent.pop(), 'PICK');
 });
