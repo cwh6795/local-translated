@@ -22,7 +22,7 @@ xcrun safari-web-extension-converter src \
 
 ```
 lt-xcode-all/Local Translate/Local Translate.xcodeproj
-  └─ path = ../../../claude_lmstudio_35b/src/background.js
+  └─ path = ../../../local-translated/src/background.js
 ```
 
 - **두 디렉터리가 같은 부모 아래 형제여야 한다.** repo를 옮기거나 이름을 바꾸면 빌드가 깨진다
@@ -35,7 +35,7 @@ Xcode에서 열고 **4개 타깃 각각**에 Signing & Capabilities → Team 지
 
 **macOS**: 스킴 `Local Translate (macOS)` + destination `My Mac` → Run
 1. 앱이 실행되면 Safari → 설정 → 확장 프로그램에서 **Local Translate** 켜기
-2. 무료 Apple ID면 **Safari → 개발자 메뉴 → "서명되지 않은 확장 프로그램 허용"**이 필요하고, **Safari 재시작마다 다시 켜야 한다**. 유료 멤버십($99/년)의 Developer ID 서명 + 공증이면 Safari 18.4+에서 이 토글 없이 영구 설치된다
+2. 목록에 안 보이면 **Team 지정 여부부터** 확인할 것. Team이 비면 `adhoc` 서명이 되어, 빌드·실행·macOS 등록까지 정상이어도 Safari 목록에 안 나온다(프로젝트를 재생성하면 Team이 빠진다). Team 지정 → Clean Build Folder(⇧⌘K) → Run → Safari 재시작으로 해결(2026-12-24 확인). Team 없이 쓰려면 Safari → 개발자 메뉴 → "서명되지 않은 확장 프로그램 허용"이 필요하고 Safari 재시작마다 다시 켜야 한다
 3. 계속 쓰려면 `.app`을 `/Applications`로 옮길 것 — DerivedData는 정리되면 사라진다
 
 **iOS**: 스킴 `Local Translate (iOS)` + destination에 **연결된 실제 기기** 선택 → Run
@@ -47,6 +47,8 @@ Xcode에서 열고 **4개 타깃 각각**에 Signing & Capabilities → Team 지
 > ⚠️ 재설치하면 iOS가 확장 권한을 초기화할 수 있다. 권한이 없으면 `chrome.tabs.query`가 빈 결과를 주고 팝업에 "활성 탭을 찾을 수 없습니다"가 뜬다. 증상이 보이면 **3번 권한부터** 확인할 것.
 
 **아이폰에서는 서버 주소를 반드시 바꿔야 한다** — 기본값 `http://localhost:1234`는 아이폰에 서버가 없으므로 성립하지 않는다. 팝업 → 설정 → 맥의 LAN IP(`http://192.168.x.x:1234`).
+
+**iOS 시뮬레이터**: 서명 없이 되고, 맥의 `localhost` 서버에 그대로 붙는다. 스킴 `Local Translate (iOS)` + destination에 시뮬레이터 선택 → Run. 이후 Safari 페이지 메뉴의 확장 프로그램 관리에서 켜고 웹사이트 접근을 허용한다. 기본 모델이 서버에 없으면 설정에서 모델부터 고를 것. 메모리 한도와 실제 네트워크(LAN IP)는 시뮬레이터로 확인되지 않는다.
 
 ## 함정 (실제로 겪은 것들)
 

@@ -1,7 +1,8 @@
 /**
  * options.js — 설정 전용 페이지 (확장 자신의 탭에서 실행)
  *
- * - 설정 13개 전부를 4개 섹션(번역/서버/번역 품질/성능)의 2열 마스터-디테일로 편집
+ * - 설정 전부를 5개 섹션(번역/서버/번역 품질/성능/표시)의 2열 마스터-디테일로 편집
+ * - 서버 여러 개 등록·전환, /v1/models로 모델 목록 조회·연결 테스트
  * - Save 버튼 없음: change 이벤트마다 부분 갱신(writeSettings)으로 즉시 저장
  * - storage.onChanged로 팝업·다른 옵션 탭과 폼 동기화 (sourceLang/translationMode 중복 노출)
  *
@@ -25,6 +26,12 @@ const DEFAULT_SETTINGS = {
   contextEnabled: true,
   maxConcurrentRequests: 1,
   progressStyle: 'bar',
+  autoTranslate: false,
+  shortcutTranslate: 'Alt+KeyA', // 번역/취소. 빈 문자열이면 끔
+  shortcutToggle: 'Alt+KeyZ',    // 원문 ↔ 번역
+  pageButton: 'auto',           // 'auto'(터치 기기만) | 'on' | 'off'
+  servers: [],               // 등록 서버 [{id, name, serverUrl, apiToken, model}] — serverList() 참고
+  activeServerId: '',
 };
 
 // 폼 필드 정의 — id는 설정 키와 동일. kind가 값 읽기/쓰기 방식을 결정
@@ -32,24 +39,42 @@ const FIELDS = [
   { id: 'sourceLang', kind: 'select' },
   { id: 'translationMode', kind: 'select' },
   { id: 'reasoningEffort', kind: 'select' },
-  { id: 'serverUrl', kind: 'text' },
+  { id: 'serverUrl', kind: 'url' },
   { id: 'apiToken', kind: 'text' },
   { id: 'model', kind: 'text' },
   { id: 'maxSegmentChars', kind: 'int' },
   { id: 'maxTokens', kind: 'int' },
   { id: 'apiTimeout', kind: 'int' },
   { id: 'maxConcurrentRequests', kind: 'int', min: 1 },
+  { id: 'autoTranslate', kind: 'bool' },
+  { id: 'shortcutTranslate', kind: 'shortcut' },
+  { id: 'shortcutToggle', kind: 'shortcut' },
   { id: 'nodeFallback', kind: 'bool' },
   { id: 'filterEnabled', kind: 'bool' },
   { id: 'contextEnabled', kind: 'bool' },
   { id: 'progressStyle', kind: 'select' },
+  { id: 'pageButton', kind: 'select' },
 ];
+
+// 서버마다 따로 갖는 값 — 저장 시 등록 목록의 해당 서버에도 함께 쓴다
+const SERVER_FIELDS = ['serverUrl', 'apiToken', 'model'];
+
+// '기본값으로 복원'이 건드리지 않는 값. 다시 입력하기 번거로운 접속 정보라 유지한다
+const RESET_KEEP = ['serverUrl', 'apiToken', 'model', 'servers', 'activeServerId'];
 
 const SECTIONS = ['translation', 'server', 'quality', 'performance', 'display'];
 
 const $ = (sel) => document.querySelector(sel);
 const saveToast = $('#saveToast');
 let toastTimer = null;
+let current = { ...DEFAULT_SETTINGS }; // 마지막으로 읽거나 저장한 설정
+
+// 모델 목록 상태 (refreshModels/renderModelPicker)
+const MANUAL_MODEL = '__manual__';
+let modelIds = null;      // null = 목록을 못 읽음 → 직접 입력만 보여준다
+let modelManual = false;  // 목록이 있어도 '직접 입력'을 고른 상태
+let autoPicked = null;    // {id, model} — 자동 선택한 모델. 주소를 바꾸면 비워서 새 서버 목록에서 다시 고른다
+let modelsSeq = 0;        // 서버를 빠르게 바꿀 때 앞 서버의 늦은 응답을 버리기 위함
 
 // ── 초기화 ──────────────────────────────────────────────
 
@@ -58,7 +83,10 @@ init();
 function init() {
   setupNavigation();
   setupFieldListeners();
+  setupShortcutFields();
   setupTokenReveal();
+  setupServerControls();
+  setupResetButton();
   setupStorageSync();
   loadSettings();
 }
@@ -78,7 +106,10 @@ function setupTokenReveal() {
 
 function loadSettings() {
   chrome.storage.local.get('settings', (data) => {
-    applySettingsToForm(normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}) }));
+    current = normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}) });
+    applySettingsToForm(current);
+    renderServers();
+    refreshModels();
   });
 }
 
@@ -99,9 +130,15 @@ let settingsWriteChain = Promise.resolve();
 function writeSettings(patch, done) {
   settingsWriteChain = settingsWriteChain.then(() => new Promise((resolve) => {
     chrome.storage.local.get('settings', (data) => {
+      // 함수 patch는 저장 직전의 최신 값으로 계산 — servers 배열을 낡은 스냅샷으로 덮지 않기 위함
+      if (typeof patch === 'function') {
+        patch = patch(normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}) }));
+      }
       const merged = normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}), ...patch });
       chrome.storage.local.set({ settings: merged }, () => {
-        if (done) done(chrome.runtime.lastError);
+        const err = chrome.runtime.lastError;
+        if (!err) syncFromSettings(merged);
+        if (done) done(err);
         resolve();
       });
     });
@@ -116,6 +153,7 @@ function writeSettings(patch, done) {
 function readFieldValue(field, el) {
   if (field.kind === 'bool') return el.checked;
   if (field.kind === 'int') return parseInt(el.value, 10) || (field.min || 0);
+  if (field.kind === 'url') return normalizeServerUrl(el.value) || DEFAULT_SETTINGS[field.id];
   if (field.kind === 'text') return el.value.trim() || DEFAULT_SETTINGS[field.id];
   return el.value || DEFAULT_SETTINGS[field.id];
 }
@@ -123,6 +161,10 @@ function readFieldValue(field, el) {
 function writeFieldValue(field, el, value) {
   if (field.kind === 'bool') {
     el.checked = value !== false;
+    return;
+  }
+  if (field.kind === 'shortcut') {
+    el.value = formatShortcut(value);
     return;
   }
   el.value = value === undefined || value === null ? DEFAULT_SETTINGS[field.id] : value;
@@ -142,10 +184,63 @@ function applySettingsToForm(s, skipActive) {
 function setupFieldListeners() {
   for (const field of FIELDS) {
     const el = document.getElementById(field.id);
-    if (!el) continue;
+    if (!el || field.kind === 'shortcut') continue; // setupShortcutFields 소관
     // 텍스트/숫자도 input이 아니라 change(blur·Enter)에 저장 — 키 입력마다 쓰지 않기 위함
     el.addEventListener('change', () => {
-      writeSettings({ [field.id]: readFieldValue(field, el) }, (err) => showSaved(err));
+      const value = readFieldValue(field, el);
+      if (field.kind === 'url') el.value = value; // http:// 보정 결과를 바로 보여준다
+      if (SERVER_FIELDS.indexOf(field.id) >= 0) {
+        const id = activeServer(current).id; // 저장이 밀리는 사이 서버를 바꿔도 원래 서버에 기록
+        const changes = { [field.id]: value };
+        if (field.id === 'serverUrl' && autoPicked && autoPicked.id === id && autoPicked.model === current.model) {
+          changes.model = '';
+        }
+        writeSettings((s) => updateServerPatch(s, id, changes), (err) => showSaved(err));
+        return;
+      }
+      writeSettings({ [field.id]: value }, (err) => showSaved(err));
+    });
+  }
+}
+
+// ── 단축키 입력 ─────────────────────────────────────────
+
+// content.js에 같은 함수가 중복 존재 (모듈 시스템 없음)
+function shortcutFromEvent(e) {
+  return (e.ctrlKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '')
+    + (e.shiftKey ? 'Shift+' : '') + (e.metaKey ? 'Meta+' : '') + e.code;
+}
+
+function formatShortcut(value) {
+  if (!value) return '';
+  const symbols = { Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Meta: '⌘' };
+  return value.split('+').map((part) => symbols[part] || part.replace(/^(Key|Digit)/, '')).join('');
+}
+
+// 누른 키를 어떻게 처리할지: {save} | {error} | {blur} | null(무시 — 조합키만 누른 상태, Tab 이동)
+function readShortcutKey(e, others) {
+  const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
+  if (!e.code || e.code === 'Tab' || /^(Control|Alt|Shift|Meta)(Left|Right)$/.test(e.code)) return null;
+  if (plain && e.code === 'Escape') return { blur: true };
+  if (plain && (e.code === 'Backspace' || e.code === 'Delete')) return { save: '' };
+  if (plain && !/^F\d+$/.test(e.code)) return { error: '⌥, ⌃, ⌘ 중 하나와 함께 누르세요' };
+  const value = shortcutFromEvent(e);
+  if (others.indexOf(value) >= 0) return { error: '다른 동작에 이미 쓰고 있습니다' };
+  return { save: value };
+}
+
+function setupShortcutFields() {
+  const ids = FIELDS.filter((f) => f.kind === 'shortcut').map((f) => f.id);
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    el.addEventListener('keydown', (e) => {
+      const result = readShortcutKey(e, ids.filter((x) => x !== id).map((x) => current[x]));
+      if (!result) return;
+      e.preventDefault();
+      if (result.blur) { el.blur(); return; }
+      if (result.error) { showSaved(null, result.error); return; }
+      el.value = formatShortcut(result.save);
+      writeSettings({ [id]: result.save }, (err) => showSaved(err));
     });
   }
 }
@@ -155,7 +250,280 @@ function setupFieldListeners() {
 function setupStorageSync() {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes.settings) return;
-    applySettingsToForm(normalizeSettings({ ...DEFAULT_SETTINGS, ...(changes.settings.newValue || {}) }), true);
+    syncFromSettings(normalizeSettings({ ...DEFAULT_SETTINGS, ...(changes.settings.newValue || {}) }));
+  });
+}
+
+// 저장 직후와 onChanged 양쪽에서 불린다 (Safari에서 onChanged가 안 와도 화면이 맞도록).
+// 접속 정보가 실제로 바뀐 첫 호출에서만 모델 목록을 다시 읽는다
+function syncFromSettings(next) {
+  const connChanged = next.serverUrl !== current.serverUrl || next.apiToken !== current.apiToken ||
+    activeServer(next).id !== activeServer(current).id;
+  current = next;
+  applySettingsToForm(next, true);
+  renderServers();
+  if (connChanged) refreshModels();
+  else renderModelPicker();
+}
+
+// ── 등록 서버 목록 (popup.js/options.js에 같은 형태로 중복 존재) ──
+// 실제로 쓰이는 값은 항상 최상위 serverUrl/apiToken/model이고, servers는 그 값들의 보관함이다.
+// 서버 전환 = 보관함의 값을 최상위로 복사. 덕분에 background는 목록의 존재를 몰라도 된다.
+
+// 목록이 비어 있으면(도입 이전 설정) 최상위 값을 1번 서버로 취급
+function serverList(s) {
+  if (Array.isArray(s.servers) && s.servers.length > 0) return s.servers;
+  return [{ id: 'default', name: '', serverUrl: s.serverUrl, apiToken: s.apiToken, model: s.model }];
+}
+
+function activeServer(s) {
+  const list = serverList(s);
+  return list.find((x) => x.id === s.activeServerId) || list[0];
+}
+
+function selectServerPatch(s, id) {
+  const target = serverList(s).find((x) => x.id === id);
+  if (!target) return {};
+  return {
+    activeServerId: id,
+    serverUrl: target.serverUrl,
+    apiToken: target.apiToken,
+    model: target.model,
+  };
+}
+
+function serverLabel(server) {
+  const host = formatServerHost(server.serverUrl);
+  return server.name ? `${server.name} (${host})` : host;
+}
+
+// 파싱 실패 시 원문 그대로
+function formatServerHost(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+// 해당 서버의 값을 바꾼다. 지금 쓰는 서버라면 최상위 값에도 반영
+function updateServerPatch(s, id, changes) {
+  const servers = serverList(s).map((x) => (x.id === id ? { ...x, ...changes } : x));
+  const next = { ...s, servers, activeServerId: activeServer(s).id };
+  return { servers, ...selectServerPatch(next, next.activeServerId) };
+}
+
+// model을 비워두면 목록을 처음 읽었을 때 자동으로 채운다 (refreshModels)
+function addServerPatch(s, id) {
+  const added = { id, name: '', serverUrl: DEFAULT_SETTINGS.serverUrl, apiToken: '', model: '' };
+  const servers = [...serverList(s), added];
+  return { servers, ...selectServerPatch({ ...s, servers }, id) };
+}
+
+// 마지막 한 개는 지우지 않는다
+function removeServerPatch(s, id) {
+  const servers = serverList(s).filter((x) => x.id !== id);
+  if (servers.length === 0) return {};
+  const next = { ...s, servers };
+  return { servers, ...selectServerPatch(next, activeServer(next).id) };
+}
+
+// '192.168.0.5:1234', 'http://host:1234/v1/' 처럼 흔한 입력을 요청 가능한 형태로
+function normalizeServerUrl(value) {
+  let url = (value || '').trim();
+  if (!url) return '';
+  if (!/^https?:\/\//i.test(url)) url = `http://${url}`;
+  return url.replace(/\/+$/, '').replace(/\/v1$/i, '').replace(/\/+$/, '');
+}
+
+function renderServers() {
+  const select = document.getElementById('serverSelect');
+  const active = activeServer(current);
+  const list = serverList(current);
+  select.textContent = '';
+  for (const server of list) appendOption(select, server.id, serverLabel(server));
+  select.value = active.id;
+  document.getElementById('serverRemove').disabled = list.length < 2;
+  const name = document.getElementById('serverName');
+  if (name !== document.activeElement) name.value = active.name || '';
+}
+
+function appendOption(select, value, label) {
+  const option = document.createElement('option');
+  option.value = value;
+  option.textContent = label;
+  select.appendChild(option);
+}
+
+function setupServerControls() {
+  const select = document.getElementById('serverSelect');
+  select.addEventListener('change', () => {
+    const id = select.value;
+    writeSettings((s) => selectServerPatch(s, id), (err) => showSaved(err));
+  });
+
+  const name = document.getElementById('serverName');
+  name.addEventListener('change', () => {
+    const id = activeServer(current).id;
+    const value = name.value.trim();
+    writeSettings((s) => updateServerPatch(s, id, { name: value }), (err) => showSaved(err));
+  });
+
+  document.getElementById('serverAdd').addEventListener('click', () => {
+    const id = `s${Date.now().toString(36)}`;
+    writeSettings((s) => addServerPatch(s, id), (err) => {
+      showSaved(err);
+      if (!err) name.focus();
+    });
+  });
+
+  confirmOnSecondClick(document.getElementById('serverRemove'), '한 번 더 누르면 삭제', () => {
+    const id = activeServer(current).id;
+    writeSettings((s) => removeServerPatch(s, id), (err) => showSaved(err));
+  });
+
+  document.getElementById('connTest').addEventListener('click', () => refreshModels());
+
+  const picker = document.getElementById('modelPicker');
+  picker.addEventListener('change', () => {
+    if (picker.value === MANUAL_MODEL) {
+      modelManual = true;
+      renderModelPicker();
+      document.getElementById('model').focus();
+      return;
+    }
+    modelManual = false;
+    const id = activeServer(current).id;
+    const model = picker.value;
+    writeSettings((s) => updateServerPatch(s, id, { model }), (err) => showSaved(err));
+  });
+}
+
+// ── 모델 목록 / 연결 테스트 ─────────────────────────────
+
+// background.js/popup.js에 같은 함수가 중복 존재 (모듈 시스템 없음)
+function buildApiHeaders(settings) {
+  const headers = { 'Content-Type': 'application/json' };
+  const token = (settings && settings.apiToken || '').trim();
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  return headers;
+}
+
+function parseModelIds(data) {
+  const list = data && Array.isArray(data.data) ? data.data : [];
+  return list.map((m) => m && m.id).filter((id) => typeof id === 'string' && id !== '');
+}
+
+// 새 서버의 첫 모델 자동 선택 — 임베딩 모델은 번역에 못 쓰므로 뒤로
+function pickDefaultModel(ids) {
+  return ids.find((id) => !/embed/i.test(id)) || ids[0] || '';
+}
+
+function describeHttpError(status) {
+  if (status === 401 || status === 403) return `인증 실패 (HTTP ${status}) — API 토큰을 확인하세요`;
+  if (status === 404) return '서버는 응답하지만 /v1/models가 없습니다 (HTTP 404) — 주소를 확인하세요';
+  return `서버 오류 (HTTP ${status})`;
+}
+
+async function refreshModels() {
+  const seq = ++modelsSeq;
+  const server = activeServer(current);
+  modelIds = null;
+  modelManual = false;
+  renderModelPicker();
+  setConnResult('checking', '확인 중…');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  const startedAt = Date.now();
+  let ids = null;
+  let failure = '';
+  try {
+    const response = await fetch(`${current.serverUrl.replace(/\/$/, '')}/v1/models`, {
+      headers: buildApiHeaders(current),
+      signal: controller.signal,
+    });
+    if (response.ok) ids = parseModelIds(await response.json());
+    else failure = describeHttpError(response.status);
+  } catch (err) {
+    failure = err.name === 'AbortError'
+      ? '10초 안에 응답이 없습니다 — 주소와 네트워크를 확인하세요'
+      : '연결할 수 없습니다 — 서버가 켜져 있는지, 주소와 CORS 허용 설정을 확인하세요';
+  } finally {
+    clearTimeout(timer);
+  }
+  if (seq !== modelsSeq) return;
+
+  if (ids === null) {
+    setConnResult('failed', failure);
+    return;
+  }
+  modelIds = ids;
+  setConnResult('ok', `연결됨 · 모델 ${ids.length}개 · ${Date.now() - startedAt}ms`);
+  renderModelPicker();
+  if (!current.model && ids.length > 0) {
+    autoPicked = { id: server.id, model: pickDefaultModel(ids) };
+    writeSettings((s) => updateServerPatch(s, server.id, { model: autoPicked.model }));
+  }
+}
+
+function setConnResult(state, text) {
+  const el = document.getElementById('connResult');
+  el.className = `conn-result ${state}`;
+  el.textContent = text;
+}
+
+// 목록이 있으면 드롭다운, 없거나 '직접 입력'이면 텍스트 입력
+function renderModelPicker() {
+  const picker = document.getElementById('modelPicker');
+  const input = document.getElementById('model');
+  const hasList = !!modelIds && modelIds.length > 0;
+  picker.hidden = !hasList;
+  input.hidden = hasList && !modelManual;
+  if (!hasList) return;
+
+  picker.textContent = '';
+  if (current.model && modelIds.indexOf(current.model) < 0) {
+    appendOption(picker, current.model, `${current.model} (서버 목록에 없음)`);
+  }
+  for (const id of modelIds) appendOption(picker, id, id);
+  appendOption(picker, MANUAL_MODEL, '직접 입력…');
+  picker.value = modelManual ? MANUAL_MODEL : current.model;
+}
+
+// ── 기본값으로 복원 ─────────────────────────────────────
+
+function resetPatch(defaults, keep) {
+  const patch = { ...defaults };
+  for (const key of keep) delete patch[key];
+  return patch;
+}
+
+function setupResetButton() {
+  confirmOnSecondClick(document.getElementById('resetDefaults'), '한 번 더 누르면 복원', () => {
+    writeSettings(resetPatch(DEFAULT_SETTINGS, RESET_KEEP), (err) => showSaved(err, '기본값으로 복원됨 ✓'));
+  });
+}
+
+// 되돌릴 수 없는 버튼 — 4초 안에 한 번 더 눌러야 실행
+function confirmOnSecondClick(button, confirmText, action) {
+  const original = button.textContent;
+  let timer = null;
+  const disarm = () => {
+    clearTimeout(timer);
+    timer = null;
+    button.textContent = original;
+    button.classList.remove('armed');
+  };
+  button.addEventListener('click', () => {
+    if (timer !== null) {
+      disarm();
+      action();
+      return;
+    }
+    button.textContent = confirmText;
+    button.classList.add('armed');
+    timer = setTimeout(disarm, 4000);
   });
 }
 
@@ -191,8 +559,8 @@ function showSection(name) {
 
 // ── 저장 알림 ───────────────────────────────────────────
 
-function showSaved(err) {
-  saveToast.textContent = err ? '저장 실패' : '저장됨 ✓';
+function showSaved(err, text) {
+  saveToast.textContent = err ? '저장 실패' : (text || '저장됨 ✓');
   saveToast.classList.toggle('failed', !!err);
   saveToast.classList.add('visible');
   if (toastTimer) clearTimeout(toastTimer);

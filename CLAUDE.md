@@ -12,14 +12,14 @@
 popup (팝업, ephemeral)          background page (event page)         content script (탭에 주입)
 ─────────────────────           ──────────────────────────           ──────────────────────
 실행 표면만 담당.                 번역 오케스트레이션 전체 담당.          DOM 텍스트 추출/주입만 담당.
-실행용 설정 2개만 편집.            LLM 서버 API 호출 (fetch).           LLM 호출 안 함 (CSP로 막힘).
+실행용 설정·서버 선택.             LLM 서버 API 호출 (fetch).           LLM 호출 안 함 (CSP로 막힘).
 연결 상태 체크(fetch 직접).       AbortController로 취소 처리.
 버튼 클릭 → runtime.sendMessage  chrome.tabs.sendMessage로            chrome.runtime.sendMessage로
   로 background에 위임             content script에 지시                 popup에 진행상황 보고
 
 options 페이지 (확장 자신의 탭)
 ──────────────────────────
-설정 14개 전부 편집 → chrome.storage.local
+설정 전부 편집 → chrome.storage.local
 메시지 안 주고받음. background가 세션 시작 시 storage에서 읽어감
 ```
 
@@ -69,9 +69,9 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 | `manifest.json` | MV2. `background.page: "background.html"`, **`persistent: false`**(2026-07-26, iOS 이식 2단계 — 아래 "비영속 background와 세션 keepalive" 참고). content_scripts는 모든 `http(s)://*/*`에 `document_idle`로 주입 |
 | `background.html` | `background.js`를 감싸는 얇은 wrapper (charset 고정용, 로직 없음) |
 | `background.js` | 번역 오케스트레이션 전체: 메시지 리스너, LLM 서버 API 호출, 번역 파싱, 언어 감지, 취소 처리 |
-| `popup/popup.html`, `popup.js`, `popup.css` | 실행 표면. 버튼 3개(Translate/Undo/Cancel), 진행률, 연결 상태, 원본 언어·번역 모드, 설정 페이지 열기 |
-| `options/options.html`, `options.js`, `options.css` | 설정 전용 페이지(2026-07-26 분리). 2열 마스터-디테일 5섹션(번역/서버/번역 품질/성능/표시), 설정 14개 편집, Save 버튼 없이 즉시 저장. 설계 근거는 `docs/superpowers/specs/2026-07-26-options-page-design.md` |
-| `content.js`, `content.css` | 블록 단위 추출/직렬화/절단·마커 주입·Undo(주 경로) + 텍스트 노드 추출(TreeWalker, 폴백 경로), 페이지 진행률 표시기(`progressStyle`로 하단 막대/우하단 도넛/숨김) |
+| `popup/popup.html`, `popup.js`, `popup.css` | 실행 표면. 버튼 3개(번역/원문 ↔ 번역 보기/취소), 진행률, 연결 상태, 원본 언어·번역 모드·서버 전환(2개 이상 등록 시), 설정 페이지 열기 |
+| `options/options.html`, `options.js`, `options.css` | 설정 전용 페이지(2026-07-26 분리). 2열 마스터-디테일 5섹션(번역/서버/번역 품질/성능/표시), 설정 편집·서버 여러 개 등록·모델 목록 조회(연결 테스트)·기본값 복원, Save 버튼 없이 즉시 저장. 설계 근거는 `docs/superpowers/specs/2026-07-26-options-page-design.md` |
+| `content.js`, `content.css` | 블록 단위 추출/직렬화/절단·마커 주입·원문 ↔ 번역 전환(주 경로) + 텍스트 노드 추출(TreeWalker, 폴백 경로), 페이지 진행률 표시기(`progressStyle`로 하단 막대/우하단 도넛/숨김) |
 | `test-page.html` | 수동 테스트용 로컬 픽스처 페이지 |
 
 ## 메시지 프로토콜
@@ -88,16 +88,19 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - `{action: 'inject-translations', translations}` — 번역 결과 DOM에 주입. **레거시 노드별 경로** — invalid 단위 회복 라운드(nodeFallback ON, 아래 "번역 파이프라인" §8 참고)에서 실제로 사용됨
 - `{action: 'extract-nodes'}` → content가 텍스트 노드 배열 `sendResponse` — content.js 핸들러는 남아있지만 **background.js 어디에서도 더 이상 이 액션을 보내지 않는 미사용 잔존 코드** (회복 라운드는 `extract-fallback-nodes`를 씀; grep 확인 — `extract-nodes` 문자열은 로그/주석에만 남아 있고 `sendMessage` 호출부는 없음)
 - `{action: 'showProgress' | 'hideProgress'}`, `{action: 'setProgress', percent, text}` — 페이지 진행률 표시기 (표시 스타일과 무관하게 항상 전송 — content가 그릴지 말지 결정)
-- `{action: 'undo'}` — 원문 복원 (블록 단위 + 레거시 노드 단위 모두 복원)
+- `{action: 'show-notice', message}` — 단축키·페이지 버튼으로 시작·취소한 세션(`session.notifyPage`)의 에러·취소 안내를 페이지에 띄움. 팝업이 닫혀 있어 보여줄 곳이 없기 때문
 
 **background → popup** (`chrome.runtime.sendMessage`, 팝업 닫혀있으면 그냥 안 옴). 전부 `tabId` 포함 — popup은 `message.tabId !== currentTabId`면 무시(다른 탭 진행률이 새지 않도록)
 - `{action: 'progress', tabId, percent, current, total, segment}`
-- `{action: 'done', tabId, segments, elapsedSec, text}` — `text`는 `formatDoneText(segments, elapsedSec)` 결과(`"번역 완료 · 128개 세그먼트 · 42초"`). popup은 이걸 그대로 진행률 줄에 씀 — 문구 조립을 background 한 곳에만 두어 재오픈 복원 문구와 항상 일치시키기 위함
-- `{action: 'error', tabId, message}` — 사용자 취소도 이 채널로 옴 (`message: '번역이 취소되었습니다.'`), 이중 시작 거부도 이 채널
+- `{action: 'done', tabId, segments, elapsedSec, text}` — `text`는 `formatDoneText(segments, elapsedSec, missed)` 결과(`"번역 완료 · 128개 세그먼트 · 42초"`, 원문이 남은 유닛이 있으면 끝에 ` · 3개 미번역`). popup은 이걸 그대로 진행률 줄에 씀 — 문구 조립을 background 한 곳에만 두어 재오픈 복원 문구와 항상 일치시키기 위함
+- `{action: 'error', tabId, message}` — 사용자 취소도 이 채널로 오되 `cancelled: true`가 붙고 popup은 회색 안내로 표시, 이중 시작 거부도 이 채널
 - 세션의 `progress` 필드(`{percent, text}`)는 진행 중 `session.progress`에도 매 라운드 기록됨 — `get-session-state` 응답이 여기서 값을 읽어 팝업 재오픈 시 진행률을 복원
 
 **content → popup / background**
-- `{action: 'undone'}` — popup은 `sender.tab.id !== currentTabId`면 무시. **background도 같은 메시지를 수신**(`sender.tab` 존재 시)해서 `translationState`의 해당 탭 `done` 엔트리를 정리함(popup이 닫혀있어도 상태 정합성 유지)
+- `{action: 'toggle-translate'}` — 단축키·페이지 버튼. background가 진행 중이면 취소, 아니면 시작
+
+**popup → content**
+- `get-view-state`, `toggle-view` → `{hasTranslation, showingOriginal}` 응답
 
 ## 번역 파이프라인
 
@@ -115,7 +118,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 4. `background.js#translateItems()` — batch/full 공통 루프 (블록 단위든 §8의 폴백 노드 세그먼트든 `{id, text}` 형태면 동일하게 처리). 메인 패스는 호출 전에 `dedupeUnits()`로 **직렬화 문자열이 완전히 같은 유닛을 대표 1개로 축약**하고(마커 포함 원문 비교 — 마커 번호가 유닛별 ordinal이라 구조+텍스트가 같으면 문자열도 동일, 구조가 다르면 안 묶여 마커 검증도 안전), 호출 후 `fanOutTranslations()`로 대표 번역을 중복 유닛에 복사(대표 누락 시 중복도 원문 유지). 문맥 주입은 전역 컨텍스트 방식으로 도입되어 dedup 규칙 유지 — 그룹별 상이 문맥(슬라이딩 윈도우 등) 도입 시 재검토:
    - **batch**: `packUnits()`가 `effectiveMaxSegmentChars(settings)`(=`getMaxSegmentChars()`와 동일 규칙, 기본 1500·하한 300) 글자 예산까지 단위를 greedy로 채워 그룹을 구성. 예산을 초과하는 단독 단위도 버리지 않고 단독 그룹으로 보냄(절단은 이미 §1에서 끝남)
    - **full**: 전체 단위를 한 그룹으로 묶어 한 번에 요청 (`packUnits` 안 씀)
-   - **그룹 요청은 `requestGroups()`의 워커 풀이 처리** — 워커 수 = `Math.min(effectiveMaxConcurrent(settings), groups.length)`, 각 워커는 `aborted` 플래그를 확인하며 `groups` 배열에서 다음 그룹을 커서(`next`)로 집어 순서 없이 병렬 소진. 실제 서버로 나가는 동시 요청 총량은 워커 수와 무관하게 전역 세마포어 `llmSemaphore`가 최종 보장(탭 수와도 무관, 아래 "동시 요청 세마포어" 참고). 그룹 하나가 확정 실패하면(`firstError` 기록) `aborted = true`로 새 그룹 착수만 막고, 이미 착수한 워커들은 완주시킨 뒤 `Promise.all` 완료 후 `firstError`를 rethrow — "그룹 실패 = 세션 실패" 의미론은 유지하되 진행 중이던 요청을 강제로 끊지는 않음. progress 보고는 완료 순서 기준(`doneGroups`, `done`)이라 병렬 완료 순서가 뒤섞여도 percent는 단조 증가만 함(먼저 끝난 그룹이 먼저 반영)
+   - **그룹 요청은 `requestGroups()`의 워커 풀이 처리** — 워커 수 = `Math.min(effectiveMaxConcurrent(settings), groups.length)`, 각 워커는 `aborted` 플래그를 확인하며 `groups` 배열에서 다음 그룹을 커서(`next`)로 집어 순서 없이 병렬 소진. 실제 서버로 나가는 동시 요청 총량은 워커 수와 무관하게 전역 세마포어 `llmSemaphore`가 최종 보장(탭 수와도 무관, 아래 "동시 요청 세마포어" 참고). **그룹 하나가 확정 실패해도 나머지는 계속한다**(2026-12-24, 이전엔 "그룹 실패 = 세션 실패"). 실패 그룹의 항목은 누락으로 남아 아래 재요청 패스가 한 번 더 시도하고, 그래도 안 되면 원문 유지 + 완료 문구에 `N개 미번역`. 세션을 실패시키는 건 세 경우뿐: 사용자 취소 / **연속 실패가 워커 수를 넘음**(`shouldStopAfterFailure` — 서버가 죽었는데 남은 그룹마다 타임아웃 최대 10분을 기다리는 것 방지. 워커 수 기준인 이유는 병렬 요청이 순간 장애 한 번에 같이 실패할 수 있어서) / 메인 패스에서 하나도 못 건짐. 재요청·회복(silent) 패스의 실패는 세션을 죽이지 않는다. progress 보고는 완료 순서 기준(`doneGroups`, `done`)이라 병렬 완료 순서가 뒤섞여도 percent는 단조 증가만 함(먼저 끝난 그룹이 먼저 반영)
    - 두 모드 모두 응답에서 `id`가 없거나 빈 줄로 번역된 항목은 **누락**으로 집계 → 누락분만 모아 `packUnits`로 재패킹해 **1회만** 재요청(이 재요청도 같은 워커 풀 경유). 이 재요청은 내부적으로 `requestGroups(..., 'retry')`로 실행되는데, progress 보고 가드가 `phase === 'main' && !silent`라서 **retry phase는 `silent` 값과 무관하게 항상 보고가 생략됨**(phase 불일치 때문). `silent: true` 인자는 별도 용도로, invalid 단위 회복 라운드(§8)가 실패 세그먼트를 위해 `translateItems`를 다시 호출할 때 **그 두 번째 호출 자신의 main phase** 진행률 보고를 끄는 데 쓰임(메인 진행률 바가 0→100%로 두 번 도는 것 방지). 재시도 후에도 없는 id는 원문 유지로 넘어감. **full 모드에서 인덱스 하나만 누락돼도 전체를 batch로 처음부터 다시 돌리던 예전 방식은 폐지** — 아래 "알려진 이슈" 참고
 5. `background.js#callChatCompletions()` — LLM 서버의 OpenAI 호환 `/v1/chat/completions` 호출. 번호 매긴 라인 포맷(`0: text\n1: text...`) 유지 — 시스템 프롬프트에 마커(`<a0>`/`<code1/>`) 보존 규칙이 추가됨 (아래 "시스템 프롬프트 설계" 참고)
 6. **부분 적용 (streaming injection)** — `translateItems`는 그룹이 끝날 때마다 그 그룹에서 채워진 `{id, translated}[]`로 말미 인자 `onGroupTranslated`를 부르고, `handleStartTranslate`의 `injectBatch`가 **그 그룹만 즉시 `inject-units`로 주입**한다(main/retry 두 phase 모두). 전부 끝난 뒤 한 번에 덮어쓰던 예전 방식은 폐지 — 큰 페이지에서 마지막 그룹이 끝날 때까지 화면이 원문 그대로라 체감 대기가 실제보다 길었고, 중간 취소 시 그때까지의 번역이 통째로 버려졌다. 성립 근거는 content의 `inject-units` 핸들러가 **호출마다 무상태**(`unitMap`은 세션 내내 유지, `unitUndoRecords`는 append)이고 유닛끼리 노드 집합이 겹치지 않는다는 것
@@ -130,7 +133,44 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 8. **invalid 단위 회복** (`background.js#handleStartTranslate()` 내부): 검증 실패 단위 id를 모아 `settings.nodeFallback`(기본 true)에 따라 분기
    - **ON**: 실패 단위마다 `extract-fallback-nodes`로 서브트리를 레거시 텍스트 노드 세그먼트로 재추출 → 전부 모아 **한 번의 번역 패스**로 처리(batch 모드 강제) → `inject-translations`(레거시 경로)로 주입. 서식은 100% 보존되지만 문장 맥락 없이 노드별 번역이라 이 개편 이전의 방식(§1 이전)으로 저하
    - **OFF**: `stripMarkers()`로 마커 토큰만 제거한 평문을 `plain: true`와 함께 `inject-units`로 재전송 — 번역은 살리고 해당 단위의 서식만 포기
-9. `content.js#undoUnitTranslations()` — `unitUndoRecords`를 역순으로: 스냅샷으로 재사용 요소 내부 복원 → 삽입 노드 제거 → 원본 노드 실체를 제자리에 복원 → `translatedNodes`에서 삭제. 기존 `undoTranslation()`(노드별)도 그대로 실행되어 폴백 경로로 주입된 부분까지 함께 복원됨
+9. **원문 ↔ 번역 전환** (`toggleView`) — 번역을 버리지 않고 양쪽 노드 실체를 `unitUndoRecords`에 모두 보관해 LLM 없이 오간다. 원문으로는 역순(`hideUnitRecord`), 번역으로는 정순(`showUnitRecord`). 노드별 폴백 경로는 `hideNodeTranslations`/`showNodeTranslations`
+   - 재사용 요소(`<a>` 등)는 `insertedNodes`와 `originalNodes` **양쪽에 다 있다** — "번역 노드가 DOM에 있나"만으로 지금 번역 화면인지 판단하면 안 됨(`r.translated`로 판단)
+   - `setChildrenOf`는 전부 비운 뒤 채운다 — 원문과 번역의 중첩이 뒤집힌 경우 하나씩 처리하면 조상을 자손에 넣게 되어 예외가 난다
+   - 원문을 보는 동안 사이트가 그 글을 바꿨으면 낡은 번역으로 덮지 않고 기록을 버린다(다시 번역 대상)
+   - 수동 번역 중에는 전환하지 않는다. 원문을 보던 중 번역을 시작하면 먼저 번역 화면으로 돌아온다
+   - 같은 글을 처음부터 다시 번역하려면 페이지를 새로 고쳐야 한다
+
+### 자동 번역 (`autoTranslate`)
+
+2026-12-24 추가, 기본 꺼짐. **번역 버튼을 한 번 누른 페이지에서만** 새로 나타난 글을 이어서 번역한다. 수동 번역이 끝나면(또는 남은 글이 없으면) background가 `auto-arm`을 보내고, 이후 "무엇을·언제"는 전부 `content.js`가 정한다. 켜짐 상태(`auto` 객체)도 content에만 있어 문서가 사라지면 함께 사라진다.
+
+흐름: `MutationObserver` → 바뀐 블록만 `extractUnits(root, …)` → 화면 위아래 한 화면 이내에 올 때까지 대기(`IntersectionObserver`) → `auto-translate` → 기존 `inject-units`로 적용 → `auto-result`
+
+- **꺼짐**: 번역 취소 / 페이지 이동(SPA 포함) / 설정 끔 / 팝업의 '끄기' / 서버 실패 연속 2번. 사유는 `autoStopReason`
+- **쉼**(꺼지지 않음): 원문을 보는 중 / 탭이 가려짐 / 10분간 조작 없음
+- SPA 이동 판정(`isRouteChange`)은 주소 변경 + (방문 기록 증가 또는 클릭·키 입력 직후). 스크롤에 맞춰 `replaceState`만 하는 사이트에서 꺼지지 않게 하기 위함
+- **우리가 DOM을 바꾸는 코드는 반드시 `withoutObserving()` 안에서** — 안 그러면 주입·텍스트 분할을 사이트의 새 글로 보고 중복 추출한다
+- 수동 번역이 우선: 자동 세션(`session.auto`)이 도는 중이면 취소하고 끝나길 기다린 뒤 시작. 자동 세션은 진행률·완료 상태·에러를 팝업에 보내지 않는다
+- 낭비 방지: 글이 바뀌는 중이면 1.5초 잠잠해질 때까지(최대 10초) 대기 / 같은 원문은 `translationCache`로 LLM 없이 적용 / 같은 자리의 글이 **교체**되는 경우 요청 5번까지(추가만 되는 피드는 제한 없음) / 요청 뒤 원문이 바뀌었으면 낡은 번역을 버림
+- 편집 영역(`isContentEditable`)은 제외
+
+메시지: background → content `auto-arm`, `auto-result {ok}` / popup → content `get-auto-state`, `auto-stop` / content → background `auto-translate {units}`(즉시 `{accepted}` 응답), `auto-cancel` / content → popup `auto-state {active, reason}`
+
+### 단축키 (`shortcutTranslate`, `shortcutToggle`)
+
+기본 `⌥A` 번역/취소, `⌥Z` 원문 ↔ 번역. 값은 `'Alt+KeyA'` 꼴이고 빈 문자열이면 꺼짐. content script가 `keydown`(capture)을 직접 받는다 — 설정 화면에서 자유롭게 바꾸기 위함이고, 대신 content script가 없는 화면에서는 동작하지 않는다.
+
+- 글자(`event.key`)가 아니라 **키 위치(`event.code`)** 로 비교 — 한글 입력 상태와 `⌥` 특수문자에 영향받지 않음
+- 입력창·편집 영역에서는 무시(`⌥`+글자가 특수문자 입력이라서), 페이지가 만든 가짜 키 입력(`isTrusted: false`)도 무시
+- `shortcutFromEvent`는 content/options에 중복 존재 — 어긋나면 저장한 키가 안 눌린다
+
+### 페이지 버튼 (`pageButton`)
+
+2026-12-24 추가. 단축키가 없는 iOS용으로 페이지 우하단에 뜨는 버튼(`#lm-translate-button`). 번역 전 `번역`, 번역 중 `취소`, 번역 후 `원문`/`번역` 전환. 값은 `'auto'`(터치 기기의 외국어 페이지에만, 기본) / `'on'` / `'off'`. 아래로 스크롤하면 숨고 위로 올리면 나타난다.
+
+- **터치는 `touchend`에서 직접 처리하고 `preventDefault`** — `click`만 쓰면 iOS가 두 번 톡 치기를 페이지 확대로 처리하고, 그 판정을 기다리느라 반응도 늦다. `touch-action: manipulation`으로는 안 막혔다(iOS 27.3 시뮬레이터)
+- 누른 직후 `시작 중`/`취소 중`(`pageButtonPending`) — 쉬던 background가 깨어나는 데 몇 초 걸려 눌렸는지 알 수 없었다. 응답이 없으면 10초 뒤 원래 글자로
+- 버튼을 바꾸는 코드는 `renderPageButton()` 하나이고 `withoutObserving()` 안에서 돈다
 
 ### 진행률 보고 시점 (`reportProgress`)
 
@@ -162,7 +202,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - 스킵되는 단계는 문구도 안 뜬다(필터 off, 문맥 off, `contextCache` 히트로 브리프 생략). 이땐 직전 단계 문구가 다음 단계 진입까지 유지되지만, 모든 단계가 시작 시점 보고를 하므로 침묵 구간이 한 단계를 넘지 않음
 - 세션 시작 직후(`createSession`)의 `session.progress`는 `{percent: 0, text: ''}`인데, popup은 `text`가 비면 `'번역 중...'` 폴백을 쓴다(`popup.js#restoreSessionState`). 첫 시작 보고가 즉시 나가므로 이 폴백은 사실상 안 보임
 - **완료 문구만 `reportProgress`를 안 거친다** — 세션이 이미 끝나 `session.progress`가 무의미하고(`finally`에서 `sessions.delete`), 영속 복원은 `translationState`의 done 엔트리가 담당하기 때문. popup의 `done` 핸들러가 `showDoneProgress(message.text)`로 진행률 줄을 **숨기지 않고** 문구만 교체한다(바는 100%로 채운 채). 소요시간은 `createSession`의 `startedAt` 기준이라 추출·전처리·분석·번역·주입 전부 포함 — 사용자가 버튼 누르고 기다린 시간과 일치. 1초 미만도 `Math.max(1, …)`로 `1초`로 표시
-- 완료 문구가 사라지는 시점: Undo(`undone` → background가 done 엔트리 삭제, popup이 진행률 줄 숨김) / 재번역 시작 / 페이지 이동·탭 닫힘(`cleanupTab`) / 에러·취소. 상태 표시줄(`statusText`)은 건드리지 않으므로 LLM 서버 연결 상태 표시와 충돌하지 않는다
+- 완료 문구가 사라지는 시점: 재번역 시작 / 페이지 이동·탭 닫힘(`cleanupTab`) / 에러·취소. 상태 표시줄(`statusText`)은 건드리지 않으므로 LLM 서버 연결 상태 표시와 충돌하지 않는다
 
 ### 페이지 진행률 표시기 (`progressStyle`)
 
@@ -242,6 +282,12 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
   contextEnabled: true,      // true = 문맥 주입 — 문서 전역 컨텍스트(메타데이터+브리프)를 모든 요청에 주입 (파이프라인 §2.5, fail-open)
   maxConcurrentRequests: 1,  // 전역 동시 LLM 요청 수. effectiveMaxConcurrent()가 1~16 클램프. 1(기본) = FIFO 순차로 기존과 동등. 서버가 병렬 추론을 지원할 때만 올릴 것 (LM Studio 병렬 설정 / vLLM / Ollama num_parallel)
   progressStyle: 'bar',      // 'bar'(하단 막대) | 'circle'(우하단 도넛) | 'none'(숨김). content.js만 소비 — 아래 "페이지 진행률 표시기" 참고
+  autoTranslate: false,      // true = 번역한 페이지에서 새로 나타난 글을 이어서 번역 — 위 "자동 번역" 참고
+  shortcutTranslate: 'Alt+KeyA', // 위 "단축키" 참고. '' = 끔
+  shortcutToggle: 'Alt+KeyZ',
+  pageButton: 'auto',        // 'auto'(터치 기기만) | 'on' | 'off' — 위 "페이지 버튼" 참고
+  servers: [],               // 등록 서버 [{id, name, serverUrl, apiToken, model}] — 아래 "등록 서버 목록" 참고
+  activeServerId: '',
 }
 ```
 
@@ -250,7 +296,17 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - `reasoningEffort`: OpenAI 표준 필드명 `reasoning_effort`를 body에 그대로 추가만 함. **모델별 분기 로직 없음 — 의도적임.** vLLM/Ollama의 OpenAI 호환 엔드포인트는 이 필드를 받아서 서버가 알아서 모델별로 내부 변환(vLLM: `enable_thinking` 자동 주입, Ollama: 내부 `think` 필드로 매핑)해줌. LiteLLM 소스를 직접 까본 결과, LiteLLM도 self-hosted 모델(Ollama/vLLM 경유)에 대해서는 모델별 매핑 코드를 안 짜고 그냥 이 필드를 통과시키기만 함 — 그러니 이 프로젝트도 모델명으로 분기하는 대신 표준 필드만 통과시키는 걸로 결정함.
 - **LM Studio는 현재 이 필드를 안정적으로 지원 안 함** (공식 문서 미기재, gpt-oss 한정 지원도 API 값이 무시되고 UI 설정값이 우선되는 미해결 버그 있음 — `lmstudio-bug-tracker#988`). 지금 당장은 켜도 눈에 띄는 효과가 없을 수 있음. vLLM/Ollama로 백엔드를 바꾸면 그때부터 제대로 작동하는 "미래 배선"으로 넣어둔 것.
 - Gemma 4는 아예 다른 메커니즘(`<|think|>` 토큰을 system 프롬프트 맨 앞에 직접 삽입 — JSON 파라미터 아님)이라 `reasoning_effort`로 커버 안 됨. 아직 미구현.
-- **`apiToken`은 `Authorization: Bearer <토큰>` 고정** (2026-07-26 추가). 헤더 조립은 `buildApiHeaders(settings)` 한 곳 — `background.js`(번역·필터·브리프 3개 fetch)와 `popup.js`(연결 확인 `GET /v1/models`)에 같은 형태로 중복 존재(모듈 시스템 없음). **토큰이 비면 헤더 키 자체를 안 붙인다** — 빈 Bearer가 나가면 토큰을 안 쓰는 로컬 서버가 401로 거절할 수 있어서. 기본값 `''`이므로 기존 로컬 사용은 요청 바이트까지 완전히 동일. 연결 확인에도 반드시 같은 헤더를 실을 것(빠지면 인증 서버가 멀쩡한데 팝업에 "연결 실패"로 뜸). 헤더 이름을 설정으로 빼는 안(`x-api-key` 등)은 설정 개수·"Bearer를 내가 써야 하나" 혼란 때문에 채택 안 함 — OpenAI 호환 엔드포인트(vLLM `--api-key`, Ollama, LiteLLM, OpenRouter)는 전부 Bearer라 실익이 없었음. **토큰은 `chrome.storage.local`에 평문 저장**된다(확장에 별도 보안 저장소가 없음). 옵션 UI는 `type="password"` + '표시' 토글이고, 그 토글은 화면 표시 전용이라 `FIELDS`에 없고 저장도 안 됨. 요청 로그(`console.log(JSON.stringify(body))`)는 body만 찍으므로 헤더는 안 새지만, **로그에 헤더를 추가하면 토큰이 콘솔에 남는다**
+- **`apiToken`은 `Authorization: Bearer <토큰>` 고정** (2026-07-26 추가). 헤더 조립은 `buildApiHeaders(settings)` 한 곳 — `background.js`(번역·필터·브리프 3개 fetch)와 `popup.js`·`options.js`(연결 확인 `GET /v1/models`)에 같은 형태로 중복 존재(모듈 시스템 없음). **토큰이 비면 헤더 키 자체를 안 붙인다** — 빈 Bearer가 나가면 토큰을 안 쓰는 로컬 서버가 401로 거절할 수 있어서. 기본값 `''`이므로 기존 로컬 사용은 요청 바이트까지 완전히 동일. 연결 확인에도 반드시 같은 헤더를 실을 것(빠지면 인증 서버가 멀쩡한데 팝업에 "연결 실패"로 뜸). 헤더 이름을 설정으로 빼는 안(`x-api-key` 등)은 설정 개수·"Bearer를 내가 써야 하나" 혼란 때문에 채택 안 함 — OpenAI 호환 엔드포인트(vLLM `--api-key`, Ollama, LiteLLM, OpenRouter)는 전부 Bearer라 실익이 없었음. **토큰은 `chrome.storage.local`에 평문 저장**된다(확장에 별도 보안 저장소가 없음). 옵션 UI는 `type="password"` + '표시' 토글이고, 그 토글은 화면 표시 전용이라 `FIELDS`에 없고 저장도 안 됨. 요청 로그(`console.log(JSON.stringify(body))`)는 body만 찍으므로 헤더는 안 새지만, **로그에 헤더를 추가하면 토큰이 콘솔에 남는다**
+
+### 등록 서버 목록 (`servers`)
+
+2026-12-24 추가. **실제로 쓰이는 값은 항상 최상위 `serverUrl`/`apiToken`/`model`이고 `servers`는 보관함**이다. 서버 전환 = 보관함의 값을 최상위로 복사(`selectServerPatch`). 그래서 background는 목록의 존재를 모르고, 요청 코드도 바뀌지 않았다.
+
+- 옵션에서 주소·토큰·모델을 고치면 최상위와 목록의 해당 서버에 **함께** 써야 한다(`updateServerPatch`). 한쪽만 쓰면 전환했다 돌아올 때 편집이 사라진다
+- 목록이 비어 있으면(도입 이전 설정) `serverList()`가 최상위 값을 1번 서버로 취급 — 별도 마이그레이션 없음
+- 목록 갱신은 반드시 `writeSettings((s) => patch)` **함수형**으로 — 배열을 낡은 스냅샷으로 통째로 덮는 사고 방지
+- 모델 목록·연결 테스트는 `GET /v1/models` 하나(`refreshModels`). 목록을 못 읽거나 '직접 입력'이면 텍스트 입력으로 폴백. 빠른 서버 전환 시 앞 서버의 늦은 응답은 시퀀스 번호로 버린다(popup의 `checkConnection`도 동일)
+- '기본값으로 복원'은 접속 정보(`RESET_KEEP`)를 건드리지 않는다
 
 ### 설정 읽기/쓰기 규약 (writer가 둘 — 어기면 조용한 데이터 손실)
 
@@ -271,7 +327,7 @@ background 메모리의 `sessions` Map(tabId → `{abortController, cancelled, d
 
 ```js
 translationState = {
-  "<tabId>": { status: 'inProgress' } | { status: 'done', segments, elapsedSec }
+  "<tabId>": { status: 'inProgress' } | { status: 'done', segments, elapsedSec, missed }
 }
 ```
 
@@ -298,9 +354,7 @@ translationState = {
 
 ## 알려진 이슈 / 미해결
 
-- **취소 완료 메시지가 에러 UI로 표시됨**: `'번역이 취소되었습니다.'`가 `action: 'error'` + 빨간 에러박스로 뜸. 사용자가 직접 취소한 건데 에러처럼 보임 — 별도 상태(success 스타일)로 분리하면 UX 개선됨
-- **Cancel 버튼에 중복클릭 방지 가드 없음**: `btnUndo`는 `disabled` 체크가 있는데 `btnCancel`은 없음. 기능적으로는 무해(background의 `cancelCurrentTranslation()`이 idempotent)하지만 스타일 불일치
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 32개, `test/background-logic.test.js` 91개, `test/options-logic.test.js` 21개, 총 189개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 2파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 44개, `test/background-logic.test.js` 104개, `test/options-logic.test.js` 31개, 총 224개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**

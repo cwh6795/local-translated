@@ -2,10 +2,10 @@
  * popup.js — 컨트롤 패널 (실행 표면만 담당)
  *
  * - 번역 버튼 클릭 → background script에 start-translate 메시지 전송
- * - progress / done / error / undone 메시지 수신 (background script에서)
+ * - progress / done / error 메시지 수신 (background script에서)
  * - LLM 서버 연결 상태 체크 (serverUrl은 읽기만 — 편집은 options 페이지)
- * - 실행용 설정 2개(sourceLang/translationMode)만 편집·저장
- * - Undo 버튼 영속성 / 진행 중 표시 (get-session-state 질의)
+ * - 실행용 설정(sourceLang/translationMode)과 사용할 서버 선택만 편집·저장
+ * - 원문 ↔ 번역 전환 버튼 영속성 / 진행 중 표시 (get-session-state 질의)
  *
  * 서버·튜닝 설정 9개는 options/options.html로 분리됨 (2026-07-26).
  * background는 세션 시작마다 storage에서 설정을 재로드하므로,
@@ -31,13 +31,19 @@ const DEFAULT_SETTINGS = {
   apiTimeout: 0,             // 0 = auto-calculate
   reasoningEffort: 'none',   // 'none' | 'low' | 'medium' | 'high'
   progressStyle: 'bar',      // 'bar' | 'circle' | 'none' — 페이지 진행률 표시기 (content script가 소비)
+  autoTranslate: false,      // 새로 나타난 글 자동 번역 (options에서 편집, content가 소비)
+  shortcutTranslate: 'Alt+KeyA', // 번역/취소. 빈 문자열이면 끔
+  shortcutToggle: 'Alt+KeyZ',    // 원문 ↔ 번역
+  pageButton: 'auto',           // 'auto'(터치 기기만) | 'on' | 'off'
+  servers: [],               // 등록 서버 [{id, name, serverUrl, apiToken, model}] — serverList() 참고
+  activeServerId: '',
 };
 
 // DOM 요소
 const $ = (sel) => document.querySelector(sel);
 
 const btnTranslate = $('#btnTranslate');
-const btnUndo = $('#btnUndo');
+const btnView = $('#btnView');
 const btnCancel = $('#btnCancel');
 const progressContainer = $('#progressContainer');
 const progressFill = $('#progressFill');
@@ -46,7 +52,12 @@ const statusDot = $('#statusDot');
 const statusText = $('#statusText');
 const sourceLang = $('#sourceLang');
 const translationMode = $('#translationMode');
+const serverRow = $('#serverRow');
+const serverSelect = $('#serverSelect');
 const btnSettings = $('#btnSettings');
+const autoRow = $('#autoRow');
+const autoText = $('#autoText');
+const btnAutoStop = $('#btnAutoStop');
 const errorMsg = $('#errorMsg');
 
 let settings = { ...DEFAULT_SETTINGS };
@@ -60,6 +71,8 @@ setupStorageSync();
 resolveActiveTabId().then((id) => {
   currentTabId = id;
   restoreSessionState();
+  restoreAutoState();
+  restoreViewState();
 });
 
 // 활성 탭 탐색. **iOS Safari에서 currentWindow 필터가 빈 결과를 주는 경우가 있어**
@@ -98,19 +111,51 @@ function restoreSessionState() {
     if (!state) return;
     if (state.status === 'inProgress') {
       btnTranslate.style.display = 'none';
-      btnUndo.style.display = 'none';
+      btnView.style.display = 'none';
       btnCancel.style.display = '';
       progressContainer.classList.add('visible');
       progressFill.style.width = `${state.percent || 0}%`;
       progressText.textContent = state.text ? `${state.percent || 0}% — ${state.text}` : '번역 중...';
     } else if (state.status === 'done') {
       // Translate는 숨기지 않음 — 번역 후 동적 추가 콘텐츠의 추가 번역 허용
-      btnUndo.style.display = '';
+      btnView.style.display = '';
       // 완료 문구(세그먼트 수 + 소요시간)는 storage에 남아있어 재오픈해도 복원됨.
       // 옛 문자열 엔트리는 text가 없으므로 진행률 줄을 띄우지 않음
       if (state.text) showDoneProgress(state.text);
     }
   });
+}
+
+// 자동 번역 상태는 content script가 갖고 있다. 주입되지 않은 탭이면 응답이 없다
+function restoreAutoState() {
+  if (currentTabId === null) return;
+  chrome.tabs.sendMessage(currentTabId, { action: 'get-auto-state' }, (state) => {
+    if (chrome.runtime.lastError || !state) return;
+    renderAutoState(state);
+  });
+}
+
+// 지금 원문을 보는 중인지는 content script가 안다
+function restoreViewState() {
+  if (currentTabId === null) return;
+  chrome.tabs.sendMessage(currentTabId, { action: 'get-view-state' }, (state) => {
+    if (chrome.runtime.lastError || !state) return;
+    renderView(state.showingOriginal);
+  });
+}
+
+function renderView(showingOriginal) {
+  btnView.textContent = showingOriginal ? '번역 보기' : '원문 보기';
+}
+
+// 켜져 있을 때와, 사용자가 끄지 않았는데 꺼졌을 때만 보여준다
+function renderAutoState(state) {
+  const failed = !state.active && state.reason === 'server';
+  autoRow.hidden = !state.active && !failed;
+  btnAutoStop.hidden = !state.active;
+  autoText.textContent = failed
+    ? '서버 응답이 계속 실패해 자동 번역을 껐습니다'
+    : '새로 나타나는 글을 자동 번역 중';
 }
 
 // ── 설정 ────────────────────────────────────────────────
@@ -148,6 +193,21 @@ function buildApiHeaders(settings) {
 function applySettingsToForm(s) {
   sourceLang.value = s.sourceLang || 'auto';
   translationMode.value = s.translationMode || 'batch';
+  renderServerSelect(s);
+}
+
+// 서버가 하나면 고를 게 없으므로 줄 자체를 숨긴다
+function renderServerSelect(s) {
+  const list = serverList(s);
+  serverRow.hidden = list.length < 2;
+  serverSelect.textContent = '';
+  for (const server of list) {
+    const option = document.createElement('option');
+    option.value = server.id;
+    option.textContent = serverLabel(server);
+    serverSelect.appendChild(option);
+  }
+  serverSelect.value = activeServer(s).id;
 }
 
 // 부분 갱신 — options 페이지도 같은 storage 키를 쓰므로 팝업이 들고 있는 스냅샷을
@@ -156,6 +216,10 @@ let settingsWriteChain = Promise.resolve();
 function writeSettings(patch, done) {
   settingsWriteChain = settingsWriteChain.then(() => new Promise((resolve) => {
     chrome.storage.local.get('settings', (data) => {
+      // 함수 patch는 저장 직전의 최신 값으로 계산 — servers 배열을 낡은 스냅샷으로 덮지 않기 위함
+      if (typeof patch === 'function') {
+        patch = patch(normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}) }));
+      }
       const merged = normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}), ...patch });
       chrome.storage.local.set({ settings: merged }, () => {
         settings = merged;
@@ -182,33 +246,68 @@ function setupStorageSync() {
   });
 }
 
+// ── 등록 서버 목록 (popup.js/options.js에 같은 형태로 중복 존재) ──
+// 실제로 쓰이는 값은 항상 최상위 serverUrl/apiToken/model이고, servers는 그 값들의 보관함이다.
+// 서버 전환 = 보관함의 값을 최상위로 복사. 덕분에 background는 목록의 존재를 몰라도 된다.
+
+// 목록이 비어 있으면(도입 이전 설정) 최상위 값을 1번 서버로 취급
+function serverList(s) {
+  if (Array.isArray(s.servers) && s.servers.length > 0) return s.servers;
+  return [{ id: 'default', name: '', serverUrl: s.serverUrl, apiToken: s.apiToken, model: s.model }];
+}
+
+function activeServer(s) {
+  const list = serverList(s);
+  return list.find((x) => x.id === s.activeServerId) || list[0];
+}
+
+function selectServerPatch(s, id) {
+  const target = serverList(s).find((x) => x.id === id);
+  if (!target) return {};
+  return {
+    activeServerId: id,
+    serverUrl: target.serverUrl,
+    apiToken: target.apiToken,
+    model: target.model,
+  };
+}
+
+function serverLabel(server) {
+  const host = formatServerHost(server.serverUrl);
+  return server.name ? `${server.name} (${host})` : host;
+}
+
 // ── 연결 상태 체크 (popup에서 직접 fetch) ────────────────
 
+let connectionSeq = 0; // 서버를 빠르게 바꿀 때 앞 서버의 늦은 응답이 뒤 결과를 덮지 않도록
+
 async function checkConnection() {
+  const seq = ++connectionSeq;
   setStatus('checking', 'LLM 서버 확인 중...');
 
-  const timeout = setTimeout(() => {
-    setStatus('disconnected', '연결 실패 — LLM 서버에 닿지 않음');
-  }, 10000);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
 
   try {
     const url = settings.serverUrl.replace(/\/$/, '');
     const apiUrl = `${url}/v1/models`;
 
-    const response = await fetch(apiUrl, { method: 'GET', headers: buildApiHeaders(settings) });
+    const response = await fetch(apiUrl, {
+      method: 'GET',
+      headers: buildApiHeaders(settings),
+      signal: controller.signal,
+    });
 
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
 
     await response.json();
-
-    clearTimeout(timeout);
-    setStatus('connected', `연결됨 (${formatServerHost(settings.serverUrl)})`);
-
+    if (seq === connectionSeq) setStatus('connected', `연결됨 (${formatServerHost(url)})`);
   } catch (err) {
+    if (seq === connectionSeq) setStatus('disconnected', '연결 실패 — LLM 서버에 닿지 않음');
+  } finally {
     clearTimeout(timeout);
-    setStatus('disconnected', '연결 실패 — LLM 서버에 닿지 않음');
   }
 }
 
@@ -229,14 +328,6 @@ function setStatus(type, text) {
   statusText.textContent = text;
 }
 
-function showStatus(text) {
-  setStatus('connected', text);
-}
-
-function hideStatus() {
-  checkConnection();
-}
-
 // ── 번역 버튼 클릭 → background script에 요청 ────────────
 
 btnTranslate.addEventListener('click', async () => {
@@ -245,7 +336,7 @@ btnTranslate.addEventListener('click', async () => {
   settings.sourceLang = sourceLang.value;
 
   btnTranslate.style.display = 'none';
-  btnUndo.style.display = 'none';
+  btnView.style.display = 'none';
   btnCancel.style.display = '';
   progressContainer.classList.add('visible');
   progressFill.style.width = '0%';
@@ -273,11 +364,11 @@ btnTranslate.addEventListener('click', async () => {
 // ── 메시지 수신 (background script → popup) ──────────────
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  // 자기 탭 것만 반영 — background 메시지는 message.tabId, content의 undone은 sender.tab.id로 판별
+  // 자기 탭 것만 반영 — background 메시지는 message.tabId, content의 auto-state는 sender.tab.id로 판별
   if (['progress', 'done', 'error'].includes(message.action) && message.tabId !== currentTabId) {
     return false;
   }
-  if (message.action === 'undone' && sender.tab && sender.tab.id !== currentTabId) {
+  if (message.action === 'auto-state' && sender.tab && sender.tab.id !== currentTabId) {
     return false;
   }
 
@@ -296,26 +387,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     case 'done':
       resetToIdle();
-      btnUndo.style.display = '';
+      btnView.style.display = '';
       // 진행률 줄을 숨기지 않고 완료 문구로 바꿔 남김 — 상태 표시줄은 LLM 서버 연결 상태 전용으로 유지.
-      // Undo/재번역/페이지 이동 전까지 유지되고, 팝업을 닫았다 열어도 restoreSessionState가 복원
+      // 재번역/페이지 이동 전까지 유지되고, 팝업을 닫았다 열어도 restoreSessionState가 복원
       showDoneProgress(message.text);
       break;
 
     case 'error':
       resetToIdle();
       // undoable = 취소·실패 전에 일부라도 페이지에 적용됨 — Undo를 살려둬야 되돌릴 수 있다
-      btnUndo.style.display = message.undoable ? '' : 'none';
+      btnView.style.display = message.undoable ? '' : 'none';
       progressContainer.classList.remove('visible');
-      showError(message.message);
+      if (message.cancelled) showNotice(message.message); // 사용자가 시킨 일이므로 에러가 아님
+      else showError(message.message);
       break;
 
-    case 'undone':
-      resetToIdle();
-      btnUndo.style.display = 'none';
-      progressContainer.classList.remove('visible');
-      showStatus('원문으로 복원됨');
-      setTimeout(() => hideStatus(), 3000);
+    case 'auto-state':
+      renderAutoState(message);
       break;
 
     default:
@@ -332,6 +420,8 @@ function resetToIdle() {
   btnTranslate.disabled = false;
   btnTranslate.textContent = '한국어로 번역';
   btnCancel.style.display = 'none';
+  btnCancel.disabled = false;
+  renderView(false); // 번역을 시작하면 content가 번역 화면으로 되돌린다
 }
 
 function updateProgress(percent, segment) {
@@ -349,7 +439,13 @@ function showDoneProgress(text) {
 
 function showError(msg) {
   errorMsg.textContent = msg;
+  errorMsg.classList.remove('notice');
   errorMsg.classList.add('visible');
+}
+
+function showNotice(msg) {
+  errorMsg.textContent = msg;
+  errorMsg.classList.add('notice', 'visible');
 }
 
 function hideError() {
@@ -359,15 +455,23 @@ function hideError() {
 // ── 이벤트 리스너 ───────────────────────────────────────
 
 btnCancel.addEventListener('click', () => {
+  if (btnCancel.disabled) return;
+  btnCancel.disabled = true;
   chrome.runtime.sendMessage({ action: 'cancel-translate', tabId: currentTabId });
 });
 
-btnUndo.addEventListener('click', () => {
-  if (btnUndo.disabled) return;
-  btnUndo.disabled = true;
-  if (currentTabId !== null) {
-    chrome.tabs.sendMessage(currentTabId, { action: 'undo' });
-  }
+btnView.addEventListener('click', () => {
+  if (currentTabId === null) return;
+  chrome.tabs.sendMessage(currentTabId, { action: 'toggle-view' }, (state) => {
+    if (!chrome.runtime.lastError && state) renderView(state.showingOriginal);
+  });
+});
+
+btnAutoStop.addEventListener('click', () => {
+  if (currentTabId === null) return;
+  chrome.tabs.sendMessage(currentTabId, { action: 'auto-stop' }, (state) => {
+    if (!chrome.runtime.lastError && state) renderAutoState(state);
+  });
 });
 
 // 옵션 페이지는 확장 자신의 탭으로 연다 — Safari에서 runtime.openOptionsPage()는
@@ -384,4 +488,9 @@ sourceLang.addEventListener('change', () => {
 
 translationMode.addEventListener('change', () => {
   writeSettings({ translationMode: translationMode.value });
+});
+
+serverSelect.addEventListener('change', () => {
+  const id = serverSelect.value;
+  writeSettings((s) => selectServerPatch(s, id), () => checkConnection());
 });

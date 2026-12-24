@@ -641,12 +641,12 @@ test('injectUnit: 주입된 최상위 노드들이 WeakSet에 기록됨', () => 
   }
 });
 
-test('undoUnitTranslations: 원본 노드 실체가 원래 순서로 복원 + WeakSet 제거', () => {
+test('원문 ↔ 번역: 원본 노드 실체가 원래 순서로 돌아오고, 다시 번역으로 바꿀 수 있다', () => {
   const translatedNodes = new WeakSet();
   const records = [];
   const fns = load(
     ['collectRuns', 'isFullyTranslatedElement', 'serializeRun', 'normalizeWhitespace', 'hasVisibleText', 'parseMarkerString',
-     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'injectUnit', 'undoUnitTranslations'],
+     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'injectUnit', 'siblingsText', 'setChildrenOf', 'hideUnitRecord', 'showUnitRecord'],
     {
       console: silentConsole,
       translatedNodes,
@@ -663,16 +663,27 @@ test('undoUnitTranslations: 원본 노드 실체가 원래 순서로 복원 + We
   fns.injectUnit(unit, '<a0>여기</a0>를 지금 클릭.', false);
   assert.ok(p.textContent.indexOf('여기') !== -1, '번역 반영 전제');
 
-  fns.undoUnitTranslations();
+  fns.hideUnitRecord(records[0]);
   assert.strictEqual(p.childNodes.length, 3);
   assert.strictEqual(p.childNodes[0], t1, '원본 텍스트 노드 실체 복귀');
   assert.strictEqual(p.childNodes[1], a);
   assert.strictEqual(a.textContent, 'here', '재사용된 요소 내부도 원본 복원');
   assert.strictEqual(p.textContent, 'Click here now.');
-  for (const n of p.childNodes) assert.ok(!translatedNodes.has(n), 'WeakSet에서 제거');
+  fns.hideUnitRecord(records[0]);
+  assert.strictEqual(p.textContent, 'Click here now.', '두 번 숨겨도 그대로');
+
+  assert.strictEqual(fns.showUnitRecord(records[0]), true);
+  assert.strictEqual(p.textContent, '여기를 지금 클릭.');
+  assert.strictEqual(p.childNodes[0], a, '번역에서도 원본 요소 실체를 재사용');
+
+  fns.hideUnitRecord(records[0]);
+  t1.textContent = 'New text ';
+  assert.strictEqual(fns.showUnitRecord(records[0]), false, '원문이 바뀌었으면 낡은 번역으로 덮지 않음');
+  assert.strictEqual(p.textContent, 'New text here now.');
+  assert.ok(!translatedNodes.has(a), '다시 번역할 수 있는 글로');
 });
 
-test('undoUnitTranslations: 원본과 다른 중첩으로 재배치된 번역도 undo 시 요소가 고아가 되지 않음', () => {
+test('원문 ↔ 번역: 원본과 다른 중첩으로 재배치된 번역도 양방향으로 요소가 고아가 되지 않음', () => {
   // 회귀 테스트: buildNodesFromTree가 스냅샷을 지연 촬영하면, 번역이 마커 검증은
   // 통과하면서도 원래 <a> 밑에 있던 <b>를 <i> 밑으로 옮겨버릴 경우 <a>의 스냅샷이
   // (이미 <b>가 빠져나간 뒤) 늦게 찍혀서 undo 후 <b>가 DOM에서 통째로 사라짐
@@ -680,7 +691,7 @@ test('undoUnitTranslations: 원본과 다른 중첩으로 재배치된 번역도
   const records = [];
   const fns = load(
     ['collectRuns', 'isFullyTranslatedElement', 'serializeRun', 'normalizeWhitespace', 'hasVisibleText', 'parseMarkerString',
-     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'injectUnit', 'undoUnitTranslations'],
+     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'injectUnit', 'siblingsText', 'setChildrenOf', 'hideUnitRecord', 'showUnitRecord'],
     {
       console: silentConsole,
       translatedNodes,
@@ -703,7 +714,7 @@ test('undoUnitTranslations: 원본과 다른 중첩으로 재배치된 번역도
   const status = fns.injectUnit(unit, 'foo <i2>qux <b1>바즈</b1></i2> <a0>바</a0> end', false);
   assert.strictEqual(status, 'ok', '마커 번호는 모두 1회씩 등장하므로 검증은 통과함');
 
-  fns.undoUnitTranslations();
+  fns.hideUnitRecord(records[0]);
 
   assert.strictEqual(p.childNodes.length, 5, '원본 최상위 노드 5개 전부 복원');
   assert.strictEqual(p.childNodes[0], fooText);
@@ -715,6 +726,10 @@ test('undoUnitTranslations: 원본과 다른 중첩으로 재배치된 번역도
   assert.strictEqual(b.parentNode, a, '<b> 요소가 고아가 되지 않고 원래 부모(a)로 복귀');
   assert.strictEqual(i.textContent, 'qux', '<i> 내부는 원래 텍스트만 남음');
   assert.strictEqual(p.textContent, 'foo bar baz qux end', 'p 전체 텍스트 완전 복원');
+
+  fns.showUnitRecord(records[0]);
+  assert.strictEqual(p.textContent, 'foo qux 바즈 바 end');
+  assert.strictEqual(b.parentNode, i);
 });
 
 test('extractFallbackNodes: 단위 서브트리의 텍스트 노드를 legacy 세그먼트로 등록', () => {
@@ -751,7 +766,7 @@ test('extractUnits/메시지 핸들러 배선 (문자열 수준 확인)', () => 
   assert.ok(src.includes("case 'extract-units':"), 'extract-units 핸들러 필요');
   assert.ok(src.includes("case 'inject-units':"), 'inject-units 핸들러 필요');
   assert.ok(src.includes("case 'extract-fallback-nodes':"), 'extract-fallback-nodes 핸들러 필요');
-  assert.ok(src.includes('collectRuns(document.body'), 'extractUnits가 collectRuns를 body에 적용');
+  assert.ok(src.includes('function extractUnits(root = document.body') && src.includes('collectRuns(root'), 'extractUnits는 기본으로 body 전체에 collectRuns를 적용');
   assert.ok(src.includes('splitOversizedTextItems('), 'extractUnits가 과대 텍스트 분할을 거침');
   assert.ok(src.includes('cutRun('), 'extractUnits가 절단을 거침');
 });

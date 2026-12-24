@@ -330,9 +330,9 @@ test('소요시간 배선: startedAt 기록 → storage 저장 → done 메시�
   const hsFn = src.slice(hsStart, src.indexOf('\n}', hsStart));
   assert.ok(hsFn.includes('Math.max(1, Math.round((Date.now() - session.startedAt) / 1000))'),
     '초 단위 반올림, 1초 미만도 0초가 아닌 1초');
-  assert.ok(hsFn.includes("state[tabId] = { status: 'done', segments: results.length, elapsedSec }"),
+  assert.ok(hsFn.includes("state[tabId] = { status: 'done', segments: results.length, elapsedSec, missed }"),
     'storage에 소요시간까지 저장해야 팝업 재오픈 시 복원됨');
-  assert.ok(hsFn.includes('text: formatDoneText(results.length, elapsedSec)'),
+  assert.ok(hsFn.includes('text: formatDoneText(results.length, elapsedSec, missed)'),
     'done 메시지도 같은 포맷터를 거쳐 팝업/재오픈 문구가 일치');
 });
 
@@ -396,11 +396,6 @@ test('탭 수명주기: onRemoved/onUpdated 정리 + 기동 sweep 배선 (문자
 test('get-session-state: 세션+storage 합성 응답 배선 (문자열 수준)', () => {
   assert.ok(src.includes("message.action === 'get-session-state'"), '핸들러 존재');
   assert.ok(src.includes('resolveSessionState(sessions.get('), '순수 함수로 응답 조립');
-});
-
-test('undone 수신 시 background가 done 엔트리 정리 (문자열 수준)', () => {
-  assert.ok(src.includes("message.action === 'undone'"), 'background도 undone 수신');
-  assert.ok(src.includes('sender.tab'), 'tabId는 sender.tab에서 — 위조 불가');
 });
 
 // ── 문맥 주입: 순수 함수 ─────────────────────────────────
@@ -685,8 +680,7 @@ test('배선: 슬롯이 fetch를 감싸고 finally에서 반납, 타이머는 �
 test('배선: translateItems 워커 풀 — aborted 중단, 완료 순서 진행률, 워커 수 한도', () => {
   const start = src.indexOf('async function translateItems(');
   const fn = src.slice(start, src.indexOf('\n}', start));
-  assert.ok(fn.includes('let aborted = false'), '첫 확정 실패 시 새 착수 중단 플래그');
-  assert.ok(fn.includes('firstError'), '첫 에러 기록 후 전 워커 완주 뒤 rethrow');
+  assert.ok(fn.includes('let aborted = false'), '취소·연속 실패 시 새 착수 중단 플래그');
   assert.ok(fn.includes('while (!aborted && next < groups.length)'), '워커가 aborted 확인 후 다음 그룹 착수');
   assert.ok(fn.includes('Math.min(effectiveMaxConcurrent(settings), groups.length)'), '워커 수 = 동시성 한도');
   assert.ok(fn.includes('번역 중… (${doneGroups}/${groups.length})'), '진행률 텍스트가 완료 순서 기준');
@@ -737,7 +731,7 @@ test('배선: 취소·실패해도 부분 적용분은 done으로 남고 Undo가
     '집계는 catch에서도 읽어야 하므로 try 바깥 선언');
   assert.ok(hsFn.includes("else if (s.status === 'ok') appliedCount++"),
     "'gone'/'invalid'는 DOM을 안 건드리므로 Undo 대상이 아님");
-  assert.ok(hsFn.includes('const undoable = appliedCount > 0'), '부분 적용 여부 판별');
+  assert.ok(hsFn.includes('const undoable = (appliedCount > 0 || !!previousDone) && !session.discarded'), '부분 적용 여부 판별');
   assert.ok(hsFn.includes("state[tabId] = { status: 'done', segments: appliedCount, elapsedSec: partialElapsedSec }"),
     '엔트리를 지우면 팝업이 Undo를 숨겨 반쯤 번역된 페이지를 되돌릴 수 없다');
   assert.ok(hsFn.includes("message: '번역이 취소되었습니다.', undoable"),
@@ -967,15 +961,15 @@ test('배선: hideProgress가 finally에 있어 모든 종료 경로를 덮는�
 
 // handleStartTranslate를 실제로 돌리는 동기 하니스 — 러너가 동기라 async/await를 벗기고
 // 즉시 실행되는 가짜 Promise를 주입한다. duringTranslate는 첫 그룹이 주입된 뒤에 불린다
-function runSessionWith(duringTranslate) {
+function runSessionWith(duringTranslate, { state = {}, stored = {}, units = [{ id: 'u1', text: 'Hello' }], notifyPage } = {}) {
   const syncPromise = (value) => ({
     then(fn) { return syncPromise(fn(value)); },
     catch() { return this; },
   });
-  const box = { state: {}, messages: [] };
+  const box = { state, messages: [], tabMessages: [] };
   const sessions = new Map();
   const updateTranslationState = (mutate) => { box.state = mutate({ ...box.state }); };
-  const names = ['createSession', 'cancelSession', 'cleanupTab', 'handleStartTranslate'];
+  const names = ['createSession', 'cancelSession', 'cleanupTab', 'entryStatus', 'reportError', 'restoreEntry', 'handleStartTranslate'];
   const injected = {
     sessions,
     updateTranslationState,
@@ -985,11 +979,11 @@ function runSessionWith(duringTranslate) {
     console: { log() {}, error() {} },
     settings: {},
     loadSettings: () => {},
-    normalizeSettings: (s) => ({ ...s, filterEnabled: false }),
+    normalizeSettings: (s) => ({ ...s, ...stored, filterEnabled: false }),
     llmSemaphore: { setLimit() {} },
     effectiveMaxConcurrent: () => 1,
     reportProgress: () => {},
-    classifyExtractedNodes: () => 'ok',
+    classifyExtractedNodes: (u) => (u.length ? 'ok' : 'empty'),
     buildContextBlock: () => null,
     detectLanguage: () => 'en',
     dedupeUnits: (units) => ({ reps: units, groups: new Map() }),
@@ -1004,7 +998,8 @@ function runSessionWith(duringTranslate) {
       runtime: { sendMessage: (m) => { box.messages.push(m); } },
       tabs: {
         sendMessage: (tabId, m) => {
-          if (m.action === 'extract-units') return [{ id: 'u1', text: 'Hello' }];
+          box.tabMessages.push(m.action);
+          if (m.action === 'extract-units') return units;
           return { catch: () => (m.action === 'inject-units' ? [{ id: 'u1', status: 'ok' }] : undefined) };
         },
       },
@@ -1014,7 +1009,7 @@ function runSessionWith(duringTranslate) {
     + '\nreturn { ' + names.join(', ') + ' };';
   const keys = Object.keys(injected);
   const fns = new Function(...keys, body)(...keys.map((k) => injected[k]));
-  fns.handleStartTranslate(7, {});
+  fns.handleStartTranslate(7, {}, notifyPage);
   return { ...box, sessions };
 }
 
@@ -1041,6 +1036,201 @@ test('부분 적용 후 사용자 취소: done과 undoable은 그대로 유지�
   assert.strictEqual(r.state[7].status, 'done');
   assert.strictEqual(r.state[7].segments, 1);
   assert.strictEqual(r.messages[0].undoable, true);
+});
+
+// ── 자동 번역 ────────────────────────────────────────────
+
+test('자동 번역: 설정이 켜져 있고 번역이 끝났을 때만, 진행률 정리 뒤에 시작한다', () => {
+  const on = { stored: { autoTranslate: true } };
+  const done = runSessionWith(() => {}, on);
+  assert.strictEqual(done.tabMessages.slice(-2).join(), 'hideProgress,auto-arm',
+    'content는 showProgress에서 자동 번역을 끄므로 켜는 신호가 마지막이어야 함');
+  assert.ok(!runSessionWith(() => {}).tabMessages.includes('auto-arm'), '설정 기본값(꺼짐)');
+  assert.ok(!runSessionWith((f, id) => { f.cancelSession(id); throwAbort(); }, on).tabMessages.includes('auto-arm'), '취소');
+  assert.ok(!runSessionWith(() => { throw new Error('x'); }, on).tabMessages.includes('auto-arm'), '실패');
+  assert.ok(!runSessionWith((f, id) => { f.cleanupTab(id); }, on).tabMessages.includes('auto-arm'), '페이지 이동');
+});
+
+test('번역된 페이지에서 다시 눌렀는데 적용된 게 없으면 앞선 완료 상태와 되돌리기를 유지한다', () => {
+  const prev = { status: 'done', segments: 9, elapsedSec: 3 };
+  const empty = runSessionWith(() => {}, { state: { 7: prev }, units: [], stored: { autoTranslate: true } });
+  assert.strictEqual(empty.state[7], prev);
+  assert.strictEqual(empty.messages[0].undoable, true);
+  assert.ok(empty.tabMessages.includes('auto-arm'), '남은 글이 없는 페이지도 새 글은 기다려야 함');
+  const fresh = runSessionWith(() => {}, { units: [] });
+  assert.strictEqual(fresh.state[7], undefined);
+  assert.strictEqual(fresh.messages[0].undoable, false);
+});
+
+function runAutoTranslate(translate, { cancel = false } = {}) {
+  const box = { runtime: [], tab: [], sessions: new Map(), stateWrites: 0 };
+  const syncPromise = { then() { return this; }, catch() { return this; } };
+  const injected = {
+    sessions: box.sessions,
+    Promise: function (run) { run(() => { box.finished = true; }); return syncPromise; },
+    AbortController: function () { this.signal = {}; this.abort = () => {}; },
+    console: { log() {}, error() {} },
+    settings: { filterEnabled: false, sourceLang: 'en', translationMode: 'full' },
+    loadSettings: () => {},
+    llmSemaphore: { setLimit() {} },
+    effectiveMaxConcurrent: () => 1,
+    readContextCache: () => ({ block: '용어집' }),
+    updateTranslationState: () => { box.stateWrites++; },
+    chrome: {
+      runtime: { sendMessage: (m) => box.runtime.push(m) },
+      tabs: { sendMessage: (id, m) => {
+        box.tab.push(m);
+        return Object.assign((m.results || []).map((r) => ({ id: r.id, status: 'ok' })), { catch() {} });
+      } },
+    },
+    translateItems: (reps, s, lang, session, tabId, silent, ctx, onGroup) => {
+      box.args = { reps, mode: s.translationMode, silent, ctx };
+      if (cancel) { session.cancelled = true; throwAbort(); }
+      return translate(reps, onGroup, session, tabId);
+    },
+  };
+  const names = ['createSession', 'dedupeUnits', 'fanOutTranslations', 'reportProgress', 'handleAutoTranslate'];
+  const body = names.map(extract).join('\n').replace(/\bawait /g, '').replace(/\basync /g, '')
+    + '\nreturn { reportProgress, handleAutoTranslate };';
+  const keys = Object.keys(injected);
+  const fns = new Function(...keys, body)(...keys.map((k) => injected[k]));
+  box.fns = fns;
+  fns.handleAutoTranslate(7, [{ id: 'a', text: 'Reply' }, { id: 'b', text: 'Reply' }]);
+  return box;
+}
+
+test('자동 번역: 묶음을 번역·적용하고 결과를 알리되 팝업과 완료 상태는 건드리지 않는다', () => {
+  let report = null;
+  const r = runAutoTranslate((reps, onGroup, session, tabId) => {
+    report = () => r.fns.reportProgress(tabId, session, 50, '번역 중');
+    onGroup([{ id: 'a', translated: '답글' }]);
+    return new Map([['a', '답글']]);
+  });
+  report();
+  assert.strictEqual(r.args.reps.length, 1, '같은 글은 한 번만 요청');
+  assert.strictEqual(r.args.ctx, '용어집', '첫 번역의 용어집을 이어 씀');
+  assert.strictEqual(r.args.mode, 'batch');
+  const inject = r.tab.find((m) => m.action === 'inject-units');
+  assert.strictEqual(inject.results.map((x) => x.id).join(), 'a,b', '중복에도 적용');
+  const result = r.tab.find((m) => m.action === 'auto-result');
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(r.runtime.length, 0, '진행률·완료·에러 메시지 없음');
+  assert.strictEqual(r.stateWrites, 0);
+  assert.strictEqual(r.sessions.size, 0);
+  assert.strictEqual(r.finished, true, '기다리던 수동 번역이 풀려야 함');
+});
+
+test('자동 번역: 하나도 못 건지면 실패, 취소되면 결과를 보내지 않는다', () => {
+  assert.strictEqual(runAutoTranslate(() => new Map()).tab.pop().ok, false);
+  assert.strictEqual(runAutoTranslate(() => { throw new Error('x'); }).tab.pop().ok, false);
+  const c = runAutoTranslate(null, { cancel: true });
+  assert.strictEqual(c.tab.length, 0);
+  assert.strictEqual(c.finished, true);
+});
+
+test('단축키로 시작한 번역의 실패는 페이지에도 알린다', () => {
+  const fail = () => { throw new Error('서버 오류'); };
+  assert.ok(runSessionWith(fail, { notifyPage: true }).tabMessages.includes('show-notice'));
+  assert.ok(!runSessionWith(fail).tabMessages.includes('show-notice'), '팝업에서 시작하면 팝업에만');
+  assert.ok(!runSessionWith(() => {}, { notifyPage: true }).tabMessages.includes('show-notice'), '성공은 화면으로 보인다');
+});
+
+// ── 그룹 실패 허용 ───────────────────────────────────────
+
+// translateItems를 동기로 실행. respond(texts, 호출순번)이 던지면 그 요청은 실패
+function runTranslateItems(count, respond, { silent = false, session = {} } = {}) {
+  const box = { calls: 0, error: null, map: null };
+  const { translateItems } = (() => {
+    const injected = {
+      Promise: { all: (x) => x },
+      console: { log() {}, error() {} },
+      reportProgress: () => {},
+      effectiveMaxSegmentChars: () => 1,
+      effectiveMaxConcurrent: () => 1,
+      packUnits: (items) => items.map((x) => [x]), // 항목당 한 그룹
+      parseLineTranslations: (raw) => ({ results: raw }),
+      callChatCompletions: (texts) => respond(texts, box.calls++),
+    };
+    const body = ['shouldStopAfterFailure', 'translateItems'].map(extract).join('\n')
+      .replace(/\bawait /g, '').replace(/\basync /g, '') + '\nreturn { translateItems };';
+    const keys = Object.keys(injected);
+    return new Function(...keys, body)(...keys.map((k) => injected[k]));
+  })();
+  const items = Array.from({ length: count }, (_, i) => ({ id: `u${i}`, text: `t${i}` }));
+  try {
+    box.map = translateItems(items, { translationMode: 'batch' }, 'en', session, 1, silent, null, null);
+  } catch (err) {
+    box.error = err;
+  }
+  return box;
+}
+
+const ok = (texts) => texts.map((t) => `번역 ${t}`);
+
+test('그룹 실패: 하나가 실패해도 나머지를 번역하고 실패분은 재요청으로 회복', () => {
+  const r = runTranslateItems(4, (texts, n) => { if (n === 1) throw new Error('일시 오류'); return ok(texts); });
+  assert.strictEqual(r.error, null);
+  assert.strictEqual(r.map.size, 4, '재요청 패스가 실패한 그룹을 메워야 함');
+  assert.strictEqual(r.calls, 5);
+});
+
+test('그룹 실패: 재요청까지 실패하면 그 항목만 원문으로 남는다', () => {
+  const r = runTranslateItems(4, (texts) => { if (texts[0] === 't1') throw new Error('영구 오류'); return ok(texts); });
+  assert.strictEqual(r.error, null);
+  assert.strictEqual(r.map.size, 3);
+  assert.ok(!r.map.has('u1'));
+});
+
+test('그룹 실패: 연속 실패면 서버가 죽은 것으로 보고 남은 그룹을 시도하지 않는다', () => {
+  const r = runTranslateItems(10, (texts, n) => { if (n > 0) throw new Error('서버 죽음'); return ok(texts); });
+  assert.strictEqual(r.error.message, '서버 죽음');
+  assert.strictEqual(r.calls, 3, '성공 1 + 연속 실패 2에서 중단');
+});
+
+test('그룹 실패: 하나도 못 건지면 에러 (단일 그룹 포함)', () => {
+  const r = runTranslateItems(1, () => { throw new Error('실패'); });
+  assert.strictEqual(r.error.message, '실패');
+  assert.strictEqual(r.calls, 1);
+});
+
+test('그룹 실패: 회복 패스(silent)의 실패는 세션을 죽이지 않는다', () => {
+  const r = runTranslateItems(3, () => { throw new Error('실패'); }, { silent: true });
+  assert.strictEqual(r.error, null);
+  assert.strictEqual(r.map.size, 0);
+});
+
+test('그룹 실패: 사용자 취소는 관용 대상이 아니라 즉시 전파 (silent여도)', () => {
+  for (const silent of [false, true]) {
+    const session = { cancelled: false };
+    const r = runTranslateItems(5, (texts, n) => {
+      if (n === 1) { session.cancelled = true; throwAbort(); }
+      return ok(texts);
+    }, { silent, session });
+    assert.strictEqual(r.error.name, 'AbortError');
+    assert.strictEqual(r.calls, 2, '취소 뒤에는 새 요청이 없어야 함');
+  }
+});
+
+test('shouldStopAfterFailure: 병렬일 땐 동시에 돌던 요청이 한꺼번에 실패해도 한 번은 봐준다', () => {
+  const { shouldStopAfterFailure } = load(['shouldStopAfterFailure']);
+  assert.strictEqual(shouldStopAfterFailure(false, 4, 4), false);
+  assert.strictEqual(shouldStopAfterFailure(false, 5, 4), true);
+  assert.strictEqual(shouldStopAfterFailure(true, 1, 4), true);
+});
+
+test('formatDoneText: 미번역이 있을 때만 개수를 덧붙이고 재오픈 때도 복원', () => {
+  const { formatDoneText, resolveSessionState } = load(['formatDoneText', 'entryStatus', 'resolveSessionState']);
+  assert.strictEqual(formatDoneText(10, 5, 0), '번역 완료 · 10개 세그먼트 · 5초');
+  assert.strictEqual(formatDoneText(10, 5, undefined), '번역 완료 · 10개 세그먼트 · 5초', '옛 엔트리');
+  const restored = resolveSessionState(null, { status: 'done', segments: 10, elapsedSec: 5, missed: 3 });
+  assert.strictEqual(restored.text, '번역 완료 · 10개 세그먼트 · 5초 · 3개 미번역');
+});
+
+test('사용자 취소 메시지는 cancelled로 표시되어 팝업이 에러와 구분할 수 있다', () => {
+  const r = runSessionWith((fns, tabId) => { fns.cancelSession(tabId); throwAbort(); });
+  assert.strictEqual(r.messages[0].cancelled, true);
+  const failed = runSessionWith(() => { throw new Error('서버 오류'); });
+  assert.ok(!failed.messages[0].cancelled, '진짜 실패는 에러로 남아야 함');
 });
 
 // ── 실행 ─────────────────────────────────────────────────

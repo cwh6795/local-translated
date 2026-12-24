@@ -8,14 +8,14 @@ src/                     # ← 배포되는 확장 자산은 전부 여기. Xcod
   background.html        # background page(event page) 진입점
   background.js          # 번역 오케스트레이션 — API 호출, 배치 처리, 상태 관리
   popup/
-    popup.html           # 툴바 팝업 UI (실행 표면 — 번역/취소/Undo, 상태, 언어·모드)
+    popup.html           # 툴바 팝업 UI (실행 표면 — 번역/취소/원문 보기, 상태, 언어·모드)
     popup.js             # 팝업 UI 로직 (메시징, 상태 표시)
     popup.css            # 팝업 스타일
   options/
     options.html         # 설정 전용 페이지 (2열 마스터-디테일, 확장 자신의 탭에서 열림)
     options.js           # 설정 폼 로드/저장(부분 갱신), 섹션 라우팅, storage 동기화
     options.css          # 설정 페이지 스타일
-  content.js             # DOM 조작 — 텍스트 추출/주입, undo, 진행률 표시기
+  content.js             # DOM 조작 — 텍스트 추출/주입, 원문 ↔ 번역 전환, 단축키, 페이지 버튼, 진행률 표시기
   content.css            # 콘텐츠 스크립트용 스타일 (하단 막대 / 우하단 도넛 표시기)
   icons/icon*.png        # 익스텐션 아이콘
 
@@ -70,7 +70,7 @@ test-page.html           # 수동 테스트 픽스처 (http로 서빙해서 열 
 
 **핵심 원칙:**
 - **Background script가 모두 함** — 번역 오케스트레이션, API 호출, 상태 관리
-- **Content script는 DOM만** — 추출/주입/undo/progress 표시 (로직 없음)
+- **Content script는 DOM만** — 추출/주입/원문 전환/progress 표시
 - **Popup은 컨트롤 패널** — 버튼 클릭, 설정, 진행률/상태 피드백
 - **Background ↔ Popup** — `chrome.runtime.sendMessage()` (단방향 push)
 - **Background ↔ Content** — `chrome.tabs.sendMessage()` (양방향, sendResponse 지원)
@@ -96,7 +96,7 @@ test-page.html           # 수동 테스트 픽스처 (http로 서빙해서 열 
 | action | payload | 설명 |
 |--------|---------|------|
 | `progress` | `{ tabId, percent, current, total, segment }` | 진행률. `segment`가 표시 문구 (`reportProgress()`가 유일한 발신자 — 아래 §4 참고) |
-| `done` | `{ tabId, segments: number, elapsedSec: number, text: string }` | 번역 완료. `text`는 `formatDoneText(segments, elapsedSec)` 결과(`"번역 완료 · 128개 세그먼트 · 42초"`) — 재오픈 복원 문구와 포맷터를 공유해 항상 일치 |
+| `done` | `{ tabId, segments: number, elapsedSec: number, text: string }` | 번역 완료. `text`는 `formatDoneText(segments, elapsedSec, missed)` 결과(`"번역 완료 · 128개 세그먼트 · 42초"`, 원문이 남은 유닛이 있으면 ` · N개 미번역` 추가) — 재오픈 복원 문구와 포맷터를 공유해 항상 일치 |
 | `error` | `{ tabId, message: string }` | 에러 발생 (사용자 취소·이중 시작 거부도 이 채널) |
 
 ### Background ↔ Content
@@ -113,8 +113,9 @@ test-page.html           # 수동 테스트 픽스처 (http로 서빙해서 열 
 | B→C | `setProgress` | `{ percent, text }` | 페이지 진행률 표시기 갱신 (스타일은 content가 결정) |
 | B→C | `showProgress` | `{}` | 표시기 표시 + 세션 keepalive 시작 |
 | B→C | `hideProgress` | `{}` | 표시기 숨김 + 세션 keepalive 종료 |
-| P→C | `undo` | `{}` | 마지막 번역 되돌리기 |
-| C→P, C→B | `undone` | `{}` | 원문 복원 완료. popup은 `sender.tab.id !== currentTabId`면 무시. background도 수신해 `translationState`의 해당 탭 `done` 엔트리를 정리 |
+| P→C | `toggle-view`, `get-view-state` | `{}` → `{hasTranslation, showingOriginal}` | 원문 ↔ 번역 전환 / 상태 조회 |
+| B→C | `show-notice` | `{message}` | 단축키·페이지 버튼으로 실행한 번역의 에러·취소 안내 |
+| C→B | `toggle-translate` | `{}` | 단축키·페이지 버튼 — 진행 중이면 취소, 아니면 시작 |
 
 ### Storage Keys
 
@@ -221,8 +222,8 @@ start-translate 수신
 │  (워커 수 =                  │  reasoning_effort 지원
 │   effectiveMaxConcurrent,   │  timeout 자동 계산 +
 │   실동시량은 전역 세마포어)  │  사용자 취소 AbortSignal
-│  첫 확정 실패 시 새 착수만   │  retry 1회
-│  중단, 완주 후 rethrow      │
+│  그룹 실패는 건너뛰고 계속,   │  retry 1회
+│  취소·연속 실패만 중단       │
 │  ▸ "번역 중… (0/N)"          │  main 진입 즉시 + 그룹 완료마다 (g/N)
 │  ▸ "누락분 재요청 중…"       │  retry 패스 진입 (percent 유지)
 └──────────┬──────────────────┘
@@ -354,7 +355,7 @@ validateAgainstMarkers(tree, markers)
 ## 6. DOM 주입 전략 (폴백: 레거시 textNode)
 
 긴 텍스트(1500자 초과)는 DOM `splitText`로 분할 → 재조립 (`reassembleParts`).
-분할 노드는 WeakSet + originalMap으로 추적, undo 시 `originalFull`로 전체 복원.
+분할 노드는 WeakSet + originalMap으로 추적, 원문 보기 시 `originalFull`로 전체 복원.
 
 ### 부분 적용 (streaming injection)
 
@@ -487,7 +488,7 @@ cancel-translate({tabId}) → cancelSession(tabId)
     → session.abortController.abort()
     → fetch 즉시 AbortError
     → retry 루프 즉시 탈출 (err.name === 'AbortError' && session.cancelled 체크)
-    → "번역이 취소되었습니다." 메시지 → popup (tabId 포함)
+    → "번역이 취소되었습니다." 메시지 → popup (tabId 포함, cancelled: true → 회색 안내로 표시)
 ```
 
 탭 닫힘(`onRemoved`)·페이지 이동(`onUpdated` loading)도 `cleanupTab()` → `cancelSession()` 경유로 동일하게 처리됨 (retry 없이 즉시 종료). 단 `session.discarded`로 표시해, 부분 적용분이 있어도 `done` 엔트리를 남기지 않음 (되돌릴 문서가 사라졌으므로).
@@ -512,7 +513,7 @@ cancel-translate({tabId}) → cancelSession(tabId)
 │  ● 연결됨 (localhost:1234) │        │ Local Tr…  │  서버                     │
 │                           │        │            │                          │
 │  [    한국어로 번역     ]  │        │  번역      │  서버 주소                │
-│  [   ↩ 원문 복원      ]   │        │▶ 서버      │  [http://localhost:1234] │
+│  [     원문 보기       ]   │        │▶ 서버      │  [http://localhost:1234] │
 │  [   ✕ 번역 취소      ]   │        │  번역 품질 │  로컬 LLM 서버 주소…      │
 │                           │        │  성능      │                          │
 │  ████░░ 60%               │        │  표시      │  모델                     │
@@ -540,7 +541,7 @@ iOS에서는 팝업이 시트로 뜨면서 시트 헤더에도 확장 이름이 
 | 서버 | `serverUrl`, `model` |
 | 번역 품질 | `maxSegmentChars`, `nodeFallback`, `filterEnabled`, `contextEnabled` |
 | 성능 | `maxConcurrentRequests`, `maxTokens`, `apiTimeout`, `reasoningEffort` |
-| 표시 | `progressStyle` — 페이지 진행률 표시기 (번역 동작에는 무영향) |
+| 표시 | `progressStyle` — 페이지 진행률 표시기, `pageButton` — 페이지 버튼 (번역 동작에는 무영향) |
 
 **Save 버튼 없음** — `change` 이벤트(텍스트는 blur·Enter)마다 즉시 저장하고 "저장됨 ✓"를 2초 표시. Save 버튼을 두면 미저장 이탈과 페이지 간 스냅샷 불일치가 남는다.
 
@@ -553,7 +554,7 @@ iOS에서는 팝업이 시트로 뜨면서 시트 헤더에도 확장 이름이 
 | 에러 | 표시 | 숨김 | 숨김 | 숨김 |
 
 - 완료 상태에서 Translate를 숨기지 않는 이유: 번역 후 동적으로 추가된 콘텐츠(무한 스크롤 등)를 이어서 번역할 수 있어야 함
-- 완료 문구는 팝업을 닫았다 열어도 `restoreSessionState()`가 `translationState`에서 복원. 사라지는 시점은 Undo / 재번역 시작 / 페이지 이동·탭 닫힘 / 에러·취소. 상태 표시줄(LLM 서버 연결 상태)은 건드리지 않아 서로 충돌하지 않음
+- 완료 문구는 팝업을 닫았다 열어도 `restoreSessionState()`가 `translationState`에서 복원. 사라지는 시점은 재번역 시작 / 페이지 이동·탭 닫힘 / 에러·취소. 상태 표시줄(LLM 서버 연결 상태)은 건드리지 않아 서로 충돌하지 않음
 
 ---
 
@@ -573,7 +574,11 @@ iOS에서는 팝업이 시트로 뜨면서 시트 헤더에도 확장 이름이 
   "filterEnabled": true,
   "contextEnabled": true,
   "maxConcurrentRequests": 1,
-  "progressStyle": "bar"
+  "progressStyle": "bar",
+  "autoTranslate": false,
+  "shortcutTranslate": "Alt+KeyA",
+  "shortcutToggle": "Alt+KeyZ",
+  "pageButton": "auto"
 }
 ```
 
@@ -592,6 +597,10 @@ iOS에서는 팝업이 시트로 뜨면서 시트 헤더에도 확장 이름이 
 | `contextEnabled` | `true` | 문맥 주입 — 문서 전역 컨텍스트(메타데이터+브리프)를 모든 요청에 주입 (fail-open) |
 | `maxConcurrentRequests` | `1` | 전역 동시 LLM 요청 수. `effectiveMaxConcurrent()`가 1~16 클램프. 1(기본) = FIFO 순차로 기존과 동등, 서버가 병렬 추론을 지원할 때만 올릴 것 |
 | `progressStyle` | `bar` | 페이지 진행률 표시기 — `bar`(하단 막대) / `circle`(우하단 도넛) / `none`(숨김). content.js만 소비하며, `none`이어도 세션 keepalive는 그대로 동작 |
+| `autoTranslate` | `false` | 번역한 페이지에서 새로 나타난 글을 화면 근처에 왔을 때 이어서 번역 |
+| `shortcutTranslate` | `Alt+KeyA` | 번역/취소 단축키 (빈 문자열 = 끔) |
+| `shortcutToggle` | `Alt+KeyZ` | 원문 ↔ 번역 전환 단축키 |
+| `pageButton` | `auto` | 페이지 버튼 — `auto`(터치 기기만) / `on` / `off` |
 
 ### 읽기/쓰기 규약 (writer가 둘)
 
@@ -667,7 +676,7 @@ iOS에서는 팝업이 시트로 뜨면서 시트 헤더에도 확장 이름이 
 | 블록 단위 + 마커 | DOM 구조 보존, 서식 100% | textNode 직접 교체 — 프레임워크 연결 끊어질 수 있음 |
 | WeakSet for translated | GC 자동 정리, 프레임워크 노드 교체 대응 | data-translated attribute — DOM 오염 |
 | Undo: 스냅샷 | 원본 자식 노드 완전 복원 | data-original attribute — 구조 변경 대응 불가 |
-| MutationObserver | SPA/무한스크롤 대응 | 없음 — 수동 재번역 필요 |
+| 자동 번역 (`autoTranslate`, 기본 꺼짐) | 무한 스크롤·더보기로 나타난 글을 화면 근처에서 이어서 번역 | 글이 계속 나타나는 페이지에서는 LLM 요청이 이어짐 — 끄는 조건은 `CLAUDE.md` "자동 번역" 참고 |
 | 배치 단위 프로그레시브 | UX 좋음 (실시간 피드백) | 전체 후 한 번 — 사용자 대기 시간 김 |
 | 누락 항목 재요청 | LLM이 가끔 줄 건너뜀 대응 | 실패 시 전체 재시도 — 비효율적 |
 | `file://` 제외 | Safari content script 주입 안 됨 | — |

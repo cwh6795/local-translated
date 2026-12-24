@@ -19,7 +19,7 @@
 
   <button class="btn-translate" id="btnTranslate">한국어로 번역</button>
 
-  <button class="btn-undo" id="btnUndo" style="display:none">↩ 원문 복원</button>
+  <button class="btn-undo" id="btnView" style="display:none">원문 보기</button>
 
   <button class="btn-cancel" id="btnCancel" style="display:none">✕ 번역 취소</button>
 
@@ -30,7 +30,17 @@
     <div class="progress-text" id="progressText">0%</div>
   </div>
 
+  <div class="auto-row" id="autoRow" hidden>
+    <span id="autoText"></span>
+    <button class="btn-auto-stop" id="btnAutoStop">끄기</button>
+  </div>
+
   <hr class="divider">
+
+  <div class="lang-row" id="serverRow" hidden>
+    <label for="serverSelect">서버</label>
+    <select id="serverSelect"></select>
+  </div>
 
   <div class="lang-row">
     <label for="sourceLang">원본 언어</label>

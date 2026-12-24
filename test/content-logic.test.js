@@ -236,37 +236,72 @@ test('injectTranslations: 분할 없는 일반 노드는 textContent가 번역�
   assert.strictEqual(node.textContent, '안녕');
 });
 
-// ── undoTranslation: 분할 노드 전체 원문 복원 ────────────
+// ── 노드별 폴백 경로의 원문 ↔ 번역 전환 ─────────────────
 
-test('undoTranslation: 분할된 노드도 원문 전체가 복원돼야 함 (마지막 조각만 복원되면 안 됨)', () => {
+test('원문 ↔ 번역: 분할된 노드도 전체가 원문으로 돌아가고 다시 번역으로 바뀐다', () => {
   const originalMap = new Map();
   const translatedNodes = new WeakSet();
   const fns = load(
-    ['splitLongText', 'injectTranslations', 'undoTranslation'],
-    {
-      CONFIG: { MAX_TEXT_LENGTH: MAX },
-      console: silentConsole,
-      Node: NodeStub,
-      originalMap,
-      translatedNodes,
-      unitMap: new Map(),
-      unitUndoRecords: [],
-      chrome: chromeStub,
-      sendMessageToPopup: () => {},
-    },
-    ['reassembleParts', 'markTranslated', 'undoUnitTranslations']
+    ['splitLongText', 'injectTranslations', 'reassembleParts', 'originalOf', 'hideNodeTranslations', 'showNodeTranslations'],
+    { CONFIG: { MAX_TEXT_LENGTH: MAX }, console: silentConsole, Node: NodeStub, originalMap, translatedNodes }
   );
-
   const fullText = 'A'.repeat(1600) + '\n\n' + 'B'.repeat(1600);
   const node = makeFakeTextNode(fullText);
   const entries = buildSplitEntries(fns.splitLongText, node, fullText);
   fillOriginalMap(originalMap, entries);
+  fns.injectTranslations(entries.map((e, i) => ({ id: e.id, translation: `[T${i}]` })));
+  const translated = node.textContent;
 
-  const translations = entries.map((e, i) => ({ id: e.id, translation: `[T${i}]` }));
-  fns.injectTranslations(translations);
-  fns.undoTranslation();
+  fns.hideNodeTranslations();
+  assert.strictEqual(node.textContent, fullText, '마지막 조각만 복원되면 안 됨');
+  fns.showNodeTranslations();
+  assert.strictEqual(node.textContent, translated);
 
-  assert.strictEqual(node.textContent, fullText, 'Undo 후 원문 전체가 복원돼야 함');
+  fns.hideNodeTranslations();
+  node.textContent = 'site changed this';
+  fns.showNodeTranslations();
+  assert.strictEqual(node.textContent, 'site changed this', '사이트가 바꾼 글을 낡은 번역으로 덮지 않음');
+  assert.ok(!translatedNodes.has(node), '다시 번역 대상');
+});
+
+test('원문 ↔ 번역: 번역하지 못한 노드는 건드리지 않는다', () => {
+  const node = makeFakeTextNode('Hello');
+  const originalMap = new Map([['n1', { node, originalText: 'OLD' }]]);
+  const fns = load(['originalOf', 'hideNodeTranslations', 'showNodeTranslations'], { originalMap, translatedNodes: new WeakSet() });
+  fns.hideNodeTranslations();
+  assert.strictEqual(node.textContent, 'Hello');
+});
+
+// ── 단축키 ───────────────────────────────────────────────
+
+function pressKey(over, settings = { shortcutTranslate: 'Alt+KeyA', shortcutToggle: 'Alt+KeyZ' }) {
+  const box = { sent: [], toggled: 0, prevented: false };
+  const fns = load(['shortcutFromEvent', 'isTypingTarget', 'onShortcutKey'], {
+    settings,
+    toggleView: () => { box.toggled++; },
+    chrome: { runtime: { sendMessage: (m) => box.sent.push(m.action) } },
+  });
+  fns.onShortcutKey({ isTrusted: true, altKey: true, code: 'KeyA', target: 'BODY',
+    composedPath: () => [{ tagName: over.target || 'BODY', isContentEditable: !!over.editable }],
+    preventDefault: () => { box.prevented = true; }, stopImmediatePropagation() {}, ...over });
+  return box;
+}
+
+test('단축키: 설정한 키만 받고, 받은 키는 페이지로 넘기지 않는다', () => {
+  const a = pressKey({ key: 'ㅁ' });
+  assert.strictEqual(a.sent.join(), 'toggle-translate', '한글 입력 상태에서도 키 위치로 인식');
+  assert.ok(a.prevented);
+  assert.strictEqual(pressKey({ code: 'KeyZ' }).toggled, 1);
+  const other = pressKey({ shiftKey: true });
+  assert.ok(other.sent.length === 0 && !other.prevented, '조합이 다르면 무시');
+  assert.strictEqual(pressKey({}, { shortcutTranslate: '', shortcutToggle: '' }).sent.length, 0, '끈 단축키');
+});
+
+test('단축키: 글을 쓰는 중, 꾹 누름, 페이지가 만든 가짜 입력은 무시한다', () => {
+  for (const over of [{ target: 'INPUT' }, { target: 'textarea' }, { editable: true }, { repeat: true }, { isTrusted: false }]) {
+    const r = pressKey(over);
+    assert.ok(r.sent.length === 0 && !r.prevented, JSON.stringify(over));
+  }
 });
 
 // ── 재번역 방지: WeakSet 기반 노드 실체 기록 ─────────────
@@ -305,33 +340,6 @@ test('injectTranslations: 분할 노드도 재조립 시 WeakSet에 기록됨', 
   fns.injectTranslations(entries.map((e, i) => ({ id: e.id, translation: `[T${i}]` })));
 
   assert.ok(translatedNodes.has(node), '분할 노드도 재조립 후 WeakSet에 기록돼야 함');
-});
-
-test('undoTranslation: Undo 시 WeakSet에서 제거되어 재번역 대상으로 복귀', () => {
-  const originalMap = new Map();
-  const translatedNodes = new WeakSet();
-  const fns = load(
-    ['undoTranslation'],
-    {
-      console: silentConsole,
-      originalMap,
-      translatedNodes,
-      unitMap: new Map(),
-      unitUndoRecords: [],
-      chrome: chromeStub,
-      sendMessageToPopup: () => {},
-    },
-    ['undoUnitTranslations']
-  );
-
-  const node = makeFakeTextNode('안녕');
-  originalMap.set('n1', { node, originalText: 'Hello' });
-  translatedNodes.add(node); // 번역된 상태 시뮬레이션
-
-  fns.undoTranslation();
-
-  assert.strictEqual(node.textContent, 'Hello', '원문 복원');
-  assert.ok(!translatedNodes.has(node), 'Undo 후 WeakSet에서 제거돼야 다음 번역 대상에 포함됨');
 });
 
 test('isAlreadyTranslated: WeakSet 멤버십을 반영', () => {
@@ -461,7 +469,7 @@ test('배선: keepalive 간격이 background 유휴 수명의 절반 이하', ()
 // ── 세션 지속 keepalive (iOS 이식 2단계) ────────────────
 
 test('배선: showProgress/hideProgress가 세션 핑을 켜고 끈다', () => {
-  const handler = src.slice(src.indexOf("case 'showProgress'"), src.indexOf("case 'undo'"));
+  const handler = src.slice(src.indexOf("case 'showProgress'"), src.indexOf("case 'auto-arm'"));
   assert.ok(handler.includes('startSessionKeepalive()'),
     'showProgress에서 안 켜면 background가 세션 도중 유휴로 죽는다');
   assert.ok(handler.includes('stopSessionKeepalive()'),
@@ -622,7 +630,7 @@ test('renderProgress: 막대는 width로, 도넛은 dashoffset·라벨로 같은
 });
 
 test("배선: 표시 스타일이 'none'이어도 세션 keepalive는 돈다", () => {
-  const handler = src.slice(src.indexOf("case 'showProgress'"), src.indexOf("case 'undo'"));
+  const handler = src.slice(src.indexOf("case 'showProgress'"), src.indexOf("case 'auto-arm'"));
   assert.ok(!handler.includes('progressStyle'),
     '표시 여부로 핑을 분기하면 표시를 끈 사용자만 iOS에서 background가 죽는다');
   for (const fn of ['showProgressBar', 'hideProgressBar', 'updateProgressBar']) {
@@ -661,6 +669,151 @@ test('배선: 설정 변경이 표시기에 즉시 반영된다 (content script�
   assert.ok(s.includes('renderProgress()'),
     '설정만 갱신하고 다시 그리지 않으면 다음 페이지 로드까지 옛 표시기가 남는다');
   assert.ok(/function init\(\)[\s\S]*?setupSettingsSync\(\)/.test(src), 'init에서 구독을 시작해야 함');
+});
+
+// ── 자동 번역 ────────────────────────────────────────────
+
+test('자동 번역: 다른 페이지로 간 것과 주소만 고쳐 쓴 것을 구분한다', () => {
+  const { isRouteChange } = load(['isRouteChange'], { AUTO: { NAV_CLICK_MS: 2000 } });
+  const prev = { key: '/a', historyLength: 3 };
+  assert.strictEqual(isRouteChange(prev, { key: '/a', historyLength: 4, sinceClick: 0 }), false, '주소 그대로');
+  assert.strictEqual(isRouteChange(prev, { key: '/b', historyLength: 4, sinceClick: 9e9 }), true, 'pushState');
+  assert.strictEqual(isRouteChange(prev, { key: '/b', historyLength: 3, sinceClick: 100 }), true, '클릭 직후');
+  assert.strictEqual(isRouteChange(prev, { key: '/b', historyLength: 3, sinceClick: 9e9 }), false, '스크롤에 따른 replaceState');
+});
+
+test('자동 번역: 탭이 가려졌거나 10분간 조작이 없으면 쉰다', () => {
+  const { isAutoPaused } = load(['isAutoPaused'], { AUTO: { IDLE_MS: 600000 } });
+  assert.strictEqual(isAutoPaused(false, 1000), false);
+  assert.strictEqual(isAutoPaused(true, 1000), true);
+  assert.strictEqual(isAutoPaused(false, 600001), true);
+});
+
+test('자동 번역: 가까운 글부터 한도까지, 한도를 넘는 단독 글도 하나는 보낸다', () => {
+  const { pickAutoBatch } = load(['pickAutoBatch']);
+  const c = [{ id: 'far', length: 10, distance: 500 }, { id: 'near', length: 10, distance: 0 }, { id: 'mid', length: 10, distance: 100 }];
+  assert.strictEqual(pickAutoBatch(c, 2, 1000).join(), 'near,mid');
+  assert.strictEqual(pickAutoBatch(c, 9, 25).join(), 'near,mid');
+  assert.strictEqual(pickAutoBatch([{ id: 'big', length: 99999, distance: 0 }], 9, 25).join(), 'big');
+  assert.strictEqual(pickAutoBatch([], 9, 25).length, 0);
+});
+
+test('자동 번역: 문장이 온전한 블록까지 올라가고, 제외 영역·번역된 요소 안은 무시한다', () => {
+  const { autoScanRoot, outermostRoots } = load(['autoScanRoot', 'outermostRoots']);
+  const el = (kind, parentElement) => ({ kind, parentElement,
+    contains(o) { for (let c = o; c; c = c.parentElement) if (c === this) return true; return false; } });
+  const body = el('container', null);
+  const p = el('container', body);
+  const b = el('inline', p);
+  const none = () => false;
+  assert.ok(autoScanRoot(b, (e) => e.kind, none) === p);
+  assert.ok(autoScanRoot(b, (e) => (e === body ? 'skip' : e.kind), none) === null, '조상이 제외 대상');
+  assert.ok(autoScanRoot(b, (e) => e.kind, (e) => e === b) === null, '이미 번역된 요소');
+  const roots = outermostRoots([p, body, b]);
+  assert.ok(roots.length === 1 && roots[0] === body);
+});
+
+test('자동 번역: 서버 실패가 연속 2번이면 끄고, 성공하면 다시 센다', () => {
+  const mk = () => {
+    const env = { stopped: null, unitMap: new Map([['u', {}]]), auto: { failures: 0, queue: new Set(), inFlight: null } };
+    const { finish } = new Function('AUTO', 'env', `
+      let auto = env.auto; const unitMap = env.unitMap;
+      const clearTimeout = () => {}, stopSessionKeepalive = () => {}, pruneUndoRecords = () => {}, scheduleAutoFlush = () => {};
+      const stopAuto = (r) => { env.stopped = r; };
+      ${extract('finishAutoBatch')}
+      return { finish: (ok) => { const b = { ids: ['u'] }; auto.inFlight = b; finishAutoBatch(b, { ok }); } };`)({ MAX_FAILURES: 2 }, env);
+    return { env, finish };
+  };
+  const a = mk();
+  a.finish(false);
+  assert.strictEqual(a.env.stopped, null);
+  assert.ok(a.env.auto.queue.has('u'), '실패한 글은 다시 시도');
+  a.finish(false);
+  assert.strictEqual(a.env.stopped, 'server');
+  const b = mk();
+  b.finish(false); b.finish(true); b.finish(false);
+  assert.strictEqual(b.env.stopped, null);
+});
+
+test('자동 번역: 원문을 보는 동안은 쉰다', () => {
+  for (const name of ['runAutoScan', 'flushAuto']) {
+    assert.ok(/if \([^\n]*showingOriginal\) return;/.test(extract(name)), `${name} — 원문을 새 글로 보고 다시 번역하면 안 됨`);
+  }
+});
+
+// ── 페이지 버튼 ─────────────────────────────────────────
+
+test('페이지 버튼: 자동이면 터치 기기의 외국어 페이지에만, 번역했으면 계속 보인다', () => {
+  const { shouldShowPageButton: f } = load(['shouldShowPageButton']);
+  assert.strictEqual(f('auto', false, false, true), false, 'Mac');
+  assert.strictEqual(f('auto', true, false, false), true);
+  assert.strictEqual(f('auto', true, true, false), false, '한국어 페이지');
+  assert.strictEqual(f('auto', true, true, true), true, '번역했으면 되돌릴 수 있어야 함');
+  assert.strictEqual(f('on', false, true, false), true);
+  assert.strictEqual(f('off', true, false, true), false);
+});
+
+test('페이지 버튼: 누르면 할 일을 글자로 보여주고 그대로 한다', () => {
+  const { pageButtonLabel } = load(['pageButtonLabel']);
+  assert.strictEqual(pageButtonLabel(false, false, false), '번역');
+  assert.strictEqual(pageButtonLabel(true, true, false), '취소');
+  assert.strictEqual(pageButtonLabel(false, true, false), '원문');
+  assert.strictEqual(pageButtonLabel(false, true, true), '번역');
+
+  assert.strictEqual(pageButtonLabel(false, false, false, true), '시작 중');
+  assert.strictEqual(pageButtonLabel(true, false, false, true), '취소 중');
+
+  const tap = (running, translated, isTrusted = true) => {
+    const did = [];
+    const { tap: go } = new Function('did', `
+      let lastTapAt = 0, pageButtonPending = null; const setTimeout = () => 1, renderPageButton = () => {}, settlePageButton = () => {};
+      const manualRunning = ${running};
+      const hasTranslation = () => ${translated}, toggleView = () => did.push('toggle');
+      const chrome = { runtime: { sendMessage: (m) => did.push(m.action) } };
+      ${extract('onPageButtonTap')}
+      return { tap: onPageButtonTap };`)(did);
+    const event = { isTrusted, stopPropagation() {} };
+    go(event); go(event);
+    return did.join();
+  };
+  assert.strictEqual(tap(false, false), 'toggle-translate', '연달아 눌러도 한 번');
+  assert.strictEqual(tap(true, true), 'toggle-translate', '번역 중이면 취소가 우선');
+  assert.strictEqual(tap(false, true), 'toggle');
+  assert.strictEqual(tap(false, false, false), '', '페이지가 만든 가짜 클릭');
+});
+
+test('페이지 버튼: 손을 뗄 때 처리하고 기본 동작(두 번 톡 확대)을 막는다', () => {
+  const touch = (x, y, cancelable = true) => {
+    const did = [];
+    const { end } = new Function('did', `
+      const onPageButtonTap = () => did.push('tap');
+      ${extract('onPageButtonTouchEnd')}
+      return { end: onPageButtonTouchEnd };`)(did);
+    end({ cancelable, preventDefault: () => did.push('prevent'), changedTouches: [{ clientX: x, clientY: y }],
+      currentTarget: { getBoundingClientRect: () => ({ left: 0, right: 50, top: 0, bottom: 40 }) } });
+    return did.join();
+  };
+  assert.strictEqual(touch(10, 10), 'prevent,tap');
+  assert.strictEqual(touch(90, 10), 'prevent', '버튼 밖에서 떼면 취소');
+  assert.strictEqual(touch(10, 10, false), '', '버튼 위에서 시작한 스크롤');
+});
+
+test('페이지 버튼: 아래로 내리면 숨고 올리면 나타난다', () => {
+  const env = { y: 0 };
+  const step = new Function('env', `
+    let lastScrollY = 0, pageButtonHidden = false; const PAGE_BUTTON_ID = 'x';
+    const document = { documentElement: { scrollHeight: 2000 }, getElementById: () => ({}) };
+    const window = { innerHeight: 800, get scrollY() { return env.y; } };
+    const renderPageButton = () => {};
+    ${extract('onPageScroll')}
+    return (y) => { env.y = y; onPageScroll(); return pageButtonHidden; };`)(env);
+  assert.strictEqual(step(100), true);
+  assert.strictEqual(step(96), true, '작은 흔들림은 무시');
+  assert.strictEqual(step(60), false);
+  assert.strictEqual(step(1200), true);
+  step(1260);
+  assert.strictEqual(step(1200), true, '바닥에서 튕겨 돌아오는 건 위로 스크롤이 아님');
+  assert.strictEqual(step(0), false);
 });
 
 // ── 실행 ─────────────────────────────────────────────────

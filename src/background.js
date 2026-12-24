@@ -33,6 +33,12 @@ const DEFAULT_SETTINGS = {
   contextEnabled: true,
   maxConcurrentRequests: 1,
   progressStyle: 'bar',      // content script 전용 표시 설정 (background는 소비 안 함, 3파일 일치용)
+  autoTranslate: false,      // 번역을 마친 페이지에서 새로 나타난 글을 이어서 번역
+  shortcutTranslate: 'Alt+KeyA', // 번역/취소. 빈 문자열이면 끔
+  shortcutToggle: 'Alt+KeyZ',    // 원문 ↔ 번역
+  pageButton: 'auto',           // 'auto'(터치 기기만) | 'on' | 'off'
+  servers: [],               // 등록 서버 목록 (popup/options 전용 — background는 위 serverUrl/apiToken/model만 봄)
+  activeServerId: '',
 };
 
 let settings = { ...DEFAULT_SETTINGS };
@@ -371,10 +377,27 @@ function setupMessageListener() {
       sendResponse({ ok: true });
       return false;
     }
-    if (message.action === 'undone' && sender.tab) {
-      // content의 undo 완료 브로드캐스트 — done 엔트리 정리는 background 소관
-      // (popup 경유 없이 sender.tab.id로 어느 탭인지 위조 불가능하게 판별)
-      updateTranslationState((state) => { delete state[sender.tab.id]; return state; });
+    if (message.action === 'auto-translate' && sender.tab) {
+      // start-translate와 같은 이유로 즉시 응답한다. 결과는 auto-result로 따로 보냄
+      const accepted = !sessions.has(sender.tab.id);
+      if (accepted) handleAutoTranslate(sender.tab.id, message.units);
+      sendResponse({ accepted });
+      return false;
+    }
+    if (message.action === 'auto-cancel' && sender.tab) {
+      const running = sessions.get(sender.tab.id);
+      if (running && running.auto) cancelSession(sender.tab.id); // 수동 번역은 건드리지 않는다
+      return false;
+    }
+    if (message.action === 'toggle-translate' && sender.tab) {
+      const tabId = sender.tab.id;
+      const running = sessions.get(tabId);
+      if (running && !running.auto) {
+        running.notifyPage = true; // 팝업에서 시작했더라도 취소 안내는 페이지에
+        cancelSession(tabId);
+      } else {
+        handleStartTranslate(tabId, {}, true);
+      }
       return false;
     }
   });
@@ -382,13 +405,20 @@ function setupMessageListener() {
 
 // ── 메인 핸들러 ──────────────────────────────────────────
 
-async function handleStartTranslate(tabId, incomingSettings) {
+async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
+  // 자동 번역이 도는 중이면 비켜준다 — 사용자가 누른 번역이 '이미 진행 중'으로 거절되면 안 된다
+  const running = sessions.get(tabId);
+  if (running && running.auto) {
+    cancelSession(tabId);
+    await running.finished;
+  }
   // 같은 탭 이중 시작 방어 (팝업 UI상 정상 경로론 불가능하지만 메시지 레이스 대비)
   if (sessions.has(tabId)) {
     chrome.runtime.sendMessage({ action: 'error', tabId, message: '이미 이 탭에서 번역이 진행 중입니다.' });
     return;
   }
   const session = createSession(tabId);
+  session.notifyPage = !!notifyPage; // 단축키로 시작 — 에러를 페이지에도 보여준다
 
   // 세션 시작마다 storage에서 재로드 — popup은 실행용 일부(sourceLang/translationMode)만
   // 보내므로, 옵션 페이지에서 바뀐 서버·튜닝 설정은 여기서만 신선해진다
@@ -400,7 +430,15 @@ async function handleStartTranslate(tabId, incomingSettings) {
   // 전역 세마포어 한도 갱신 — 설정은 전역 storage라 마지막 시작 세션 값이 곧 현재 설정값
   llmSemaphore.setLimit(effectiveMaxConcurrent(mergedSettings));
 
-  await updateTranslationState((state) => { state[tabId] = { status: 'inProgress' }; return state; });
+  // 이미 번역된 페이지에서 다시 누른 경우의 직전 완료 기록 — 이번에 적용된 게 없으면
+  // 되살려야 앞선 번역을 되돌릴 수 있다
+  let previousDone = null;
+  await updateTranslationState((state) => {
+    if (entryStatus(state[tabId]) === 'done') previousDone = state[tabId];
+    state[tabId] = { status: 'inProgress' };
+    return state;
+  });
+  let armAuto = false; // 자동 번역 시작 여부 — finally에서 세션 정리 후에 보낸다
 
   // 페이지 progress bar 표시
   chrome.tabs.sendMessage(tabId, { action: 'showProgress' }).catch(() => {});
@@ -422,14 +460,14 @@ async function handleStartTranslate(tabId, incomingSettings) {
     const extractResult = classifyExtractedNodes(units);
     if (extractResult !== 'ok') {
       console.log(`[LM Translate Background] extract-nodes result: ${extractResult} — sending error to popup`);
-      await updateTranslationState((state) => { delete state[tabId]; return state; });
-      chrome.runtime.sendMessage({
-        action: 'error',
-        tabId,
+      await updateTranslationState((state) => restoreEntry(state, tabId, previousDone));
+      reportError(tabId, session, {
         message: extractResult === 'unreachable'
           ? '이 페이지에서는 번역할 수 없습니다. (http/https 페이지에서만 동작 — file://나 브라우저 내장 페이지는 불가)'
           : '번역할 텍스트가 없습니다.',
+        undoable: !!previousDone,
       });
+      armAuto = extractResult === 'empty' && mergedSettings.autoTranslate === true;
       return;
     }
 
@@ -445,8 +483,9 @@ async function handleStartTranslate(tabId, incomingSettings) {
 
     if (translateUnits.length === 0) {
       console.log('[LM Translate Background] No units to translate after filtering');
-      await updateTranslationState((state) => { delete state[tabId]; return state; });
-      chrome.runtime.sendMessage({ action: 'error', tabId, message: '번역할 텍스트가 없습니다.' });
+      await updateTranslationState((state) => restoreEntry(state, tabId, previousDone));
+      reportError(tabId, session, { message: '번역할 텍스트가 없습니다.', undoable: !!previousDone });
+      armAuto = mergedSettings.autoTranslate === true;
       return;
     }
 
@@ -516,27 +555,7 @@ async function handleStartTranslate(tabId, incomingSettings) {
       console.log(`[LM Translate Background] ${invalidIds.length} units failed marker validation`);
       // 회복 패스는 translateItems를 silent로 부르므로(메인 바 재주행 방지) 단계 문구는 여기서만 씀
       reportProgress(tabId, session, 100, '서식 복구 중…');
-      if (mergedSettings.nodeFallback !== false) {
-        // 노드별 폴백: 실패 단위들의 텍스트 노드를 모아 한 번의 번역 패스로 처리 (서식 100% 보존)
-        const allSegs = [];
-        for (const unitId of invalidIds) {
-          const segs = await chrome.tabs.sendMessage(tabId, { action: 'extract-fallback-nodes', unitId });
-          if (segs && segs.length > 0) allSegs.push(...segs);
-        }
-        if (allSegs.length > 0) {
-          const segSettings = { ...mergedSettings, translationMode: 'batch' };
-          const segTranslations = await translateItems(allSegs, segSettings, effectiveLang, session, tabId, true, contextBlock);
-          const legacy = [];
-          segTranslations.forEach((translation, id) => legacy.push({ id, translation }));
-          await chrome.tabs.sendMessage(tabId, { action: 'inject-translations', translations: legacy });
-        }
-      } else {
-        // 옵션 OFF: 마커 벗긴 평문 주입 (번역은 살리고 해당 단위 서식만 포기)
-        const plainResults = invalidIds
-          .filter((id) => translations.has(id))
-          .map((id) => ({ id, translated: translations.get(id), plain: true }));
-        await chrome.tabs.sendMessage(tabId, { action: 'inject-units', results: plainResults });
-      }
+      await recoverInvalidUnits(invalidIds, translations, mergedSettings, effectiveLang, session, tabId, contextBlock);
     }
 
     // 마지막 요청이 끝난 뒤 문서가 사라지면 abort할 fetch가 없어 여기까지 온다 — 취소로 처리
@@ -546,8 +565,9 @@ async function handleStartTranslate(tabId, incomingSettings) {
 
     // 8. 완료 — done 기록 (소요시간까지 storage에 남겨 팝업 재오픈 시에도 복원)
     const elapsedSec = Math.max(1, Math.round((Date.now() - session.startedAt) / 1000));
+    const missed = translateUnits.filter((u) => !translations.has(u.id)).length;
     await updateTranslationState((state) => {
-      state[tabId] = { status: 'done', segments: results.length, elapsedSec };
+      state[tabId] = { status: 'done', segments: results.length, elapsedSec, missed };
       return state;
     });
     console.log(`[LM Translate Background] Translation done in ${elapsedSec}s, sending to popup: ${results.length} segments`);
@@ -556,30 +576,30 @@ async function handleStartTranslate(tabId, incomingSettings) {
       tabId,
       segments: results.length,
       elapsedSec,
-      text: formatDoneText(results.length, elapsedSec),
+      text: formatDoneText(results.length, elapsedSec, missed),
     });
+    armAuto = mergedSettings.autoTranslate === true;
 
   } catch (err) {
     const isUserCancel = err.name === 'AbortError' && session.cancelled;
     // 부분 적용된 게 있으면 엔트리를 지우지 않고 done으로 남긴다 — 지우면 팝업이
     // Undo를 숨겨 반쯤 번역된 페이지를 되돌릴 방법이 없어진다
     // (단, 문서 자체가 사라졌으면 되돌릴 것도 없으므로 제외)
-    const undoable = appliedCount > 0 && !session.discarded;
+    const undoable = (appliedCount > 0 || !!previousDone) && !session.discarded;
     const partialElapsedSec = Math.max(1, Math.round((Date.now() - session.startedAt) / 1000));
     await updateTranslationState((state) => {
-      if (undoable) {
+      if (appliedCount > 0 && !session.discarded) {
         state[tabId] = { status: 'done', segments: appliedCount, elapsedSec: partialElapsedSec };
-      } else {
-        delete state[tabId];
+        return state;
       }
-      return state;
+      return restoreEntry(state, tabId, session.discarded ? null : previousDone);
     });
     if (isUserCancel) {
       console.log('[LM Translate Background] Translation cancelled by user');
-      chrome.runtime.sendMessage({ action: 'error', tabId, message: '번역이 취소되었습니다.', undoable });
+      reportError(tabId, session, { message: '번역이 취소되었습니다.', undoable, cancelled: true });
     } else {
       console.error(`[LM Translate Background] Translation failed, sending error to popup: ${err.message}`);
-      chrome.runtime.sendMessage({ action: 'error', tabId, message: `번역 실패: ${err.message}`, undoable });
+      reportError(tabId, session, { message: `번역 실패: ${err.message}`, undoable });
     }
   } finally {
     sessions.delete(tabId);
@@ -587,6 +607,103 @@ async function handleStartTranslate(tabId, incomingSettings) {
     // content script는 이 신호로 세션 keepalive를 멈추므로, 누락되면 핑이 영원히 돈다.
     // (덤으로 조기 return 시 진행률 바가 안 사라지던 기존 버그도 해소)
     chrome.tabs.sendMessage(tabId, { action: 'hideProgress' }).catch(() => {});
+    if (armAuto && !session.discarded) {
+      chrome.tabs.sendMessage(tabId, { action: 'auto-arm' }).catch(() => {});
+    }
+  }
+}
+
+function reportError(tabId, session, payload) {
+  chrome.runtime.sendMessage({ action: 'error', tabId, ...payload });
+  if (session.notifyPage) {
+    chrome.tabs.sendMessage(tabId, { action: 'show-notice', message: payload.message }).catch(() => {});
+  }
+}
+
+function restoreEntry(state, tabId, entry) {
+  if (entry) state[tabId] = entry;
+  else delete state[tabId];
+  return state;
+}
+
+// 마커 검증 실패 단위 회복 — 수동·자동 번역 공용
+async function recoverInvalidUnits(invalidIds, translations, settings, effectiveLang, session, tabId, contextBlock) {
+  if (settings.nodeFallback !== false) {
+    // 노드별 폴백: 실패 단위들의 텍스트 노드를 모아 한 번의 번역 패스로 처리 (서식 100% 보존)
+    const allSegs = [];
+    for (const unitId of invalidIds) {
+      const segs = await chrome.tabs.sendMessage(tabId, { action: 'extract-fallback-nodes', unitId });
+      if (segs && segs.length > 0) allSegs.push(...segs);
+    }
+    if (allSegs.length === 0) return;
+    const segSettings = { ...settings, translationMode: 'batch' };
+    const segTranslations = await translateItems(allSegs, segSettings, effectiveLang, session, tabId, true, contextBlock);
+    const legacy = [];
+    segTranslations.forEach((translation, id) => legacy.push({ id, translation }));
+    await chrome.tabs.sendMessage(tabId, { action: 'inject-translations', translations: legacy });
+  } else {
+    // 옵션 OFF: 마커 벗긴 평문 주입 (번역은 살리고 해당 단위 서식만 포기)
+    const plainResults = invalidIds
+      .filter((id) => translations.has(id))
+      .map((id) => ({ id, translated: translations.get(id), plain: true }));
+    await chrome.tabs.sendMessage(tabId, { action: 'inject-units', results: plainResults });
+  }
+}
+
+// ── 자동 번역 묶음 ───────────────────────────────────────
+// content script가 "화면 근처에 온 새 글"을 골라 보낸다. 무엇을·언제는 전부 content 소관이고
+// 여기는 받은 묶음을 번역해 돌려주기만 한다. 수동 세션과 달리 진행률·완료 상태를 남기지 않는다
+// (reportProgress와 get-session-state가 session.auto를 무시) — 팝업은 앞선 번역의 완료 상태를 유지.
+
+async function handleAutoTranslate(tabId, units) {
+  const session = createSession(tabId);
+  session.auto = true;
+  let finish;
+  session.finished = new Promise((resolve) => { finish = resolve; });
+  let ok = false;
+  try {
+    await loadSettings();
+    const autoSettings = { ...settings, translationMode: 'batch' }; // 도중에 설정이 바뀌어도 이 묶음은 고정
+    llmSemaphore.setLimit(effectiveMaxConcurrent(autoSettings));
+
+    let targets = units;
+    if (autoSettings.filterEnabled !== false) {
+      targets = (await filterUnits(units, autoSettings, session, tabId)).filtered;
+    }
+    if (targets.length > 0) {
+      // 첫 번역이 만든 용어집을 그대로 쓴다. 몇 문장으로 새로 만들면 앞 본문과 역어가 어긋난다
+      const cached = autoSettings.contextEnabled === false ? null : await readContextCache(tabId);
+      const contextBlock = cached ? cached.block : null;
+      const lang = autoSettings.sourceLang === 'auto' ? detectLanguage(targets[0].text) : autoSettings.sourceLang;
+      const { reps, groups } = dedupeUnits(targets);
+      const invalidIds = [];
+
+      const inject = async (entries) => {
+        const results = [];
+        for (const { id, translated } of entries) {
+          for (const target of [id, ...(groups.get(id) || [])]) results.push({ id: target, translated });
+        }
+        const statuses = await chrome.tabs.sendMessage(tabId, { action: 'inject-units', results });
+        for (const s of (statuses || [])) if (s.status === 'invalid') invalidIds.push(s.id);
+      };
+
+      const translations = await translateItems(reps, autoSettings, lang, session, tabId, true, contextBlock, inject);
+      fanOutTranslations(translations, groups);
+      if (invalidIds.length > 0) {
+        await recoverInvalidUnits(invalidIds, translations, autoSettings, lang, session, tabId, contextBlock);
+      }
+      ok = translations.size > 0;
+    } else {
+      ok = true;
+    }
+  } catch (err) {
+    if (!session.cancelled) console.error(`[LM Translate Background] Auto translate failed: ${err.message}`);
+  } finally {
+    sessions.delete(tabId);
+    if (!session.cancelled) {
+      chrome.tabs.sendMessage(tabId, { action: 'auto-result', ok }).catch(() => {});
+    }
+    finish();
   }
 }
 
@@ -624,8 +741,10 @@ function entryStatus(entry) {
   return entry && entry.status ? entry.status : null;
 }
 
-function formatDoneText(segments, elapsedSec) {
-  return `번역 완료 · ${segments}개 세그먼트 · ${elapsedSec}초`;
+// missed = 요청 실패·응답 누락으로 원문이 남은 수. 숨기면 '완료'가 거짓말이 된다
+function formatDoneText(segments, elapsedSec, missed) {
+  const tail = missed > 0 ? ` · ${missed}개 미번역` : '';
+  return `번역 완료 · ${segments}개 세그먼트 · ${elapsedSec}초${tail}`;
 }
 
 // get-session-state 응답 조립: 메모리 세션이 진실의 원천(inProgress),
@@ -633,7 +752,7 @@ function formatDoneText(segments, elapsedSec) {
 // done은 percent 100 + 완료 문구를 실어 보내 팝업이 진행률 줄을 그대로 복원함
 // (옛 문자열 엔트리는 소요시간이 없으므로 text: null → 팝업이 진행률 줄을 안 띄움)
 function resolveSessionState(session, storageValue) {
-  if (session) {
+  if (session && !session.auto) {
     return {
       status: 'inProgress',
       percent: session.progress ? session.progress.percent : 0,
@@ -645,7 +764,7 @@ function resolveSessionState(session, storageValue) {
     return {
       status: 'done',
       percent: hasDetail ? 100 : null,
-      text: hasDetail ? formatDoneText(storageValue.segments, storageValue.elapsedSec) : null,
+      text: hasDetail ? formatDoneText(storageValue.segments, storageValue.elapsedSec, storageValue.missed) : null,
     };
   }
   return { status: null, percent: null, text: null };
@@ -664,6 +783,7 @@ function resolveSessionState(session, storageValue) {
 // 온 뒤에도 다음 갱신자(첫 번역 그룹 완료)까지 문구가 그대로 멈춰 "분석이 안 끝난 것처럼" 보였음
 function reportProgress(tabId, session, percent, text, current, total) {
   session.progress = { percent, text };
+  if (session.auto) return; // 자동 번역은 읽는 흐름을 방해하지 않게 조용히
   chrome.runtime.sendMessage({
     action: 'progress',
     tabId,
@@ -1124,6 +1244,13 @@ function packUnits(units, limit) {
 //   호출부가 부분 결과를 즉시 페이지에 적용하는 지점(main/retry 두 phase 모두).
 //   말미 인자라 넘기지 않는 호출부(§8 회복 패스)는 기존 동작 그대로
 
+// 그룹 하나가 실패해도 나머지는 계속한다. 단 연속으로 실패하면 서버가 죽은 것으로 보고 멈춘다 —
+// 안 그러면 남은 그룹마다 타임아웃(최대 10분)을 기다린다. 병렬일 땐 한 번의 순간 장애로
+// 진행 중이던 요청이 한꺼번에 실패할 수 있어 워커 수보다 많아야 '연속'으로 친다
+function shouldStopAfterFailure(cancelled, failStreak, workerCount) {
+  return cancelled || failStreak > workerCount;
+}
+
 async function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock, onGroupTranslated) {
   const limit = effectiveMaxSegmentChars(settings);
   const translations = new Map();
@@ -1131,8 +1258,11 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
   async function requestGroups(groups, phase) {
     let done = 0;
     let doneGroups = 0;
-    let aborted = false;   // 첫 확정 실패 시 새 그룹 착수 중단 — "그룹 실패 = 세션 실패" 의미론 유지
-    let firstError = null;
+    let aborted = false;   // 취소 또는 연속 실패 시 새 그룹 착수 중단
+    let fatalError = null; // aborted를 세운 에러
+    let lastError = null;
+    let failStreak = 0;
+    const workerCount = Math.min(effectiveMaxConcurrent(settings), groups.length);
 
     // 단계 시작 보고 — retry는 자기 진척을 따로 못 세므로(items 기준 percent가 아님) 직전 percent 유지
     if (!silent) {
@@ -1149,10 +1279,16 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
       try {
         rawResponse = await callChatCompletions(group.map((u) => u.text), effectiveLang, settings, session, contextBlock);
       } catch (err) {
-        if (!firstError) firstError = err;
-        aborted = true;
-        return;
+        lastError = err;
+        failStreak++;
+        const cancelled = !!(session && session.cancelled);
+        if (!fatalError && shouldStopAfterFailure(cancelled, failStreak, workerCount)) {
+          fatalError = err;
+          aborted = true;
+        }
+        return; // 이 그룹의 항목은 누락으로 남아 아래 재요청 패스가 한 번 더 시도한다
       }
+      failStreak = 0;
       const { results } = parseLineTranslations(rawResponse, group.length);
       const translated = [];
       group.forEach((u, j) => {
@@ -1179,8 +1315,8 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
     }
 
     // 워커 풀: 동시 착수 수를 한도로 제한 (서버 동시 요청 총량은 전역 세마포어가 최종 보장).
-    // 워커가 aborted를 확인하고 다음 그룹을 안 집는 것이 "첫 실패 시 미발사 중단"의 구현.
-    // runGroup은 던지지 않으므로(firstError 기록) Promise.all이 unhandled rejection 없이 안전
+    // 워커가 aborted를 확인하고 다음 그룹을 안 집는 것이 "미발사 중단"의 구현.
+    // runGroup은 던지지 않으므로(에러는 변수에 기록) Promise.all이 unhandled rejection 없이 안전
     let next = 0;
     async function worker() {
       while (!aborted && next < groups.length) {
@@ -1188,9 +1324,12 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
         await runGroup(group);
       }
     }
-    const workerCount = Math.min(effectiveMaxConcurrent(settings), groups.length);
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
-    if (firstError) throw firstError;
+    if (session && session.cancelled && lastError) throw lastError;
+    // 재요청·회복 패스의 실패는 원문을 남기는 것으로 충분하다 — 이미 번역된 것까지 실패로 만들지 않는다
+    if (phase !== 'main' || silent) return;
+    if (fatalError) throw fatalError;                       // 서버가 죽은 것으로 판단
+    if (lastError && translations.size === 0) throw lastError; // 하나도 못 건짐
   }
 
   const groups = settings.translationMode === 'full' ? [items] : packUnits(items, limit);

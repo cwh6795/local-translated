@@ -4,8 +4,9 @@
  * - DOM 탐색: script/style/input/pre/code 등 제외, 가시 텍스트만 추출
  * - 텍스트 배치 결합 → background script가 LLM 서버 API 호출
  * - DOM 주입: textNode.textContent 교체, translatedNodes(WeakSet)에 노드 실체 기록
- * - Undo: 원문 복원 + WeakSet에서 제거 (재번역 대상 복귀)
- * - MutationObserver: SPA/무한스크롤 대응
+ * - 원문 ↔ 번역 전환: 양쪽 노드를 보관해 LLM 없이 오감
+ * - 단축키와 페이지 버튼(터치 기기): 번역/취소, 원문 ↔ 번역
+ * - 자동 번역: 번역을 마친 페이지에서 새로 나타난 글을 화면 근처에 올 때 이어서 번역
  * - 메시지 처리: background ↔ 양방향 통신
  *
  * 메시지 흐름:
@@ -16,7 +17,6 @@
 // ── 상수 ─────────────────────────────────────────────────
 
 const CONFIG = {
-  OBSERVER_DEBOUNCE: 500, // MutationObserver 디바운스 (ms)
   MAX_TEXT_LENGTH: 1500,  // 세그먼트당 최대 글자 수
 };
 
@@ -41,13 +41,18 @@ const INLINE_TAGS = new Set([
 
 // ── 상태 ─────────────────────────────────────────────────
 
-// content script가 실제로 소비하는 설정은 maxSegmentChars(getMaxSegmentChars)와
-// progressStyle(resolveProgressStyle) 둘뿐. 나머지 키는 storage에서 그대로 들어와 보관만 됨
+// content script가 실제로 소비하는 설정은 maxSegmentChars(getMaxSegmentChars),
+// progressStyle(resolveProgressStyle), autoTranslate(startAuto), shortcut*(onShortcutKey),
+// pageButton(renderPageButton)뿐. 나머지 키는 storage에서 그대로 들어와 보관만 됨
 let settings = {
   serverUrl: 'http://localhost:1234',
   model: 'qwen3:8b',
   sourceLang: 'auto',
   progressStyle: 'bar',
+  autoTranslate: false,
+  shortcutTranslate: 'Alt+KeyA',
+  shortcutToggle: 'Alt+KeyZ',
+  pageButton: 'auto',
 };
 
 let originalMap = new Map();  // id → { node, originalText }
@@ -58,11 +63,9 @@ let originalMap = new Map();  // id → { node, originalText }
 // 프레임워크가 노드를 갈아끼우면 번역도 원문으로 돌아가므로 재번역되는 게 올바른 동작
 let translatedNodes = new WeakSet();
 let translationId = 0;        // 고유 ID 접두사
-let observer = null;          // MutationObserver
-let debounceTimer = null;     // 디바운스 타이머
 
 let unitMap = new Map();       // unitId → { nodes, markers, text } (블록 단위 번역)
-let unitUndoRecords = [];      // 주입 역연산 기록 — { parent, originalNodes, insertedNodes, snapshots }
+let unitUndoRecords = [];      // 원문 ↔ 번역 전환 기록 — { parent, originalNodes, insertedNodes, snapshots }
 
 // ── 초기화 ───────────────────────────────────────────────
 
@@ -72,7 +75,9 @@ async function init() {
   await loadSettings();
   setupMessageHandler();
   setupSettingsSync();
-  observeMutations();
+  setupRouteReset();
+  setupShortcuts();
+  setupPageButton();
   renderProgress();
 }
 
@@ -201,6 +206,8 @@ function setupSettingsSync() {
     if (area !== 'local' || !changes.settings) return;
     settings = normalizeSettings({ ...settings, ...(changes.settings.newValue || {}) });
     renderProgress();
+    renderPageButton();
+    if (settings.autoTranslate !== true) stopAuto('setting');
   });
 }
 
@@ -521,28 +528,47 @@ function injectUnit(unit, translated, plain) {
   return 'ok';
 }
 
-// 블록 단위 Undo — 역순으로: 재사용 요소 내부를 스냅샷으로 복원 후
-// 주입 노드들을 들어내고 원본 노드 실체를 제자리에 되꽂음
-function undoUnitTranslations() {
-  let count = 0;
-  for (let i = unitUndoRecords.length - 1; i >= 0; i--) {
-    const r = unitUndoRecords[i];
-    for (const s of r.snapshots) {
-      while (s.el.firstChild) s.el.removeChild(s.el.firstChild);
-      for (const c of s.children) s.el.appendChild(c);
-    }
-    const alive = r.insertedNodes.filter((n) => n.parentNode === r.parent);
-    if (alive.length > 0) {
-      const anchor = alive[alive.length - 1].nextSibling;
-      for (const n of alive) r.parent.removeChild(n);
-      for (const n of r.originalNodes) r.parent.insertBefore(n, anchor);
-      count++;
-    }
-    for (const n of r.insertedNodes) translatedNodes.delete(n);
+// ── 원문 ↔ 번역 전환 (단위 하나) ─────────────────────────
+// 양쪽 노드 실체를 모두 기록에 들고 있어 LLM 없이 오갈 수 있다
+
+function siblingsText(nodes) {
+  return nodes.map((n) => n.textContent).join('\u0000');
+}
+
+// 전부 비운 뒤에 채운다 — 원문과 번역의 중첩 순서가 뒤바뀐 경우 하나씩 처리하면
+// 아직 자기 조상을 품고 있는 요소를 넣으려다 실패한다
+function setChildrenOf(snapshots) {
+  for (const s of snapshots) while (s.el.firstChild) s.el.removeChild(s.el.firstChild);
+  for (const s of snapshots) for (const c of s.children) s.el.appendChild(c);
+}
+
+// 번역 → 원문. 사이트가 번역 노드를 이미 치웠으면 건드리지 않는다
+function hideUnitRecord(r) {
+  if (r.translated) return; // 이미 원문. 재사용 요소는 양쪽 목록에 다 있어 아래 검사로는 못 거른다
+  const alive = r.insertedNodes.filter((n) => n.parentNode === r.parent);
+  if (alive.length === 0) return;
+  const anchor = alive[alive.length - 1].nextSibling;
+  r.translated = r.snapshots.map((s) => ({ el: s.el, children: Array.prototype.slice.call(s.el.childNodes) }));
+  for (const n of alive) r.parent.removeChild(n);
+  setChildrenOf(r.snapshots);
+  for (const n of r.originalNodes) r.parent.insertBefore(n, anchor);
+  r.originalText = siblingsText(r.originalNodes);
+}
+
+// 원문 → 번역. 그사이 사이트가 원문을 바꿨으면 낡은 번역으로 덮지 않고 false
+function showUnitRecord(r) {
+  if (!r.translated) return true; // 숨긴 적 없음
+  const translated = r.translated;
+  r.translated = null;
+  if (r.originalNodes.some((n) => n.parentNode !== r.parent) || siblingsText(r.originalNodes) !== r.originalText) {
+    for (const n of r.insertedNodes) translatedNodes.delete(n); // 다시 번역할 수 있는 글로
+    return false;
   }
-  unitUndoRecords = [];
-  unitMap.clear();
-  return count;
+  const anchor = r.originalNodes[r.originalNodes.length - 1].nextSibling;
+  for (const n of r.originalNodes) r.parent.removeChild(n);
+  setChildrenOf(translated);
+  for (const n of r.insertedNodes) r.parent.insertBefore(n, anchor);
+  return true;
 }
 
 // ── 블록 단위 추출: 브라우저 통합 ────────────────────────
@@ -565,18 +591,20 @@ function computeDisplayReal(el) {
   }
 }
 
-function extractUnits() {
+// 인자 없이 부르면 페이지 전체(수동 번역). 자동 번역은 바뀐 블록과 추가 제외 조건을 넘긴다
+function extractUnits(root = document.body, options = {}) {
   const maxLen = getMaxSegmentChars();
-  const classify = (el) => classifyElement(el, computeDisplayReal);
+  const classify = options.classify || ((el) => classifyElement(el, computeDisplayReal));
+  const isSeen = options.isSeen || (() => false);
   const ctx = {
     classify,
     isProtected: (el) => PROTECTED_INLINE_TAGS.has(el.tagName.toUpperCase()),
     hasNonInline: (el) => hasNonInlineContent(el, classify),
     isOversized: (el) => measureItem({ kind: 'pair', el }) > maxLen,
-    isTranslated: (node) => translatedNodes.has(node),
+    isTranslated: (node) => translatedNodes.has(node) || isSeen(node),
   };
   const units = [];
-  const runs = collectRuns(document.body, ctx);
+  const runs = collectRuns(root, ctx);
   for (const run of runs) {
     const prepared = splitOversizedTextItems(run, maxLen, (node, len) => splitDomTextNode(node, len));
     for (const piece of cutRun(prepared, maxLen, measureItem)) {
@@ -612,7 +640,7 @@ function extractFallbackNodes(unitId) {
       if (!text) return;
       const id = `trans_${translationId}_${Math.random().toString(36).slice(2, 8)}`;
       segs.push({ id, text });
-      originalMap.set(id, { node, originalText: text });
+      originalMap.set(id, { node, originalText: text, originalFull: node.textContent });
       return;
     }
     if (node.nodeType !== 1) return;
@@ -927,58 +955,695 @@ function reassembleParts(originalParts, translatedParts) {
   return out;
 }
 
-// ── Undo ─────────────────────────────────────────────────
+// ── 원문 ↔ 번역 전환 (페이지 전체) ───────────────────────
 
-function undoTranslation() {
-  let count = 0;
+let showingOriginal = false;
+let manualRunning = false; // 수동 번역 중 (showProgress ~ hideProgress)
 
-  originalMap.forEach((entry, id) => {
-    const { node, originalText, originalFull } = entry;
-
-    if (node && node.isConnected) {
-      // 분할 노드는 조각(originalText)이 아니라 원문 전체(originalFull)를 복원
-      // (같은 노드에 조각 수만큼 반복 기록되지만 같은 값이라 무해)
-      node.textContent = originalFull !== undefined ? originalFull : originalText;
-    }
-
-    translatedNodes.delete(node); // 재번역 대상으로 복귀 (분할 노드는 중복 호출되지만 무해)
-    count++;
-  });
-
-  originalMap.clear();
-  count += undoUnitTranslations(); // 블록 단위 번역도 복원
-  chrome.storage.local.remove(['originalMap']);
-
-  sendMessageToPopup({ action: 'undone' });
+function hasTranslation() {
+  if (unitUndoRecords.some((r) => r.parent.isConnected)) return true;
+  for (const { node } of originalMap.values()) {
+    if (node.isConnected && translatedNodes.has(node)) return true;
+  }
+  return false;
 }
 
-// ── MutationObserver (SPA / 무한스크롤 대응) ─────────────
+function viewState() {
+  return { hasTranslation: hasTranslation(), showingOriginal };
+}
 
-function observeMutations() {
-  if (observer) return;
+function toggleView() {
+  if (manualRunning || !hasTranslation()) return;
+  keepScrollPosition(showingOriginal ? showTranslation : showOriginal);
+  renderPageButton();
+}
 
-  observer = new MutationObserver((mutations) => {
-    clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => {
-      // 새로운 텍스트 노드가 추가되었을 수 있음
-      // (번역은 수동으로 트리거되므로 observer는 상태 유지용)
-    }, CONFIG.OBSERVER_DEBOUNCE);
+function showOriginal() {
+  if (showingOriginal) return;
+  showingOriginal = true;
+  withoutObserving(() => {
+    for (let i = unitUndoRecords.length - 1; i >= 0; i--) hideUnitRecord(unitUndoRecords[i]);
+    hideNodeTranslations();
   });
+}
 
-  observer.observe(document.body, {
-    childList: true,
-    subtree: true,
-    characterData: true,
+function showTranslation() {
+  if (!showingOriginal) return;
+  showingOriginal = false;
+  withoutObserving(() => {
+    unitUndoRecords = unitUndoRecords.filter((r) => {
+      if (showUnitRecord(r)) return true;
+      if (auto) r.originalNodes.forEach((n) => auto.seen.delete(n));
+      if (r.parent.isConnected) scheduleAutoScan(r.parent);
+      return false;
+    });
+    showNodeTranslations();
   });
+  if (auto && auto.roots.size > 0) scheduleAutoScan(document.body); // 원문을 보는 동안 미룬 것
+  scheduleAutoFlush();
+}
 
-  // SPA 라우트 변경 감지 — 레거시 경로뿐 아니라 블록 단위 경로 상태도 함께 비워야
-  // 라우트 전환 후 이전 페이지의 unit/undo 기록이 새 페이지에 잘못 적용되지 않음
+// 노드별 폴백 경로로 번역된 텍스트 노드. 같은 노드가 여러 번 등록됐으면 마지막 것이 유효하다
+function hideNodeTranslations() {
+  const done = new Set();
+  for (const entry of Array.from(originalMap.values()).reverse()) {
+    const { node } = entry;
+    if (done.has(node) || !node.isConnected || !translatedNodes.has(node)) continue;
+    done.add(node);
+    if (entry.translated !== undefined) continue; // 이미 원문을 보이는 중
+    entry.translated = node.textContent;
+    // 분할 노드는 조각(originalText)이 아니라 원문 전체(originalFull)를 복원
+    node.textContent = originalOf(entry);
+  }
+}
+
+function showNodeTranslations() {
+  originalMap.forEach((entry) => {
+    if (entry.translated === undefined) return;
+    const { node, translated } = entry;
+    entry.translated = undefined;
+    if (node.isConnected && node.textContent === originalOf(entry)) node.textContent = translated;
+    else translatedNodes.delete(node); // 사이트가 새 내용을 썼다
+  });
+}
+
+function originalOf(entry) {
+  return entry.originalFull !== undefined ? entry.originalFull : entry.originalText;
+}
+
+// 원문과 번역은 길이가 달라 그냥 바꾸면 보던 곳이 밀려난다 (Safari엔 자동 보정이 없음)
+function keepScrollPosition(change) {
+  const el = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 3);
+  const before = el ? el.getBoundingClientRect().top : 0;
+  change();
+  if (!el || !el.isConnected) return;
+  const moved = el.getBoundingClientRect().top - before;
+  if (moved !== 0) window.scrollBy({ top: moved, behavior: 'instant' });
+  lastScrollY = window.scrollY; // 이 보정을 사용자의 스크롤로 보고 버튼을 숨기지 않도록
+}
+
+// ── 단축키 ───────────────────────────────────────────────
+// 설정값은 'Alt+KeyA' 꼴. 글자가 아니라 키 위치(event.code)라 한글 입력 상태에서도 같다.
+// options.js에 같은 함수가 중복 존재 (모듈 시스템 없음)
+function shortcutFromEvent(e) {
+  return (e.ctrlKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '')
+    + (e.shiftKey ? 'Shift+' : '') + (e.metaKey ? 'Meta+' : '') + e.code;
+}
+
+function isTypingTarget(el) {
+  if (!el || !el.tagName) return false;
+  return !!el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/i.test(el.tagName);
+}
+
+function setupShortcuts() {
+  window.addEventListener('keydown', onShortcutKey, true);
+}
+
+function onShortcutKey(event) {
+  // isTrusted: 페이지 스크립트가 만든 가짜 키 입력으로 번역이 시작되면 안 된다
+  if (!event.isTrusted || event.repeat || isTypingTarget(event.composedPath()[0])) return;
+  const pressed = shortcutFromEvent(event);
+  if (pressed === settings.shortcutTranslate) {
+    chrome.runtime.sendMessage({ action: 'toggle-translate' });
+  } else if (pressed === settings.shortcutToggle) {
+    toggleView();
+  } else {
+    return;
+  }
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
+
+// ── 페이지 버튼 (터치 기기) ──────────────────────────────
+// 단축키가 없는 iPhone·iPad에서 팝업을 열지 않고 번역·취소·원문 전환을 하는 버튼
+
+const PAGE_BUTTON_ID = 'lm-translate-button';
+let pageButtonHidden = false; // 아래로 스크롤하는 동안 숨김
+let lastScrollY = 0;
+let lastTapAt = 0;
+let pageButtonPending = null; // 눌렀지만 아직 응답이 없는 동안의 타이머 — 쉬던 background가 깨어나는 데 몇 초 걸린다
+
+function shouldShowPageButton(mode, isTouch, isKoreanPage, translated) {
+  if (mode === 'on') return true;
+  if (mode === 'off') return false;
+  return isTouch && (translated || !isKoreanPage);
+}
+
+function isKoreanPage() {
+  const lang = document.documentElement.lang;
+  return lang ? /^ko\b/i.test(lang) : isAlreadyKorean(document.title);
+}
+
+function pageButtonLabel(running, translated, original, pending) {
+  if (pending) return running ? '취소 중' : '시작 중';
+  if (running) return '취소';
+  return translated && !original ? '원문' : '번역';
+}
+
+function renderPageButton() {
+  const translated = hasTranslation();
+  const isTouch = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+  const show = shouldShowPageButton(settings.pageButton, isTouch, isKoreanPage(), translated);
+  withoutObserving(() => {
+    let el = document.getElementById(PAGE_BUTTON_ID);
+    if (!show) {
+      if (el) el.remove();
+      return;
+    }
+    if (!el) {
+      el = document.createElement('button');
+      el.id = PAGE_BUTTON_ID;
+      el.type = 'button';
+      el.setAttribute('translate', 'no');
+      el.addEventListener('click', onPageButtonTap);
+      el.addEventListener('touchend', onPageButtonTouchEnd, { passive: false });
+      document.body.appendChild(el);
+    }
+    el.textContent = pageButtonLabel(manualRunning, translated, showingOriginal, pageButtonPending !== null);
+    el.classList.toggle('lm-hidden', pageButtonHidden && !manualRunning);
+  });
+}
+
+function onPageButtonTap(event) {
+  event.stopPropagation();
+  const now = Date.now();
+  if (!event.isTrusted || now - lastTapAt < 600) return; // 두 번 톡 쳐서 시작하자마자 취소되는 것 방지
+  lastTapAt = now;
+  if (!manualRunning && hasTranslation()) toggleView();
+  else {
+    if (pageButtonPending !== null) return;
+    chrome.runtime.sendMessage({ action: 'toggle-translate' });
+    pageButtonPending = setTimeout(settlePageButton, 10000);
+    renderPageButton();
+  }
+}
+
+// iOS는 두 번 톡 치면 페이지를 확대하고, 그 판정을 기다리느라 click도 늦게 준다(touch-action으로 안 막힘).
+// 손을 떼는 순간 직접 처리하고 기본 동작을 막으면 click은 오지 않는다
+function onPageButtonTouchEnd(event) {
+  if (!event.cancelable) return; // 버튼 위에서 시작한 스크롤
+  event.preventDefault();
+  const touch = event.changedTouches[0];
+  const box = event.currentTarget.getBoundingClientRect();
+  if (touch.clientX < box.left || touch.clientX > box.right || touch.clientY < box.top || touch.clientY > box.bottom) return;
+  onPageButtonTap(event);
+}
+
+function settlePageButton() {
+  clearTimeout(pageButtonPending);
+  pageButtonPending = null;
+  renderPageButton();
+}
+
+// 아래로 읽어 내려가면 숨기고 위로 올리면 보인다. 범위를 자르는 건 iOS의 고무줄 스크롤 때문
+function onPageScroll() {
+  const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  const y = Math.max(0, Math.min(window.scrollY, max));
+  const moved = y - lastScrollY;
+  if (Math.abs(moved) < 8 && y > 0) return;
+  lastScrollY = y;
+  const hidden = moved > 0 && y > 0;
+  const missing = !document.getElementById(PAGE_BUTTON_ID); // 사이트가 body를 갈아끼운 경우
+  if (hidden === pageButtonHidden && !missing) return;
+  pageButtonHidden = hidden;
+  renderPageButton();
+}
+
+function setupPageButton() {
+  lastScrollY = window.scrollY;
+  window.addEventListener('scroll', onPageScroll, { passive: true });
+  renderPageButton();
+}
+
+// 단축키·페이지 버튼으로 시작·취소한 번역의 안내 — 팝업이 닫혀 있어 보여줄 곳이 페이지뿐이다
+let noticeTimer = null;
+function showPageNotice(text) {
+  withoutObserving(() => {
+    let el = document.getElementById('lm-translate-notice');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'lm-translate-notice';
+      el.setAttribute('translate', 'no');
+      el.setAttribute('role', 'status');
+      document.body.appendChild(el);
+    }
+    el.textContent = text;
+  });
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => withoutObserving(() => {
+    const el = document.getElementById('lm-translate-notice');
+    if (el) el.remove();
+  }), 4000);
+}
+
+// ── SPA 라우트 변경 ──────────────────────────────────────
+
+// 레거시 경로뿐 아니라 블록 단위 경로 상태도 함께 비워야
+// 라우트 전환 후 이전 페이지의 unit/undo 기록이 새 페이지에 잘못 적용되지 않음
+function setupRouteReset() {
   window.addEventListener('popstate', () => {
+    stopAuto('navigation');
     originalMap.clear();
     unitMap.clear();
     unitUndoRecords = [];
+    showingOriginal = false;
     chrome.storage.local.remove('originalMap');
+    renderPageButton();
   });
+}
+
+// ── 자동 번역 (새로 나타난 글) ───────────────────────────
+//
+// 사용자가 번역을 한 번 끝낸 페이지에서만 켜진다(background의 auto-arm). 흐름:
+//   DOM 변화 → 바뀐 블록만 추출 → 화면 근처에 올 때까지 대기(IntersectionObserver)
+//   → 묶어서 background에 auto-translate → inject-units로 적용 → auto-result
+// 켜짐/꺼짐의 진실의 원천은 여기(content script)다 — 문서가 사라지면 상태도 함께 사라지므로
+// 전체 페이지 이동은 따로 처리할 필요가 없다.
+
+const AUTO = {
+  DEBOUNCE_MS: 500,
+  MAX_WAIT_MS: 3000,          // 변화가 끊이지 않는 페이지에서도 이 간격으로는 훑는다
+  SETTLE_MS: 1500,            // 마지막 변화 후 이만큼 조용해야 번역 — 스트리밍 중인 글 보호
+  SETTLE_MAX_MS: 10000,       // 그래도 이만큼 기다렸으면 번역 — 쉬지 않고 글이 붙는 피드
+  RETRY_MS: 3000,
+  IDLE_MS: 600000,            // 10분간 조작이 없으면 일시 정지
+  RESULT_TIMEOUT_MS: 660000,  // auto-result 유실 대비 (LLM 타임아웃 상한 10분보다 길게)
+  NAV_CLICK_MS: 2000,
+  MAX_UNITS: 30,
+  MAX_CHARS: 6000,            // 한 번에 조금씩 — 스크롤하면 새로 보이는 글을 먼저 처리하기 위함
+  MAX_ROOTS: 50,
+  MAX_PER_SPOT: 5,            // 같은 자리의 글이 계속 '교체'될 때(시세·경과 시간) 쓰는 요청 상한
+  MAX_FAILURES: 2,
+  CACHE_SIZE: 2000,
+  UNDO_PRUNE_AT: 2000,
+};
+
+let auto = null;            // 켜져 있을 때만 객체. 꺼지면 null
+let autoStopReason = null;  // 마지막으로 꺼진 이유 — 팝업 표시용
+const translationCache = new Map(); // 원문(마커 포함) → 번역. 같은 글이 다시 그려지면 LLM 없이 적용
+
+function rememberTranslation(text, translated) {
+  if (translationCache.size >= AUTO.CACHE_SIZE) {
+    translationCache.delete(translationCache.keys().next().value); // 가장 오래된 것
+  }
+  translationCache.set(text, translated);
+}
+
+function pageKey() {
+  return location.origin + location.pathname + location.search; // 해시(#)는 같은 페이지 안의 이동
+}
+
+// 주소가 바뀌었을 때 "다른 페이지로 갔다"인지. 스크롤에 맞춰 주소만 고쳐 쓰는 사이트
+// (replaceState — Discourse, 이어보기형 뉴스)는 같은 페이지로 봐야 자동 번역이 안 끊긴다
+function isRouteChange(prev, now) {
+  if (prev.key === now.key) return false;
+  return prev.historyLength !== now.historyLength || now.sinceClick < AUTO.NAV_CLICK_MS;
+}
+
+// 자동 번역이 지금 요청을 보내도 되는가 (끄는 게 아니라 쉬는 조건)
+function isAutoPaused(hidden, sinceActivity) {
+  return hidden || sinceActivity > AUTO.IDLE_MS;
+}
+
+// 가까운 것부터 개수·글자 한도까지. 한도를 넘는 단독 글도 하나는 담는다
+function pickAutoBatch(candidates, maxUnits, maxChars) {
+  const picked = [];
+  let chars = 0;
+  for (const c of candidates.slice().sort((a, b) => a.distance - b.distance)) {
+    if (picked.length >= maxUnits) break;
+    if (picked.length > 0 && chars + c.length > maxChars) break;
+    picked.push(c.id);
+    chars += c.length;
+  }
+  return picked;
+}
+
+// 변화가 일어난 요소에서 문장이 온전한 블록까지 올라간다 (<p> 안 <b>만 바뀌어도 <p> 기준).
+// 조상 중 제외 대상·이미 번역된 요소가 있으면 null
+function autoScanRoot(el, classify, isTranslated) {
+  let root = null;
+  for (let cur = el; cur; cur = cur.parentElement) {
+    if (isTranslated(cur)) return null;
+    const cls = classify(cur);
+    if (cls === 'skip') return null;
+    if (root === null && cls === 'container') root = cur;
+  }
+  return root;
+}
+
+// 다른 root 안에 든 root 제거 — 같은 글을 두 번 추출하지 않기 위함
+function outermostRoots(roots) {
+  return roots.filter((r) => !roots.some((other) => other !== r && other.contains(r)));
+}
+
+function unitRawText(unit) {
+  return unit.nodes.map((n) => n.textContent).join('\u0000');
+}
+
+// 자동 번역은 편집 영역을 건드리지 않는다 — 사용자가 쓰고 있는 글이 번역되면 안 된다
+function classifyForAuto(el) {
+  if (el.isContentEditable || el.id === PROGRESS_ID) return 'skip';
+  return classifyElement(el, computeDisplayReal);
+}
+
+function startAuto() {
+  stopAuto(null);
+  if (settings.autoTranslate !== true || !document.body) return;
+  auto = {
+    seen: new WeakSet(),      // 이미 추출했거나 처리한 노드
+    touchedAt: new WeakMap(), // 노드 → 마지막 변화 시각
+    churnTargets: new WeakSet(), // 사이트가 글을 지우거나 고친 요소
+    churned: new WeakSet(),   // 위 요소가 속한 블록 — 글이 '추가'만 되는 피드는 여기 안 들어간다
+    spotCount: new WeakMap(), // 블록 → 교체된 글을 번역한 횟수
+    waiting: new Map(),       // 요소 → 화면 근처에 오길 기다리는 unit id들
+    queue: new Set(),         // 화면 근처에 온 unit id
+    pendingSince: new WeakMap(), // 블록 → 번역을 기다리기 시작한 시각
+    roots: new Set(),
+    inFlight: null,           // { ids, timer }
+    failures: 0,
+    scanTimer: null,
+    scanDeadline: 0,
+    flushTimer: null,
+    route: { key: pageKey(), historyLength: history.length },
+    lastClickAt: 0,
+    lastActivityAt: Date.now(),
+  };
+  // 방금 끝난 번역이 다룬 글은 다시 보내지 않는다 (필터가 제외한 것, 번역에 실패한 것 포함)
+  unitMap.forEach((unit) => unit.nodes.forEach((n) => auto.seen.add(n)));
+
+  auto.visibility = new IntersectionObserver(onAutoVisible, { rootMargin: '100% 0px' }); // 위아래 한 화면씩 여유
+  auto.mutations = new MutationObserver(onAutoMutations);
+  auto.mutations.observe(document.body, { childList: true, subtree: true, characterData: true });
+  document.addEventListener('visibilitychange', scheduleAutoFlush);
+  for (const type of AUTO_ACTIVITY_EVENTS) {
+    window.addEventListener(type, onAutoActivity, { capture: true, passive: true });
+  }
+  autoStopReason = null;
+  scheduleAutoScan(document.body); // 번역이 도는 동안 추가된 글
+  reportAutoState();
+}
+
+const AUTO_ACTIVITY_EVENTS = ['scroll', 'wheel', 'pointermove', 'touchstart', 'keydown', 'click'];
+
+function stopAuto(reason) {
+  if (!auto) return;
+  const a = auto;
+  auto = null;
+  autoStopReason = reason;
+  a.mutations.disconnect();
+  a.visibility.disconnect();
+  clearTimeout(a.scanTimer);
+  clearTimeout(a.flushTimer);
+  document.removeEventListener('visibilitychange', scheduleAutoFlush);
+  for (const type of AUTO_ACTIVITY_EVENTS) {
+    window.removeEventListener(type, onAutoActivity, { capture: true });
+  }
+  if (a.inFlight) {
+    clearTimeout(a.inFlight.timer);
+    a.inFlight.ids.forEach((id) => unitMap.delete(id)); // 늦게 온 번역이 적용되지 않도록
+    stopSessionKeepalive();
+    try { chrome.runtime.sendMessage({ action: 'auto-cancel' }); } catch (err) { /* background 부재 */ }
+  }
+  reportAutoState();
+}
+
+function autoState() {
+  return { action: 'auto-state', active: !!auto, reason: autoStopReason };
+}
+
+function reportAutoState() {
+  try { chrome.runtime.sendMessage(autoState()); } catch (err) { /* 팝업이 닫혀 있음 */ }
+}
+
+function onAutoActivity(event) {
+  if (!auto) return;
+  const now = Date.now();
+  const wasIdle = now - auto.lastActivityAt > AUTO.IDLE_MS;
+  auto.lastActivityAt = now;
+  if (event.type === 'click' || event.type === 'keydown') auto.lastClickAt = now;
+  // 접힌 글 펼치기는 노드 추가 없이 스타일만 바뀌는 경우가 많아 클릭 뒤엔 전체를 훑는다
+  if (event.type === 'click') scheduleAutoScan(document.body);
+  if (wasIdle) scheduleAutoFlush();
+}
+
+function onAutoMutations(mutations) {
+  if (!auto) return;
+  const now = Date.now();
+  if (stopIfRouteChanged(now)) return;
+  for (const m of mutations) {
+    const el = m.type === 'characterData' ? m.target.parentElement : m.target;
+    if (!el) continue;
+    auto.touchedAt.set(m.target, now);
+    auto.touchedAt.set(el, now);
+    if (m.type === 'characterData') { // 사이트가 새 내용을 썼으니 다시 후보 (우리가 쓴 건 여기 안 온다)
+      auto.seen.delete(m.target);
+      translatedNodes.delete(m.target);
+    }
+    if (m.type === 'characterData' || m.removedNodes.length > 0) auto.churnTargets.add(el);
+    scheduleAutoScan(el);
+  }
+}
+
+// 우리가 하는 DOM 변경(주입, 긴 텍스트 분할)을 감시자가 '사이트의 변화'로 보지 않게 한다.
+// 그 전에 쌓인 사이트 쪽 변화는 버리지 않고 먼저 처리한다
+function withoutObserving(change) {
+  if (auto) onAutoMutations(auto.mutations.takeRecords());
+  const result = change();
+  if (auto) auto.mutations.takeRecords();
+  return result;
+}
+
+function stopIfRouteChanged(now) {
+  const current = {
+    key: pageKey(),
+    historyLength: history.length,
+    sinceClick: now - auto.lastClickAt,
+  };
+  if (isRouteChange(auto.route, current)) {
+    stopAuto('navigation');
+    return true;
+  }
+  auto.route = current;
+  return false;
+}
+
+function scheduleAutoScan(root) {
+  if (!auto) return;
+  auto.roots.add(root);
+  const now = Date.now();
+  if (auto.scanTimer === null) auto.scanDeadline = now + AUTO.MAX_WAIT_MS;
+  clearTimeout(auto.scanTimer);
+  auto.scanTimer = setTimeout(runAutoScan, Math.max(0, Math.min(AUTO.DEBOUNCE_MS, auto.scanDeadline - now)));
+}
+
+function runAutoScan() {
+  if (!auto) return;
+  auto.scanTimer = null;
+  if (showingOriginal) return; // 원문을 새 글로 보면 안 된다. roots는 남겨 두고 showTranslation이 다시 부른다
+  if (stopIfRouteChanged(Date.now())) return;
+
+  const isTranslated = (node) => translatedNodes.has(node);
+  let roots = new Set();
+  for (const el of auto.roots) {
+    if (!el.isConnected) continue;
+    const root = autoScanRoot(el, classifyForAuto, isTranslated);
+    if (!root) continue;
+    roots.add(root);
+    if (auto.churnTargets.has(el)) {
+      auto.churnTargets.delete(el);
+      auto.churned.add(root);
+    }
+  }
+  auto.roots.clear();
+  roots = roots.size > AUTO.MAX_ROOTS ? [document.body] : outermostRoots(Array.from(roots));
+
+  dropPendingIn(roots);
+  const isSeen = (node) => auto.seen.has(node);
+  const units = withoutObserving(() => Array.from(roots)
+    .flatMap((root) => extractUnits(root, { classify: classifyForAuto, isSeen })));
+  for (const { id } of units) {
+    const unit = unitMap.get(id);
+    unit.raw = unitRawText(unit);
+    unit.nodes.forEach((n) => auto.seen.add(n));
+    waitUntilVisible(id, unit);
+  }
+  dropRemovedWaiting();
+}
+
+// 아직 안 보낸 글이 있던 블록에 글이 더 붙었으면 버리고 합쳐서 다시 추출한다 —
+// 조각조각 붙는 문장이 토막으로 번역되지 않도록
+function dropPendingIn(roots) {
+  const blocks = new Set(roots);
+  for (const root of blocks) {
+    (auto.waiting.get(root) || []).forEach(forgetUnit);
+    auto.waiting.delete(root);
+  }
+  for (const id of Array.from(auto.queue)) {
+    const unit = unitMap.get(id);
+    if (!unit || !blocks.has(unit.spot)) continue;
+    auto.queue.delete(id);
+    forgetUnit(id);
+  }
+}
+
+// 화면에 오기 전에 사이트가 치운 요소 — 붙잡고 있으면 메모리가 계속 는다
+function dropRemovedWaiting() {
+  for (const [el, ids] of Array.from(auto.waiting)) {
+    if (el.isConnected) continue;
+    auto.visibility.unobserve(el);
+    auto.waiting.delete(el);
+    ids.forEach(forgetUnit);
+  }
+}
+
+// 번역하지 않고 버린다. 노드가 다시 붙으면(가상 스크롤) 새로 추출되도록 seen에서도 뺀다
+function forgetUnit(id) {
+  const unit = unitMap.get(id);
+  if (!unit) return;
+  unitMap.delete(id);
+  for (const n of unit.nodes) auto.seen.delete(n);
+}
+
+function waitUntilVisible(id, unit) {
+  let el = unit.nodes[0].parentElement;
+  // display:contents 등 상자가 없는 요소는 관찰해도 신호가 안 온다
+  while (el && el.getClientRects().length === 0) el = el.parentElement;
+  if (!el) { unitMap.delete(id); return; }
+  unit.spot = el;
+  if (!auto.waiting.has(el)) auto.waiting.set(el, []);
+  auto.waiting.get(el).push(id);
+  auto.visibility.unobserve(el); // 이미 관찰 중이던 요소도 새 글에 대해 신호를 다시 받도록
+  auto.visibility.observe(el);
+}
+
+function onAutoVisible(entries) {
+  if (!auto) return;
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue;
+    auto.visibility.unobserve(entry.target);
+    for (const id of auto.waiting.get(entry.target) || []) auto.queue.add(id);
+    auto.waiting.delete(entry.target);
+    if (!auto.pendingSince.has(entry.target)) auto.pendingSince.set(entry.target, Date.now());
+  }
+  scheduleAutoFlush();
+}
+
+function scheduleAutoFlush(delay) {
+  if (!auto) return;
+  clearTimeout(auto.flushTimer);
+  auto.flushTimer = setTimeout(flushAuto, typeof delay === 'number' ? delay : 100); // 이벤트 객체로도 불린다
+}
+
+// 내용이 바뀐 글은 버리고 그 자리를 다시 훑는다
+function discardStaleUnit(id, unit) {
+  forgetUnit(id);
+  if (unit.spot && unit.spot.isConnected) scheduleAutoScan(unit.spot);
+}
+
+function flushAuto() {
+  if (!auto || auto.inFlight || showingOriginal) return;
+  const now = Date.now();
+  if (isAutoPaused(document.hidden, now - auto.lastActivityAt)) return; // 돌아오면 이벤트가 다시 부른다
+
+  const candidates = [];
+  let settleIn = Infinity; // 가장 먼저 잠잠해질 글까지 남은 시간
+  for (const id of Array.from(auto.queue)) {
+    const unit = unitMap.get(id);
+    if (!unit || !unit.nodes.every((n) => n.isConnected)) {
+      auto.queue.delete(id);
+      forgetUnit(id);
+      continue;
+    }
+    if (unitRawText(unit) !== unit.raw) {
+      auto.queue.delete(id);
+      discardStaleUnit(id, unit);
+      continue;
+    }
+    const touched = Math.max(...unit.nodes.map((n) => auto.touchedAt.get(n) || 0),
+      auto.touchedAt.get(unit.nodes[0].parentElement) || 0);
+    const readyAt = Math.min(touched + AUTO.SETTLE_MS,
+      (auto.pendingSince.get(unit.spot) || now) + AUTO.SETTLE_MAX_MS);
+    if (readyAt > now) { settleIn = Math.min(settleIn, readyAt - now); continue; }
+
+    const cached = translationCache.get(unit.text);
+    if (cached !== undefined) {
+      auto.queue.delete(id);
+      withoutObserving(() => injectUnit(unit, cached, false));
+      unitMap.delete(id);
+      if (!auto) return; // 밀린 변화를 처리하다 페이지 이동이 드러남
+      continue;
+    }
+    if (auto.churned.has(unit.spot) && (auto.spotCount.get(unit.spot) || 0) >= AUTO.MAX_PER_SPOT) {
+      auto.queue.delete(id);
+      unitMap.delete(id);
+      continue;
+    }
+    const rect = unit.spot.getBoundingClientRect();
+    const distance = rect.bottom < 0 ? -rect.bottom : Math.max(0, rect.top - window.innerHeight);
+    if (distance > window.innerHeight * 2) { // 기다리는 사이 지나쳐 갔다 — 다시 가까워지면
+      auto.queue.delete(id);
+      waitUntilVisible(id, unit);
+      continue;
+    }
+    candidates.push({ id, length: unit.text.length, distance });
+  }
+
+  const ids = pickAutoBatch(candidates, AUTO.MAX_UNITS, AUTO.MAX_CHARS);
+  if (ids.length > 0) sendAutoBatch(ids);
+  else if (settleIn !== Infinity) scheduleAutoFlush(settleIn);
+}
+
+function sendAutoBatch(ids) {
+  const a = auto;
+  const spots = new Set(ids.map((id) => unitMap.get(id).spot));
+  const batch = { ids, timer: setTimeout(() => finishAutoBatch(batch, { ok: false }), AUTO.RESULT_TIMEOUT_MS) };
+  a.inFlight = batch;
+  ids.forEach((id) => a.queue.delete(id));
+  spots.forEach((el) => a.pendingSince.delete(el));
+  startSessionKeepalive();
+  const units = ids.map((id) => ({ id, text: unitMap.get(id).text }));
+  chrome.runtime.sendMessage({ action: 'auto-translate', units }, (response) => {
+    if (auto !== a || a.inFlight !== batch) return;
+    if (!chrome.runtime.lastError && response && response.accepted) {
+      spots.forEach((el) => {
+        if (a.churned.delete(el)) a.spotCount.set(el, (a.spotCount.get(el) || 0) + 1);
+      });
+      return;
+    }
+    // 수동 번역이 도는 중 — 큐에 되돌리고 나중에
+    clearTimeout(batch.timer);
+    a.inFlight = null;
+    stopSessionKeepalive();
+    ids.forEach((id) => a.queue.add(id));
+    scheduleAutoFlush(AUTO.RETRY_MS);
+  });
+}
+
+function finishAutoBatch(batch, result) {
+  if (!auto || !batch || auto.inFlight !== batch) return;
+  clearTimeout(batch.timer);
+  auto.inFlight = null;
+  stopSessionKeepalive();
+  if (result.ok) {
+    auto.failures = 0;
+    batch.ids.forEach((id) => unitMap.delete(id));
+    pruneUndoRecords();
+    scheduleAutoFlush();
+    return;
+  }
+  auto.failures++;
+  if (auto.failures >= AUTO.MAX_FAILURES) {
+    stopAuto('server');
+    return;
+  }
+  batch.ids.forEach((id) => { if (unitMap.has(id)) auto.queue.add(id); });
+  scheduleAutoFlush(AUTO.RETRY_MS);
+}
+
+// 무한 스크롤에서 사이트가 버린 노드를 되돌리기 기록이 계속 붙잡고 있지 않도록
+function pruneUndoRecords() {
+  if (unitUndoRecords.length < AUTO.UNDO_PRUNE_AT) return;
+  unitUndoRecords = unitUndoRecords.filter((r) => r.insertedNodes.some((n) => n.isConnected));
 }
 
 // ── 메시지 처리 (popup ↔ content script) ─────────────────
@@ -998,11 +1663,20 @@ function setupMessageHandler() {
       }
 
       case 'inject-units': {
-        const statuses = message.results.map(({ id, translated, plain }) => {
+        const statuses = withoutObserving(() => message.results.map(({ id, translated, plain }) => {
           const unit = unitMap.get(id);
           if (!unit) return { id, status: 'gone' };
-          return { id, status: injectUnit(unit, translated, !!plain) };
-        });
+          // 자동 번역: 요청을 보낸 뒤 사이트가 내용을 바꿨으면 낡은 번역으로 덮지 않는다
+          if (auto && unit.raw !== undefined && unitRawText(unit) !== unit.raw) {
+            discardStaleUnit(id, unit);
+            return { id, status: 'gone' };
+          }
+          const status = injectUnit(unit, translated, !!plain);
+          if (status === 'ok' && !plain) rememberTranslation(unit.text, translated);
+          // 원문을 보는 중에 도착한 자동 번역 — 적용해 두되 화면은 원문으로 유지
+          if (status === 'ok' && showingOriginal) hideUnitRecord(unitUndoRecords[unitUndoRecords.length - 1]);
+          return { id, status };
+        }));
         console.log(`[LM Translate] inject-units: ${JSON.stringify(statuses.map((s) => s.status))}`);
         // 표시기를 여기서 내리지 말 것 — 부분 적용으로 이 메시지가 세션 중 여러 번 오므로
         // 첫 그룹이 적용되는 순간 진행률이 사라진다. 표시기는 hideProgress가 확실히 내린다
@@ -1029,7 +1703,10 @@ function setupMessageHandler() {
       case 'inject-translations':
         // background가 번역 결과를 보냄 → DOM에 주입
         console.log(`[LM Translate] inject-translations: ${message.translations.length} translations`);
-        injectTranslations(message.translations);
+        withoutObserving(() => {
+          injectTranslations(message.translations);
+          if (showingOriginal) hideNodeTranslations();
+        });
         hideProgressBar();
         sendResponse({ ok: true });
         return false;
@@ -1041,20 +1718,53 @@ function setupMessageHandler() {
         return false;
 
       case 'showProgress':
+        stopAuto('restart'); // 수동 번역이 페이지 전체를 다룬다. 끝나면 auto-arm으로 다시 켜진다
+        showTranslation(); // 원문을 보던 중이면 — 이미 번역한 글을 또 추출하지 않도록
+        manualRunning = true;
+        settlePageButton();
         showProgressBar();
         startSessionKeepalive(); // 세션 시작 — background를 세션 내내 살려둔다
         sendResponse({ ok: true });
         return false;
 
       case 'hideProgress':
+        manualRunning = false;
+        settlePageButton();
         hideProgressBar();
         stopSessionKeepalive(); // background가 finally에서 반드시 보내므로 모든 종료 경로가 여기로 온다
         sendResponse({ ok: true });
         return false;
 
-      case 'undo':
-        console.log('[LM Translate] undo requested');
-        undoTranslation();
+      case 'auto-arm': // 수동 번역이 끝남
+        startAuto();
+        sendResponse({ ok: true });
+        return false;
+
+      case 'auto-result':
+        if (auto) finishAutoBatch(auto.inFlight, message);
+        sendResponse({ ok: true });
+        return false;
+
+      case 'auto-stop': // 팝업의 '끄기'
+        stopAuto('user');
+        sendResponse(autoState());
+        return false;
+
+      case 'get-auto-state':
+        sendResponse(autoState());
+        return false;
+
+      case 'get-view-state':
+        sendResponse(viewState());
+        return false;
+
+      case 'toggle-view':
+        toggleView();
+        sendResponse(viewState());
+        return false;
+
+      case 'show-notice':
+        showPageNotice(message.message);
         sendResponse({ ok: true });
         return false;
 
@@ -1164,22 +1874,5 @@ async function callLlm(kind, payload, settings) {
     });
   } finally {
     keepalive.stop();
-  }
-}
-
-// ── 헬퍼 ─────────────────────────────────────────────────
-
-function sendMessageToPopup(message) {
-  try {
-    console.log(`[LM Translate] sendMessageToPopup:`, JSON.stringify(message));
-    chrome.runtime.sendMessage(message, (response) => {
-      if (chrome.runtime.lastError) {
-        console.error(`[LM Translate] sendMessageToPopup error:`, chrome.runtime.lastError.message);
-      } else {
-        console.log(`[LM Translate] sendMessageToPopup response:`, JSON.stringify(response));
-      }
-    });
-  } catch (err) {
-    console.error(`[LM Translate] sendMessageToPopup FAILED:`, err.message);
   }
 }

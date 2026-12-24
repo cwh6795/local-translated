@@ -129,3 +129,88 @@
   color: #ffffff;
   text-shadow: none;
 }
+
+/* ── 단축키·페이지 버튼으로 실행했을 때의 안내 ──────────────────────── */
+
+#lm-translate-notice {
+  position: fixed;
+  z-index: 2147483647;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  margin: 0;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 10px;
+  background: rgba(17, 17, 20, 0.9);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
+  font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
+  font-size: 14px;
+  font-weight: 500;
+  font-style: normal;
+  line-height: 1.4;
+  letter-spacing: 0;
+  text-align: center;
+  text-transform: none;
+  color: #ffffff;
+  text-shadow: none;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* ── 페이지 버튼 (터치 기기) ──────────────────────────── */
+
+#lm-translate-button {
+  all: initial;
+  position: fixed;
+  z-index: 2147483646;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  box-sizing: border-box;
+  min-width: 56px;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 22px;
+  background: rgba(67, 56, 202, 0.94);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
+  font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 44px;
+  text-align: center;
+  white-space: nowrap;
+  color: #ffffff;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+#lm-translate-button:active {
+  background: rgba(49, 40, 160, 0.98);
+}
+
+#lm-translate-button.lm-hidden {
+  transform: translateY(80px);
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* 버튼과 같은 자리를 쓰는 것들은 그 위로 올린다 */
+#lm-translate-button ~ #lm-translate-progress.lm-style-circle,
+#lm-translate-progress.lm-style-circle:has(~ #lm-translate-button),
+#lm-translate-button ~ #lm-translate-notice {
+  bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+}
+
+@media print {
+  #lm-translate-button {
+    display: none;
+  }
+}

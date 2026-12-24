@@ -173,6 +173,72 @@ body {
   cursor: pointer;
 }
 
+/* 컨트롤 + 버튼을 한 줄에 */
+.control-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.control-row select {
+  flex: 1 1 200px;
+  max-width: 420px;
+}
+
+.conn-row {
+  margin-top: 8px;
+}
+
+/* 직접 입력을 고르면 드롭다운과 입력이 함께 보인다 */
+#modelPicker:not([hidden]) + #model {
+  margin-top: 8px;
+}
+
+.btn-minor {
+  padding: 7px 12px;
+  font-family: inherit;
+  font-size: 13px;
+  color: #4b5563;
+  background: #fff;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-minor:hover:not(:disabled) {
+  background: #f3f4f6;
+}
+
+.btn-minor:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.btn-minor.armed {
+  color: #b91c1c;
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.sidebar .btn-minor {
+  margin: 16px 12px 0;
+}
+
+.conn-result {
+  font-size: 13px;
+  color: #6b7280;
+}
+
+.conn-result.ok {
+  color: #15803d;
+}
+
+.conn-result.failed {
+  color: #b91c1c;
+}
+
 /* 체크박스는 라벨 안에 들어가므로 별도 배치 */
 .checkbox-field > label {
   display: flex;
@@ -189,6 +255,12 @@ body {
   accent-color: #4f46e5;
   cursor: pointer;
   flex-shrink: 0;
+}
+
+.field input.shortcut-input {
+  width: 140px;
+  text-align: center;
+  cursor: pointer;
 }
 
 .hint {
@@ -302,6 +374,14 @@ body {
 
   .nav-item {
     padding: 10px 14px;
+  }
+
+  .btn-minor {
+    padding: 10px 14px;
+  }
+
+  .sidebar .btn-minor {
+    margin: 12px 0 0;
   }
 
   .token-reveal input[type="checkbox"],

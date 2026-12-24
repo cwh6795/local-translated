@@ -170,8 +170,9 @@ test('동기화: 양쪽 다 storage.onChanged를 듣고, options는 편집 중 �
     '자기 변경이 되돌아와 편집 중 입력의 커서를 리셋하면 안 됨');
 });
 
-test('buildApiHeaders: background·popup 두 곳이 동일하게 동작', () => {
-  for (const [label, src] of [['background.js', backgroundSrc], ['popup.js', popupSrc]]) {
+test('buildApiHeaders: background·popup·options 세 곳이 동일하게 동작', () => {
+  for (const [label, src] of [['background.js', backgroundSrc], ['popup.js', popupSrc],
+                              ['options.js', optionsSrc]]) {
     const { buildApiHeaders } = loadFrom(src, ['buildApiHeaders']);
     assert.strictEqual(buildApiHeaders({ apiToken: 'tok' })['Authorization'], 'Bearer tok', label);
     assert.ok(!('Authorization' in buildApiHeaders({ apiToken: '' })), label + ': 빈 토큰이면 헤더 없음');
@@ -234,7 +235,9 @@ test('폼 필드 정의가 DEFAULT_SETTINGS의 설정 키를 빠짐없이 덮음
   assert.ok(m, 'FIELDS 정의를 찾을 수 없음');
   const FIELDS = new Function(m[0] + '\nreturn FIELDS;')();
   const fieldIds = FIELDS.map((f) => f.id).sort();
-  const keys = Object.keys(extractDefaults(optionsSrc)).sort();
+  // 서버 목록은 단일 입력이 아니라 전용 UI(serverSelect 등)로 편집한다
+  const keys = Object.keys(extractDefaults(optionsSrc))
+    .filter((k) => k !== 'servers' && k !== 'activeServerId').sort();
   assert.strictEqual(fieldIds.join(','), keys.join(','),
     '설정 키와 폼 필드가 1:1이어야 함 — 어긋나면 편집 불가능한 설정이 생김');
 });
@@ -281,6 +284,122 @@ test('팝업 HTML에 설정 입력 폼이 남아있지 않음', () => {
   }
   assert.ok(html.includes('id="sourceLang"') && html.includes('id="translationMode"'),
     '실행용 2개는 팝업에 남아야 함');
+});
+
+// ── 등록 서버 목록 ───────────────────────────────────────
+
+const SERVER_FNS = ['serverList', 'activeServer', 'selectServerPatch', 'serverLabel', 'formatServerHost'];
+const URL_STUB = function (u) { // JSC에는 URL이 없다
+  const m = /^https?:\/\/([^/]+)/.exec(u);
+  if (!m) throw new Error('invalid');
+  this.host = m[1];
+};
+const loadOptionsServers = () => loadFrom(optionsSrc,
+  [...SERVER_FNS, 'updateServerPatch', 'addServerPatch', 'removeServerPatch'],
+  { DEFAULT_SETTINGS: extractDefaults(optionsSrc), URL: URL_STUB });
+const LEGACY = { serverUrl: 'http://a:1', apiToken: 'ta', model: 'ma', servers: [], activeServerId: '' };
+
+test('서버 목록: 도입 이전 설정은 기존 접속 정보가 1번 서버가 된다 (popup·options 동일)', () => {
+  for (const src of [optionsSrc, popupSrc]) {
+    const f = loadFrom(src, SERVER_FNS, { URL: URL_STUB });
+    assert.strictEqual(f.serverList(LEGACY).length, 1);
+    assert.strictEqual(f.activeServer(LEGACY).serverUrl, 'http://a:1');
+    assert.strictEqual(f.activeServer(LEGACY).apiToken, 'ta');
+    assert.strictEqual(f.serverLabel({ name: '맥', serverUrl: 'http://a:1' }), '맥 (a:1)');
+    assert.strictEqual(f.serverLabel({ name: '', serverUrl: 'http://a:1' }), 'a:1');
+    assert.strictEqual(Object.keys(f.selectServerPatch(LEGACY, '없는 id')).length, 0);
+  }
+});
+
+test('서버 목록: 추가 → 편집 → 전환해도 각 서버의 주소·토큰·모델이 섞이지 않는다', () => {
+  const f = loadOptionsServers();
+  let s = { ...LEGACY };
+  s = { ...s, ...f.addServerPatch(s, 'b') };
+  assert.strictEqual(s.servers.length, 2, '기존 서버가 목록에 보존돼야 함');
+  assert.strictEqual(s.apiToken, '', '앞 서버의 토큰이 새 서버로 새면 안 됨');
+  s = { ...s, ...f.updateServerPatch(s, 'b', { serverUrl: 'http://b:2', apiToken: 'tb', model: 'mb' }) };
+  assert.strictEqual(s.serverUrl, 'http://b:2', '쓰는 중인 서버의 편집은 최상위 값에도 반영');
+  s = { ...s, ...f.selectServerPatch(s, 'default') };
+  assert.strictEqual([s.serverUrl, s.apiToken, s.model].join(), 'http://a:1,ta,ma');
+  s = { ...s, ...f.selectServerPatch(s, 'b') };
+  assert.strictEqual([s.serverUrl, s.apiToken, s.model].join(), 'http://b:2,tb,mb');
+});
+
+test('서버 목록: 쓰지 않는 서버를 편집해도 현재 접속 정보는 그대로', () => {
+  const f = loadOptionsServers();
+  let s = { ...LEGACY, ...f.addServerPatch(LEGACY, 'b') };
+  s = { ...s, ...f.updateServerPatch(s, 'default', { model: '늦게 저장된 모델' }) };
+  assert.strictEqual(s.activeServerId, 'b');
+  assert.strictEqual(s.model, '', 'b의 모델이 바뀌면 안 됨');
+  assert.strictEqual(f.serverList(s)[0].model, '늦게 저장된 모델');
+});
+
+test('서버 목록: 삭제하면 남은 서버로 전환, 마지막 하나는 못 지운다', () => {
+  const f = loadOptionsServers();
+  let s = { ...LEGACY, ...f.addServerPatch(LEGACY, 'b') };
+  s = { ...s, ...f.removeServerPatch(s, 'b') };
+  assert.strictEqual(s.servers.length, 1);
+  assert.strictEqual(s.serverUrl, 'http://a:1');
+  assert.strictEqual(Object.keys(f.removeServerPatch(s, 'default')).length, 0);
+});
+
+test('normalizeServerUrl: 흔한 입력을 요청 가능한 주소로', () => {
+  const { normalizeServerUrl } = loadFrom(optionsSrc, ['normalizeServerUrl']);
+  assert.strictEqual(normalizeServerUrl(' 192.168.0.5:1234 '), 'http://192.168.0.5:1234');
+  assert.strictEqual(normalizeServerUrl('http://h:1/v1/'), 'http://h:1', '/v1은 요청할 때 붙으므로 중복 제거');
+  assert.strictEqual(normalizeServerUrl('https://h/proxy/'), 'https://h/proxy');
+  assert.strictEqual(normalizeServerUrl(''), '');
+});
+
+test('모델 목록: 이상한 응답에도 안전하고 기본 선택은 임베딩 모델을 피한다', () => {
+  const { parseModelIds, pickDefaultModel } = loadFrom(optionsSrc, ['parseModelIds', 'pickDefaultModel']);
+  assert.strictEqual(parseModelIds({ data: [{ id: 'a' }, null, {}, { id: 'b' }] }).join(), 'a,b');
+  assert.strictEqual(parseModelIds(null).length, 0);
+  assert.strictEqual(parseModelIds({ data: 'x' }).length, 0);
+  assert.strictEqual(pickDefaultModel(['text-embedding-nomic', 'qwen']), 'qwen');
+  assert.strictEqual(pickDefaultModel([]), '');
+});
+
+test('기본값 복원: 서버 정보는 건드리지 않고 나머지는 전부 되돌린다', () => {
+  const { resetPatch } = loadFrom(optionsSrc, ['resetPatch']);
+  const keep = new Function(optionsSrc.match(/const RESET_KEEP = \[[^\]]*\];/)[0] + '\nreturn RESET_KEEP;')();
+  const defaults = extractDefaults(optionsSrc);
+  const patch = resetPatch(defaults, keep);
+  for (const k of ['serverUrl', 'apiToken', 'model', 'servers', 'activeServerId']) {
+    assert.ok(!(k in patch), `${k}가 초기화되면 접속 정보를 잃는다`);
+  }
+  assert.strictEqual(Object.keys(patch).length, Object.keys(defaults).length - 5);
+  assert.ok('serverUrl' in defaults, '원본 기본값 객체를 변형하면 안 됨');
+});
+
+test('popup: 취소는 안내로, 실패는 에러로 표시', () => {
+  assert.ok(popupSrc.includes('if (message.cancelled) showNotice(message.message)'), '취소 분기');
+  assert.ok(extractFrom(popupSrc, 'showError').includes("classList.remove('notice')"),
+    '취소 뒤 진짜 에러가 회색 안내로 보이면 안 됨');
+});
+
+test('popup: 취소 버튼의 잠금이 idle 복귀 때 풀린다', () => {
+  const fn = extractFrom(popupSrc, 'resetToIdle');
+  assert.ok(fn.includes('btnCancel.disabled = false'),
+    '안 풀면 같은 팝업에서 두 번째 취소가 안 눌린다');
+});
+
+// ── 단축키 입력 ─────────────────────────────────────────
+
+test('단축키 입력: 조합키가 있어야 저장하고, 지우기·취소·이동 키를 구분한다', () => {
+  const { readShortcutKey, formatShortcut } = loadFrom(optionsSrc, ['shortcutFromEvent', 'readShortcutKey', 'formatShortcut'], {});
+  const press = (e) => readShortcutKey(e, ['Alt+KeyZ']);
+  assert.strictEqual(press({ altKey: true, code: 'KeyQ' }).save, 'Alt+KeyQ');
+  assert.strictEqual(press({ code: 'F6' }).save, 'F6', '기능 키는 단독 허용');
+  assert.ok(press({ code: 'KeyQ' }).error, '글자 단독은 읽다가 잘못 눌린다');
+  assert.ok(press({ shiftKey: true, code: 'KeyQ' }).error);
+  assert.ok(press({ altKey: true, code: 'KeyZ' }).error, '다른 동작과 겹침');
+  assert.strictEqual(press({ code: 'Backspace' }).save, '', '끄기');
+  assert.strictEqual(press({ code: 'Escape' }).blur, true);
+  assert.strictEqual(press({ code: 'Tab' }), null);
+  assert.strictEqual(press({ altKey: true, code: 'AltLeft' }), null);
+  assert.strictEqual(formatShortcut('Ctrl+Alt+Shift+Digit1'), '⌃⌥⇧1');
+  assert.strictEqual(formatShortcut(''), '');
 });
 
 // ── 실행 ─────────────────────────────────────────────────
