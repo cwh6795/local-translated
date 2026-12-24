@@ -48,7 +48,7 @@ popup/background 페이지는 확장 프로그램의 privileged origin에서 실
 src/            ← Xcode 변환기가 가리키는 곳. 이 안의 것만 앱 번들에 들어간다
   manifest.json  background.html  background.js  content.js  content.css
   icons/  options/  popup/
-docs/  test/  spike/           ← 배포물 아님
+docs/  test/  spike/  design/  ← 배포물 아님 (design/icons: 아이콘 시안 + 생성기)
 CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 ```
 
@@ -57,6 +57,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - **새 확장 파일은 반드시 `src/` 아래에** 만들 것. 루트에 만들면 번들에 안 들어가고, manifest가 선언만 하고 파일이 없는 상태가 된다(증상: content script 무응답)
 - **Xcode 프로젝트는 저장소에 두지 않는다** — 생성물이며 명령 한 줄로 재생성된다. 웹 자산을 복사가 아니라 **원본 경로로 참조**하므로 `src/`를 고치면 Run만으로 반영되지만, repo와 프로젝트 폴더가 같은 부모 아래 형제로 있어야 한다. 재생성 명령·빌드·설치·함정은 **`docs/xcode-build.md`** 참고
 - 테스트는 repo 루트에서 실행하며 소스를 `src/` 기준으로 읽는다(`cwd + '/src/background.js'` 등)
+- **아이콘은 손으로 고치지 말고 `swift design/icons/make-icons.swift`로 생성**할 것. 채택 색은 파일 상단 `applied`(현재 `blue-purple`)이고, 32px 이하는 가독성 때문에 별도 레이아웃이다. 나머지 색 시안은 `design/icons/`에 보관
 - `test-page.html`은 배포물이 아니므로 루트에 남는다 — http 서빙 경로는 그대로 `http://localhost:8765/test-page.html`
 
 ## 파일별 책임

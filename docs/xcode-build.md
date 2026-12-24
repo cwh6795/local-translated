@@ -82,9 +82,19 @@ ls ~/Library/Developer/Xcode/DerivedData/Local_Translate-*/Build/Products/Debug/
 
 변환기가 `src/`만 보므로 루트에 만들면 번들에 안 들어간다. manifest는 선언만 하고 파일은 없는 상태가 되며, 증상은 **content script 무응답**으로 나타난다(에러가 아니라 조용한 실패).
 
-**4. 앱 아이콘 경고는 무시해도 된다**
+**4. 앱 아이콘은 프로젝트를 재생성해야 바뀐다**
 
-`manifest.json`에 최상위 `icons` 키와 큰 사이즈(128+)가 없어 경고가 뜬다. 앱 아이콘이 기본값이 될 뿐 설치·동작에는 지장 없다.
+변환기가 `manifest.json`의 `icons`(최대 512px)로 앱 아이콘 세트를 **생성 시점에** 만든다. `src/icons/`를 바꾸고 Run만 하면 툴바 아이콘만 바뀌고 앱 아이콘은 옛것이 남는다.
+
+iOS용 1024px은 변환기가 그림을 줄여 흰 바탕에 얹으므로 홈 화면에서 흰 여백이 보인다. 프로젝트를 만든 직후 꽉 찬 버전으로 덮어쓸 것:
+
+```sh
+cp design/icons/ios-app-icon-1024.png "../lt-xcode-all/Local Translate/Shared (App)/Assets.xcassets/AppIcon.appiconset/universal-icon-1024@1x.png"
+```
+
+**5. `unable to find utility "safari-web-extension-converter"`**
+
+`xcode-select`가 Command Line Tools를 가리키는 상태다. 명령 앞에 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`를 붙이면 된다.
 
 ## 관련 문서
 

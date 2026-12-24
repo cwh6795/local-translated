@@ -3,6 +3,12 @@
   "name": "Local Translate - Korean",
   "version": "1.0.0",
   "description": "Translate web pages to Korean using a local LLM server — no cloud API needed",
+  "icons": {
+    "64": "icons/icon64.png",
+    "128": "icons/icon128.png",
+    "256": "icons/icon256.png",
+    "512": "icons/icon512.png"
+  },
   "permissions": [
     "activeTab",
     "storage"
