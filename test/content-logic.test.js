@@ -984,6 +984,31 @@ test('질문 버튼: 데스크톱은 늘 아이콘, 터치는 번역 버튼과 �
   assert.ok(run(false, false, false).removed);
 });
 
+test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는 숨기고, 누르면 그 질문을 보낸다', () => {
+  const sent = [];
+  const run = (over) => {
+    const presets = { dataset: {}, replaceChildren(...els) { this.els = els; } };
+    const { renderChatPresets } = load(['renderChatPresets', 'chatPresetList'], {
+      chatUi: { presets, input: { value: over.typed || '' } }, chatOpen: true, chatView: over.view || 'talk',
+      chatList: [{ id: 'c', url: over.url || 'here' }], chatCurrent: 'c', chatPageUrl: () => 'here',
+      settings: { chatPresets: 'presets' in over ? over.presets : ['요약해줘', ' '] },
+      chatButton: (cls, text, onPress) => ({ text, onPress }), sendQuestion: (q) => sent.push(q),
+    });
+    renderChatPresets();
+    return presets;
+  };
+  const shown = run({});
+  assert.strictEqual(shown.hidden, false);
+  assert.strictEqual(shown.els.map((e) => e.text).join('|'), '요약해줘');
+  shown.els[0].onPress();
+  assert.strictEqual(sent.join('|'), '요약해줘');
+  assert.strictEqual(run({ typed: '근' }).hidden, true);
+  assert.strictEqual(run({ view: 'list' }).hidden, true);
+  assert.strictEqual(run({ url: 'before' }).hidden, true);
+  assert.strictEqual(run({ presets: [] }).hidden, true);
+  assert.strictEqual(run({ presets: undefined }).hidden, true);
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

@@ -56,6 +56,7 @@ let settings = {
   pageButton: 'auto',
   selectionTranslate: true,
   chatButton: true,
+  chatPresets: ['세 줄로 요약해줘', '쉽게 설명해줘', '핵심 용어를 설명해줘'],
 };
 
 let originalMap = new Map();  // id → { node, originalText }
@@ -212,6 +213,7 @@ function setupSettingsSync() {
     settings = normalizeSettings({ ...settings, ...(changes.settings.newValue || {}) });
     renderProgress();
     renderPageButton();
+    renderChatPresets();
     if (settings.selectionTranslate === false) closeSelectionTranslate();
     if (settings.autoTranslate !== true) stopAuto('setting');
   });
@@ -1820,8 +1822,9 @@ function chatPageText() {
   return text.slice(0, CHAT_PAGE_MAX_CHARS);
 }
 
-function sendQuestion() {
-  const question = chatUi.input.value.trim();
+// preset: 미리 만들어 둔 질문. 없으면 입력한 글을 보낸다
+function sendQuestion(preset) {
+  const question = preset || chatUi.input.value.trim();
   if (!question || chatSending) return;
   chatSending = true;
   const message = { action: 'chat-ask', chatId: chatCurrent, question, quote: chatQuote ? chatQuote.text : '', around: chatQuote ? chatQuote.around : '' };
@@ -1829,7 +1832,7 @@ function sendQuestion() {
   sendToBackground(message).then((r) => {
     chatSending = false;
     if (!r) { chatUi.hint.textContent = '확장 프로그램이 응답하지 않습니다. 페이지를 새로 고쳐 주세요.'; return; }
-    chatUi.input.value = '';
+    if (!preset) chatUi.input.value = '';
     growChatInput();
     if (isTouchDevice()) chatUi.input.blur(); // 키보드를 내려 답이 보이게
     chatCurrent = r.chatId;
@@ -1930,7 +1933,7 @@ function buildChatUi() {
   ui.input = chatEl('textarea');
   ui.input.rows = 1;
   ui.input.setAttribute('aria-label', '질문');
-  ui.input.addEventListener('input', growChatInput);
+  ui.input.addEventListener('input', () => { growChatInput(); renderChatPresets(); });
   // iOS는 입력칸을 보이게 하려고 페이지를 스크롤한다 — 키보드가 내려가면 읽던 자리로 되돌린다
   ui.input.addEventListener('focus', () => { chatScrollY = window.scrollY; });
   ui.input.addEventListener('blur', () => {
@@ -1942,10 +1945,11 @@ function buildChatUi() {
     e.preventDefault();
     if (e.isTrusted) sendQuestion();
   });
-  ui.send = chatButton('send', '보내기', sendQuestion);
+  ui.send = chatButton('send', '보내기', () => sendQuestion());
   form.append(ui.input, ui.send);
   ui.hint = chatEl('div', 'hint');
-  ui.panel.append(head, ui.body, ui.elsewhere, ui.quote, form, ui.hint);
+  ui.presets = chatEl('div', 'presets');
+  ui.panel.append(head, ui.body, ui.elsewhere, ui.quote, ui.presets, form, ui.hint);
   ui.panel.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.isComposing) closeChat(); });
   root.append(ui.launcher, ui.panel);
   ui.answers = new Map(); // turnId → 답을 그린 요소
@@ -2017,6 +2021,7 @@ function renderChat() {
   if (chatQuote) chatUi.quoteText.textContent = chatQuote.text;
   chatUi.input.placeholder = chatQuote ? '선택한 글에 대해 물어보세요' : (elsewhere ? '이전 페이지에 대해 이어서 묻기' : '이 페이지에 대해 물어보세요');
   chatUi.hint.textContent = '';
+  renderChatPresets();
   fitChatToKeyboard();
 
   // 써지는 중인 답은 renderAnswer가 따로 갱신하므로 비교에서 뺀다
@@ -2032,6 +2037,24 @@ function renderChat() {
     ? '선택한 글과 그 앞뒤를 읽고 답합니다.' : '이 페이지의 글을 읽고 답합니다. 보내고 나면 창을 내리거나 다른 페이지로 가도 됩니다.')])));
   if (chat && !listing) chat.turns.forEach(renderAnswer);
   if (stick) chatUi.body.scrollTop = chatUi.body.scrollHeight;
+}
+
+function chatPresetList(value) {
+  return Array.isArray(value) ? value.filter((q) => typeof q === 'string' && q.trim() !== '') : [];
+}
+
+// 직접 쓰는 중에는 숨긴다. 이전 페이지의 대화를 보는 중에도 숨긴다 —
+// '요약해줘'가 지금 페이지가 아니라 이전 페이지에 대한 질문이 되기 때문
+function renderChatPresets() {
+  if (!chatUi || !chatOpen) return;
+  const chat = chatList.find((c) => c.id === chatCurrent);
+  const elsewhere = !!chat && chat.url !== chatPageUrl();
+  const list = chatPresetList(settings.chatPresets);
+  chatUi.presets.hidden = list.length === 0 || chatView === 'list' || elsewhere || chatUi.input.value !== '';
+  const drawn = JSON.stringify(list);
+  if (chatUi.presets.dataset.drawn === drawn) return; // 누르는 도중에 버튼이 바뀌지 않게
+  chatUi.presets.dataset.drawn = drawn;
+  chatUi.presets.replaceChildren(...list.map((q) => chatButton('preset', q, () => sendQuestion(q))));
 }
 
 function isChatAtBottom() {
@@ -2144,6 +2167,12 @@ button { border: 0; background: none; cursor: pointer; }
 .elsewhere { margin: 0 14px 8px; padding: 7px 10px; border-radius: 8px; background: var(--soft); color: var(--accent); font-size: 13px; font-weight: 600; }
 .quote-bar { display: flex; align-items: flex-start; gap: 4px; margin: 0 14px 8px; padding: 7px 4px 7px 10px; border-radius: 8px; background: var(--soft); }
 .quote-text { flex: 1; min-width: 0; }
+.presets { flex: none; display: flex; flex-wrap: wrap; gap: 6px; max-height: 92px; overflow-y: auto; margin: 0 14px 8px; }
+.preset {
+  max-width: 100%; padding: 5px 11px; border: 1px solid var(--line); border-radius: 15px; color: var(--accent);
+  font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.preset:hover { background: var(--soft); }
 .form { display: flex; align-items: flex-end; gap: 8px; padding: 0 14px; }
 textarea {
   flex: 1; min-width: 0; height: 38px; max-height: 120px; padding: 8px 11px; resize: none; border: 1px solid var(--line);
@@ -2159,6 +2188,8 @@ textarea:focus { outline: 2px solid var(--accent); }
   .launcher { height: 44px; border-radius: 22px; font-size: 15px; }
   .text { padding: 11px 10px; font-size: 15px; }
   .answer, .question { font-size: 16px; }
+  .presets { max-height: 104px; }
+  .preset { padding: 9px 14px; border-radius: 20px; font-size: 15px; }
   textarea { font-size: 16px; height: 44px; padding: 11px 12px; }
   .send { height: 44px; font-size: 16px; }
 }

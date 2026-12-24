@@ -110,6 +110,7 @@ body {
 
 .field input[type="text"],
 .field input[type="number"],
+.field textarea,
 .field select {
   width: 100%;
   max-width: 420px;
@@ -124,6 +125,7 @@ body {
 }
 
 .field input:focus,
+.field textarea:focus,
 .field select:focus {
   border-color: #4f46e5;
   box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12);
@@ -131,6 +133,12 @@ body {
 
 .field input[type="number"] {
   max-width: 160px;
+}
+
+.field textarea {
+  display: block;
+  line-height: 1.6;
+  resize: vertical;
 }
 
 /* 토큰 입력 + '표시' 토글을 한 줄에 — 토글은 UI 전용이라 설정으로 저장되지 않는다 */
@@ -361,6 +369,7 @@ body {
 @media (pointer: coarse), (max-width: 680px) {
   .field input[type="text"],
   .field input[type="number"],
+  .field textarea,
   .field select,
   .token-row input[type="password"],
   .token-row input[type="text"] {

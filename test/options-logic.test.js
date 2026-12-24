@@ -417,6 +417,19 @@ test('popup 모델 선택: 저장·목록 해석이 options와 같다', () => {
   }
 });
 
+test('lines 필드: 한 줄에 하나씩, 빈 줄·중복은 버리고 전부 지우면 빈 목록', () => {
+  const DEFAULT_SETTINGS = extractDefaults(optionsSrc);
+  const { readFieldValue, writeFieldValue } = loadFrom(optionsSrc, ['readFieldValue', 'writeFieldValue', 'readLines'], { DEFAULT_SETTINGS });
+  const field = { id: 'chatPresets', kind: 'lines' };
+  assert.strictEqual(readFieldValue(field, { value: ' 요약해줘 \n\n근거는?\n요약해줘\n' }).join('|'), '요약해줘|근거는?');
+  assert.strictEqual(readFieldValue(field, { value: ' \n' }).length, 0, '기본값으로 되살아나면 버튼을 없앨 수 없다');
+  const el = {};
+  writeFieldValue(field, el, []);
+  assert.strictEqual(el.value, '');
+  writeFieldValue(field, el, undefined);
+  assert.strictEqual(el.value, DEFAULT_SETTINGS.chatPresets.join('\n'));
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

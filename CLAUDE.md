@@ -194,6 +194,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 2026-12-24 추가. 페이지 전체나 선택한 글에 대해 묻는다. **대화는 페이지가 아니라 탭에 붙는다** — 질문을 맡기고 다른 링크로 가도 답을 계속 만들고, 옮겨 간 페이지에서 볼 수 있다. 창을 내리는 것은 취소가 아니며 취소는 `중지`뿐이다.
 
 - 여는 곳: 팝업 버튼, `⌥X`, 질문 버튼(`chatButton`: 데스크톱은 모든 페이지 오른쪽 아래 아이콘, 터치 기기는 페이지 버튼이 뜰 때 왼쪽 아래 `질문`), 글 선택 시 `질문하기`(`#lm-ask-button`), 선택 번역 말풍선. 창은 저절로 뜨지 않고 버튼 글자만 `답변 중…` → `답변 완료` → `대화`로 바뀐다
+- 미리 둔 질문(`chatPresets`, 문자열 배열)은 입력칸 위의 버튼이고 누르면 바로 보낸다. 직접 쓰는 중이거나 이전 페이지의 대화를 보는 중에는 숨긴다. 빈 배열은 '버튼 없음'이므로 기본값으로 되돌리지 말 것
 - 화면은 `#lm-chat`의 **closed Shadow DOM**(`CHAT_CSS`) — 사이트 CSS·스크립트와 서로 닿지 않는다. 입력 중인 키가 사이트 단축키나 우리 단축키를 건드리지 않게 `isChatHost`로 거른다
 - 진실의 원천은 background의 `chats`이고 storage(`chats`, 본문은 `chatPage:<id>`)에도 적는다. 개인정보 보호 창의 대화는 저장하지 않는다. 최대 20개
 - **답이 도는 중 background가 죽으면** 질문이 `waiting`으로 남고, 페이지가 보내는 다음 `chat-*` 메시지에서 다시 요청한다. 평소에는 background가 10초마다 `chat-nudge`를 보내고 페이지가 핑으로 답해 살려 둔다
@@ -322,6 +323,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
   pageButton: 'auto',        // 'auto'(터치 기기만) | 'on' | 'off' — 위 "페이지 버튼" 참고
   selectionTranslate: true,  // 글을 선택하면 번역 버튼 표시 — 위 "선택 번역" 참고
   chatButton: true,          // 페이지 구석의 질문 버튼 — 위 "질문하기" 참고
+  chatPresets: ['세 줄로 요약해줘', '쉽게 설명해줘', '핵심 용어를 설명해줘'], // 질문 창에 미리 두는 질문
   servers: [],               // 등록 서버 [{id, name, serverUrl, apiToken, model}] — 아래 "등록 서버 목록" 참고
   activeServerId: '',
 }
@@ -333,6 +335,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - **`'none'`도 항상 명시해서 보낸다** (`postChat`, 2026-12-24). 예전엔 번역 요청에서만 필드를 뺐는데, 그러면 reasoning 모델이 자기 기본값(예: muse-glimmer는 `xhigh`)으로 돈다. 이 값을 모르는 서버가 400을 주면 필드를 빼고 한 번 더 보낸다
 - **LM Studio는 `none`을 받고도 무시할 수 있다**(2026-12-24 실측): 끄기를 지원하는 inkling-2-mini도 계속 생각했고, muse-glimmer-1.5는 `low`~`xhigh`만 지원한다. `low`는 LM Studio에서도 통하므로 느리면 `low`를 권할 것. 모델별 허용값은 `GET /api/v1/models`의 `capabilities.reasoning.allowed_options`
 - **LM Studio는 이 필드를 안정적으로 지원 안 함** (공식 문서 미기재, gpt-oss 한정 지원도 API 값이 무시되고 UI 설정값이 우선되는 미해결 버그 있음 — `lmstudio-bug-tracker#988`). 지금 당장은 켜도 눈에 띄는 효과가 없을 수 있음. vLLM/Ollama로 백엔드를 바꾸면 그때부터 제대로 작동하는 "미래 배선"으로 넣어둔 것.
+- **Qwen4-35B(llama.cpp, IQ4_XS)는 한국어에 중국어·영어를 섞는다**(2026-12-24, 조건마다 6번씩). `none`에서 질문하기 6/6·페이지 번역 4/6, `low`에서 4/6·1/6. 온도 0과 영어로 쓴 "한글로만" 지시는 뚜렷한 효과가 없었다. `none`은 llama.cpp에서 실제로 생각을 끈다
 - Gemma 4는 아예 다른 메커니즘(`<|think|>` 토큰을 system 프롬프트 맨 앞에 직접 삽입 — JSON 파라미터 아님)이라 `reasoning_effort`로 커버 안 됨. 아직 미구현.
 - **`apiToken`은 `Authorization: Bearer <토큰>` 고정** (2026-07-26 추가). 헤더 조립은 `buildApiHeaders(settings)` 한 곳 — `background.js`(번역·필터·브리프 3개 fetch)와 `popup.js`·`options.js`(연결 확인 `GET /v1/models`)에 같은 형태로 중복 존재(모듈 시스템 없음). **토큰이 비면 헤더 키 자체를 안 붙인다** — 빈 Bearer가 나가면 토큰을 안 쓰는 로컬 서버가 401로 거절할 수 있어서. 기본값 `''`이므로 기존 로컬 사용은 요청 바이트까지 완전히 동일. 연결 확인에도 반드시 같은 헤더를 실을 것(빠지면 인증 서버가 멀쩡한데 팝업에 "연결 실패"로 뜸). 헤더 이름을 설정으로 빼는 안(`x-api-key` 등)은 설정 개수·"Bearer를 내가 써야 하나" 혼란 때문에 채택 안 함 — OpenAI 호환 엔드포인트(vLLM `--api-key`, Ollama, LiteLLM, OpenRouter)는 전부 Bearer라 실익이 없었음. **토큰은 `chrome.storage.local`에 평문 저장**된다(확장에 별도 보안 저장소가 없음). 옵션 UI는 `type="password"` + '표시' 토글이고, 그 토글은 화면 표시 전용이라 `FIELDS`에 없고 저장도 안 됨. 요청 로그(`console.log(JSON.stringify(body))`)는 body만 찍으므로 헤더는 안 새지만, **로그에 헤더를 추가하면 토큰이 콘솔에 남는다**
 
@@ -394,7 +397,7 @@ translationState = {
 
 ## 알려진 이슈 / 미해결
 
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 57개, `test/background-logic.test.js` 120개, `test/options-logic.test.js` 33개, 총 255개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 58개, `test/background-logic.test.js` 120개, `test/options-logic.test.js` 34개, 총 257개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**

@@ -33,6 +33,7 @@ const DEFAULT_SETTINGS = {
   pageButton: 'auto',           // 'auto'(터치 기기만) | 'on' | 'off'
   selectionTranslate: true,  // 글을 선택하면 번역 버튼을 띄운다 (content가 소비)
   chatButton: true,          // 페이지 구석의 질문 버튼 (content가 소비)
+  chatPresets: ['세 줄로 요약해줘', '쉽게 설명해줘', '핵심 용어를 설명해줘'], // 질문 창에 미리 두는 질문 (content가 소비)
   servers: [],               // 등록 서버 [{id, name, serverUrl, apiToken, model}] — serverList() 참고
   activeServerId: '',
 };
@@ -60,6 +61,7 @@ const FIELDS = [
   { id: 'progressStyle', kind: 'select' },
   { id: 'pageButton', kind: 'select' },
   { id: 'chatButton', kind: 'bool' },
+  { id: 'chatPresets', kind: 'lines' },
 ];
 
 // 서버마다 따로 갖는 값 — 저장 시 등록 목록의 해당 서버에도 함께 쓴다
@@ -158,13 +160,24 @@ function writeSettings(patch, done) {
 // 클램프는 소비 시점의 effectiveMaxConcurrent/effectiveMaxSegmentChars가 담당)
 function readFieldValue(field, el) {
   if (field.kind === 'bool') return el.checked;
+  if (field.kind === 'lines') return readLines(el.value); // 전부 지우면 빈 목록 — 기본값으로 되돌리지 않는다
   if (field.kind === 'int') return parseInt(el.value, 10) || (field.min || 0);
   if (field.kind === 'url') return normalizeServerUrl(el.value) || DEFAULT_SETTINGS[field.id];
   if (field.kind === 'text') return el.value.trim() || DEFAULT_SETTINGS[field.id];
   return el.value || DEFAULT_SETTINGS[field.id];
 }
 
+// 한 줄에 하나씩. 빈 줄과 같은 줄은 버린다
+function readLines(text) {
+  const lines = text.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+  return lines.filter((line, i) => lines.indexOf(line) === i);
+}
+
 function writeFieldValue(field, el, value) {
+  if (field.kind === 'lines') {
+    el.value = (Array.isArray(value) ? value : DEFAULT_SETTINGS[field.id]).join('\n');
+    return;
+  }
   if (field.kind === 'bool') {
     el.checked = value !== false;
     return;
