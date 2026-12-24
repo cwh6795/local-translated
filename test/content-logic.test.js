@@ -1019,10 +1019,40 @@ test('질문하기: 버튼 글자', () => {
   assert.strictEqual(chatLauncherLabel([], false), '');
 });
 
-test('질문하기: 답의 마크다운은 굵은 글씨와 목록만 남긴다', () => {
-  const { answerParts } = load(['answerParts']);
-  const parts = answerParts('## 제목\n- **달**은 `x`\n* 둘');
-  assert.strictEqual(parts.map((p) => (p.bold ? `[${p.text}]` : p.text)).join(''), '제목\n• [달]은 x\n• 둘');
+test('질문하기: 답의 마크다운을 블록으로 나눈다', () => {
+  const { markdownBlocks } = load(['markdownBlocks', 'tableCells']);
+  const same = (text, expected) => assert.strictEqual(JSON.stringify(markdownBlocks(text)), JSON.stringify(expected), text);
+  same('## 제목\n첫 줄\n둘째 줄\n\n다음 문단', [
+    { type: 'heading', level: 2, text: '제목' }, { type: 'text', text: '첫 줄\n둘째 줄' }, { type: 'text', text: '다음 문단' }]);
+  same('1. 하나\n\n   설명\n   - 안쪽\n2. 둘\n\n끝', [
+    { type: 'item', depth: 0, mark: '1.', text: '하나\n설명' }, { type: 'item', depth: 1, mark: '•', text: '안쪽' },
+    { type: 'item', depth: 0, mark: '2.', text: '둘' }, { type: 'text', text: '끝' }]);
+  same('| 가 | 나 |\n|---|:-:|\n| 1 | a\\|b |\n뒤', [{ type: 'table', rows: [['가', '나'], ['1', 'a|b']] }, { type: 'text', text: '뒤' }]);
+  same('> 인용\n> - 둘\n---', [
+    { type: 'quote', blocks: [{ type: 'text', text: '인용' }, { type: 'item', depth: 0, mark: '•', text: '둘' }] }, { type: 'rule' }]);
+  // 코드 안의 기호는 그대로 두고, 아직 닫히지 않은 코드도 받는다
+  same('```js\n# a\n\n- b\n```\n글', [{ type: 'code', text: '# a\n\n- b' }, { type: 'text', text: '글' }]);
+  same('```\nx = 1', [{ type: 'code', text: 'x = 1' }]);
+  same('**굵게** 시작\n#해시태그 | 표 아님', [{ type: 'text', text: '**굵게** 시작\n#해시태그 | 표 아님' }]);
+});
+
+test('질문하기: 써지는 중인 굵은 글씨는 미리 닫는다', () => {
+  const { closeBold } = load(['closeBold']);
+  assert.strictEqual(closeBold('- **가**\n- 나는 **다 '), '- **가**\n- 나는 **다**');
+  assert.strictEqual(closeBold('**가*'), '**가**');
+  assert.strictEqual(closeBold('**가**'), '**가**');
+  assert.strictEqual(closeBold('- **'), '- ');
+  assert.strictEqual(closeBold('**가** 나'), '**가** 나');
+});
+
+test('질문하기: 줄 안의 서식을 읽고, 주소와 사진은 글로만 남긴다', () => {
+  const { markdownInline } = load(['markdownInline']);
+  const show = (text) => markdownInline(text).map((p) => (p.style ? `[${p.style}:${p.text}]` : p.text)).join('');
+  assert.strictEqual(show('**"달"**은 `a*b*c` *참* ~~옛~~'), '[bold:"달"]은 [code:a*b*c] [italic:참] [strike:옛]');
+  assert.strictEqual(show('**굵은 `코드`와 *기울임***'), '[bold:굵은 ][bold code:코드][bold:와 ][bold italic:기울임]');
+  assert.strictEqual(show('2*3*4, a * b * c, snake_case_name, **안 닫힘'), '2*3*4, a * b * c, snake_case_name, **안 닫힘');
+  assert.strictEqual(show('\\*별\\* 가<br>나 <b>태그</b>'), '*별* 가\n나 <b>태그</b>');
+  assert.strictEqual(show('[문서](https://a.b/c) ![그림](https://a.b/x.png?q=1)'), '문서 (https://a.b/c) 그림 (https://a.b/x.png?q=1)');
 });
 
 test('질문 버튼: 데스크톱은 늘 아이콘, 터치는 번역 버튼과 함께, 끄면 숨긴다', () => {

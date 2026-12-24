@@ -2037,10 +2037,142 @@ function phaseText(turn) {
   return turn.phase === 'writing' ? '' : '차례를 기다리는 중…';
 }
 
-// 모델이 마크다운을 섞어 쓴다. 굵은 글씨와 목록만 살리고 나머지 기호는 지운다
-function answerParts(text) {
-  const plain = text.replace(/^#{1,6}\s+/gm, '').replace(/^(\s*)[-*]\s+/gm, '$1• ').replace(/^```.*$/gm, '').replace(/`([^`\n]+)`/g, '$1');
-  return plain.split(/\*\*([^*\n]+)\*\*/).map((part, i) => ({ text: part, bold: i % 2 === 1 })).filter((p) => p.text);
+// 답의 마크다운을 블록 목록으로 나눈다. 화면에 필요한 만큼만 읽는 작은 해석기이고,
+// 아직 써지는 중인 글(닫히지 않은 코드 블록, 반만 온 표)도 그대로 받는다
+function markdownBlocks(text) {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const blocks = [];
+  let indents = []; // 목록의 들여쓰기 단계
+  let last = null; // 다음 줄을 이어 붙일 문단이나 목록 항목
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) {
+      if (last && last.type === 'text') last = null;
+      continue;
+    }
+    const fence = line.match(/^(\s*)(`{3,}|~{3,})[^`]*$/);
+    if (fence) {
+      const code = [];
+      const isEnd = (l) => l.trim().startsWith(fence[2]) && !l.trim().replace(/[`~]/g, '');
+      while (++i < lines.length && !isEnd(lines[i])) code.push(lines[i].startsWith(fence[1]) ? lines[i].slice(fence[1].length) : lines[i]);
+      blocks.push({ type: 'code', text: code.join('\n') });
+      last = null;
+      continue;
+    }
+    const heading = line.match(/^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/);
+    const rule = /^\s*(?:-(?:\s*-){2,}|\*(?:\s*\*){2,}|_(?:\s*_){2,})\s*$/.test(line);
+    const quote = /^\s*>/.test(line);
+    const table = line.includes('|') && (lines[i + 1] || '').includes('|') && /^[\s|:-]*-[\s|:-]*$/.test(lines[i + 1]);
+    const item = line.match(/^(\s*)([-*+•]|\d{1,3}[.)])\s+(.*)$/);
+    if (heading || rule || quote || table) {
+      indents = [];
+      last = null;
+      if (heading) blocks.push({ type: 'heading', level: heading[1].length, text: heading[2] });
+      else if (rule) blocks.push({ type: 'rule' });
+      else if (quote) {
+        const inner = [];
+        for (; i < lines.length && /^\s*>/.test(lines[i]); i++) inner.push(lines[i].replace(/^\s*>\s?/, ''));
+        i--;
+        blocks.push({ type: 'quote', blocks: markdownBlocks(inner.join('\n')) });
+      } else {
+        const rows = [tableCells(line)];
+        for (i += 2; i < lines.length && lines[i].includes('|'); i++) rows.push(tableCells(lines[i]));
+        i--;
+        blocks.push({ type: 'table', rows });
+      }
+    } else if (item) {
+      const indent = item[1].replace(/\t/g, '    ').length;
+      indents = indents.filter((n) => n < indent).concat(indent);
+      last = { type: 'item', depth: indents.length - 1, mark: /\d/.test(item[2]) ? item[2] : '•', text: item[3] };
+      blocks.push(last);
+    } else if (last && (last.type === 'text' || /^\s/.test(line) || lines[i - 1].trim())) {
+      last.text += '\n' + line.trim();
+    } else {
+      indents = [];
+      last = { type: 'text', text: line.trim() };
+      blocks.push(last);
+    }
+  }
+  return blocks;
+}
+
+// 써지는 중인 마지막 줄의 굵은 글씨는 닫는 기호가 오기 전이라 **가 그대로 보인다 — 미리 닫는다
+function closeBold(text) {
+  const open = text.replace(/\*+$/, '');
+  const line = open.slice(open.lastIndexOf('\n') + 1);
+  return line.split('**').length % 2 ? open : `${open.trimEnd()}**`;
+}
+
+function tableCells(line) {
+  const cells = line.trim().replace(/^\|/, '').replace(/\\\|/g, '\u0000').replace(/\|$/, '').split('|');
+  return cells.map((cell) => cell.replace(/\u0000/g, '|').trim());
+}
+
+// 줄 안의 서식. 주소는 누를 수 없는 글로만 보여주고 사진은 불러오지 않는다 —
+// 페이지에 숨은 지시가 답에 주소를 끼워 넣어 내용을 빼돌리는 길을 막는다
+function markdownInline(text, style = '') {
+  const parts = [];
+  const add = (t, s) => {
+    const prev = parts[parts.length - 1];
+    if (prev && prev.style === s) prev.text += t;
+    else if (t) parts.push({ text: t, style: s });
+  };
+  const pattern = /\\([\\`*_~|#[\]])|`([^`\n]+)`|\*\*(?!\s)((?:[^*]|\*(?!\*)|\*(?=\*\*(?!\*)))+?)\*\*(?!\*)|~~(?!\s)([^~]+)~~|\*(?![\s*])([^*\n]*[^*\s])\*|!?\[([^\]\n]*)\]\((https?:[^\s)]+)[^)\n]*\)|<br\s*\/?>/gi;
+  let at = 0;
+  for (let m = pattern.exec(text); m; m = pattern.exec(text)) {
+    add(text.slice(at, m.index), style);
+    at = pattern.lastIndex;
+    const nest = (t, name) => markdownInline(t, `${style} ${name}`.trim()).forEach((p) => add(p.text, p.style));
+    if (m[1]) add(m[1], style);
+    else if (m[2]) add(m[2], `${style} code`.trim());
+    else if (m[3]) nest(m[3], 'bold');
+    else if (m[4]) nest(m[4], 'strike');
+    else if (m[5]) {
+      // 2*3*4 같은 곱셈은 기울임이 아니다
+      if (/\w/.test(text[m.index - 1] || '') || /\w/.test(text[at] || '')) add(m[0], style);
+      else nest(m[5], 'italic');
+    } else if (m[7]) add(m[6] && m[6] !== m[7] ? `${m[6]} (${m[7]})` : m[7], style);
+    else add('\n', style);
+  }
+  add(text.slice(at), style);
+  return parts;
+}
+
+function answerInline(el, text) {
+  el.append(...markdownInline(text).map((p) => (p.style ? chatEl('span', p.style, p.text) : document.createTextNode(p.text))));
+  return el;
+}
+
+function answerBlock(block) {
+  if (block.type === 'code') {
+    const pre = chatEl('pre', '');
+    pre.append(chatEl('code', '', block.text));
+    return pre;
+  }
+  if (block.type === 'rule') return chatEl('hr', '');
+  if (block.type === 'heading') return answerInline(chatEl(block.level <= 2 ? 'h3' : 'h4', ''), block.text);
+  if (block.type === 'quote') {
+    const quote = chatEl('blockquote', '');
+    quote.append(...block.blocks.map(answerBlock));
+    return quote;
+  }
+  if (block.type === 'table') {
+    const scroller = chatEl('div', 'table');
+    const table = chatEl('table', '');
+    block.rows.forEach((cells, i) => {
+      const row = chatEl('tr', '');
+      row.append(...cells.map((cell) => answerInline(chatEl(i ? 'td' : 'th', ''), cell)));
+      table.append(row);
+    });
+    scroller.append(table);
+    return scroller;
+  }
+  const el = chatEl('div', block.type === 'item' ? 'li' : 'p');
+  if (block.type === 'item') {
+    el.style.setProperty('--depth', Math.min(block.depth, 4));
+    el.append(chatEl('span', 'mark', block.mark), ' ');
+  }
+  return answerInline(el, block.text);
 }
 
 function chatEl(tag, className, text) {
@@ -2300,7 +2432,7 @@ function chatTurn(turn) {
     if (note) foot.append(chatEl('span', turn.state === 'error' ? 'failed' : '', note));
     if (turn.state !== 'done') foot.append(chatButton('text', '다시 묻기', act('chat-retry')));
   }
-  chatUi.answers.set(turn.id, { answer, phase: foot.querySelector('.phase'), shown: null });
+  chatUi.answers.set(turn.id, { answer, phase: foot.querySelector('.phase'), shown: null, blocks: [] });
   return el;
 }
 
@@ -2311,7 +2443,14 @@ function renderAnswer(turn) {
   if (view.shown === turn.answer) return;
   const stick = isChatAtBottom();
   view.shown = turn.answer;
-  view.answer.replaceChildren(...answerParts(turn.answer).map((p) => (p.bold ? chatEl('b', '', p.text) : document.createTextNode(p.text))));
+  // 써지는 동안 앞의 블록은 그대로 둔다 — 다시 그리면 표를 옆으로 밀어 둔 자리와 선택한 글이 풀린다
+  const blocks = markdownBlocks(turn.state === 'waiting' ? closeBold(turn.answer) : turn.answer);
+  const keys = blocks.map((b) => JSON.stringify(b));
+  let same = 0;
+  while (same < keys.length && keys[same] === view.blocks[same]) same++;
+  while (view.answer.childNodes.length > same) view.answer.lastChild.remove();
+  view.answer.append(...blocks.slice(same).map(answerBlock));
+  view.blocks = keys;
   if (stick) chatUi.body.scrollTop = chatUi.body.scrollHeight;
 }
 
@@ -2376,6 +2515,28 @@ button { border: 0; background: none; cursor: pointer; }
 .question-quote { margin-bottom: 4px; }
 .answer { margin-top: 10px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .answer:empty { display: none; }
+.answer > *, blockquote > * { margin: 10px 0 0; }
+.answer > :first-child, blockquote > :first-child { margin-top: 0; }
+.answer h3, .answer h4 { font-size: 1.15em; font-weight: 700; line-height: 1.4; }
+.answer h4 { font-size: 1em; }
+.answer > * + h3, .answer > * + h4 { margin-top: 18px; }
+.answer h3 + *, .answer h4 + * { margin-top: 6px; }
+.answer .li { padding-left: calc(1.5em + var(--depth, 0) * 1.3em); text-indent: -1.5em; }
+.answer .li + .li { margin-top: 5px; }
+.mark { display: inline-block; min-width: 1.15em; text-indent: 0; color: var(--dim); }
+.bold { font-weight: 700; }
+.italic { font-style: italic; }
+.strike { text-decoration: line-through; }
+.answer .code, pre { font-family: ui-monospace, Menlo, monospace; font-size: .88em; background: var(--soft); }
+.answer .code { padding: 1px 5px; border-radius: 5px; }
+pre { padding: 10px 12px; border-radius: 9px; overflow-x: auto; white-space: pre; overflow-wrap: normal; }
+pre code { font: inherit; }
+blockquote { padding-left: 11px; border-left: 3px solid var(--line); color: var(--dim); }
+.answer hr { height: 1px; margin: 16px 0 6px; border: 0; background: var(--line); }
+.table { overflow-x: auto; }
+table { border-collapse: collapse; font-size: .93em; line-height: 1.45; }
+th, td { min-width: 5em; max-width: 16em; padding: 6px 9px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { background: var(--soft); font-weight: 600; }
 .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 6px; color: var(--dim); font-size: 13px; }
 .foot .text { color: var(--accent); }
 .failed { color: var(--bad); overflow-wrap: anywhere; }
