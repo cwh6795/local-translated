@@ -726,6 +726,43 @@ test('자동 번역: 문장이 온전한 블록까지 올라가고, 제외 영�
   assert.ok(roots.length === 1 && roots[0] === body);
 });
 
+test('자동 번역: 키보드로 스크롤하는 것은 페이지 이동의 신호가 아니다', () => {
+  const clickedAt = (event) => {
+    const auto = { lastActivityAt: 0, lastClickAt: 0 };
+    const { onAutoActivity } = load(['onAutoActivity'], {
+      auto, AUTO: { IDLE_MS: 9e15 }, scheduleAutoScan() {}, scheduleAutoFlush() {}, document: {},
+    });
+    onAutoActivity(event);
+    return auto.lastClickAt > 0;
+  };
+  assert.strictEqual(clickedAt({ type: 'keydown', key: ' ' }), false);
+  assert.strictEqual(clickedAt({ type: 'keydown', key: 'ArrowDown' }), false);
+  assert.strictEqual(clickedAt({ type: 'keydown', key: 'Enter' }), true, '링크에서 Enter');
+  assert.strictEqual(clickedAt({ type: 'click' }), true);
+});
+
+test('자동 번역: 번역해 둔 페이지에서 설정을 켜면 바로 시작한다', () => {
+  const run = (before, after, translated, manualRunning) => {
+    const did = [];
+    let onChanged;
+    const noop = () => {};
+    const { setupSettingsSync } = load(['setupSettingsSync'], {
+      chrome: { storage: { onChanged: { addListener: (f) => { onChanged = f; } } } },
+      settings: { autoTranslate: before }, normalizeSettings: (s) => s, manualRunning, hasTranslation: () => translated,
+      renderProgress: noop, renderPageButton: noop, renderChatPresets: noop, hideImageButton: noop, renderAutoNote: noop,
+      closeSelectionTranslate: noop, startAuto: () => did.push('start'), stopAuto: () => did.push('stop'),
+    });
+    setupSettingsSync();
+    onChanged({ settings: { newValue: { autoTranslate: after } } }, 'local');
+    return did.join();
+  };
+  assert.strictEqual(run(false, true, true, false), 'start');
+  assert.strictEqual(run(false, true, false, false), '', '번역하지 않은 페이지');
+  assert.strictEqual(run(false, true, true, true), '', '번역 중이면 끝난 뒤에 켜진다');
+  assert.strictEqual(run(true, true, true, false), '', '다른 설정을 바꿨을 때');
+  assert.strictEqual(run(true, false, true, false), 'stop');
+});
+
 test('자동 번역: 서버 실패가 연속 2번이면 끄고, 성공하면 다시 센다', () => {
   const mk = () => {
     const env = { stopped: null, unitMap: new Map([['u', {}]]), auto: { failures: 0, queue: new Set(), inFlight: null } };

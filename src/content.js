@@ -213,6 +213,7 @@ function setupSettingsSync() {
   if (!chrome.storage || !chrome.storage.onChanged) return;
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes.settings) return;
+    const wasAuto = settings.autoTranslate === true;
     settings = normalizeSettings({ ...settings, ...(changes.settings.newValue || {}) });
     renderProgress();
     renderPageButton();
@@ -221,6 +222,7 @@ function setupSettingsSync() {
     renderAutoNote();
     if (settings.selectionTranslate === false) closeSelectionTranslate();
     if (settings.autoTranslate !== true) stopAuto('setting');
+    else if (!wasAuto && !manualRunning && hasTranslation()) startAuto(); // 이미 번역해 둔 페이지에서 켰다
   });
 }
 
@@ -2598,7 +2600,8 @@ function onAutoActivity(event) {
   const now = Date.now();
   const wasIdle = now - auto.lastActivityAt > AUTO.IDLE_MS;
   auto.lastActivityAt = now;
-  if (event.type === 'click' || event.type === 'keydown') auto.lastClickAt = now;
+  // 키보드는 Enter만 — 스페이스·화살표로 스크롤할 때 주소를 바꾸는 사이트를 페이지 이동으로 보면 안 된다
+  if (event.type === 'click' || event.key === 'Enter') auto.lastClickAt = now;
   // 접힌 글 펼치기는 노드 추가 없이 스타일만 바뀌는 경우가 많아 클릭 뒤엔 전체를 훑는다
   if (event.type === 'click') scheduleAutoScan(document.body);
   if (wasIdle) scheduleAutoFlush();
