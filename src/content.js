@@ -2116,9 +2116,7 @@ function chatIcon() {
 function renderChatLauncher() {
   const isTouch = isTouchDevice();
   const hasPageButton = !!document.getElementById(PAGE_BUTTON_ID);
-  // 터치 기기는 화면이 좁으므로 번역 버튼이 뜨는 페이지에만 함께 띄운다
-  const offerNew = settings.chatButton !== false && (!isTouch || hasPageButton);
-  const label = chatLauncherLabel(chatList, offerNew);
+  const label = chatLauncherLabel(chatList, settings.chatButton !== false);
   withoutObserving(() => {
     if (!label && !chatOpen) { if (chatUi) chatUi.host.remove(); return; }
     if (!chatUi) chatUi = buildChatUi();

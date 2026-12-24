@@ -980,7 +980,9 @@ test('질문 버튼: 데스크톱은 늘 아이콘, 터치는 번역 버튼과 �
   assert.strictEqual(mac.title, '이 페이지에 질문하기 (⌥X)');
   assert.strictEqual(mac.away, false, '스크롤해도 숨지 않는다');
   assert.strictEqual(run(true, true, true).text, '질문');
-  assert.ok(run(true, false, true).removed);
+  assert.strictEqual(run(true, false, true).text, '질문', '한국어 페이지처럼 번역 버튼이 없어도 뜬다');
+  assert.strictEqual(run(true, false, true).away, true, '아래로 스크롤하면 숨는다');
+  assert.ok(run(true, false, false).removed);
   assert.ok(run(false, false, false).removed);
 });
 
