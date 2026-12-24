@@ -874,6 +874,11 @@ function splitLongText(text, maxLenOverride) {
   return parts;
 }
 
+// 번역은 앞뒤 공백을 떼고 요청하므로, 원문에 있던 공백을 되돌려야 옆의 링크·굵은 글씨와 붙지 않는다
+function keepEdgeSpaces(original, translated) {
+  return original.match(/^\s*/)[0] + translated.trim() + original.match(/\s*$/)[0];
+}
+
 // ── DOM 주입 ─────────────────────────────────────────────
 
 function injectTranslations(translations) {
@@ -914,7 +919,7 @@ function injectTranslations(translations) {
     }
 
     try {
-      node.textContent = translation;
+      node.textContent = keepEdgeSpaces(node.textContent, translation);
       translatedNodes.add(node);
       injected++;
     } catch (err) {
@@ -924,7 +929,7 @@ function injectTranslations(translations) {
 
   pendingSplits.forEach((pending, node) => {
     try {
-      node.textContent = reassembleParts(pending.parts, pending.translated);
+      node.textContent = keepEdgeSpaces(node.textContent, reassembleParts(pending.parts, pending.translated));
       translatedNodes.add(node);
       injected++;
     } catch (err) {

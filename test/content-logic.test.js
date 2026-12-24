@@ -175,7 +175,7 @@ test('injectTranslations: 분할된 노드는 모든 조각의 번역이 반영�
   const originalMap = new Map();
   const translatedNodes = new WeakSet();
   const fns = load(
-    ['splitLongText', 'injectTranslations'],
+    ['splitLongText', 'keepEdgeSpaces', 'injectTranslations'],
     { CONFIG: { MAX_TEXT_LENGTH: MAX }, console: silentConsole, Node: NodeStub, originalMap, translatedNodes },
     ['reassembleParts', 'markTranslated']
   );
@@ -202,7 +202,7 @@ test('injectTranslations: 분할 노드 일부 조각 번역 누락 시 해당 �
   const originalMap = new Map();
   const translatedNodes = new WeakSet();
   const fns = load(
-    ['splitLongText', 'injectTranslations'],
+    ['splitLongText', 'keepEdgeSpaces', 'injectTranslations'],
     { CONFIG: { MAX_TEXT_LENGTH: MAX }, console: silentConsole, Node: NodeStub, originalMap, translatedNodes },
     ['reassembleParts', 'markTranslated']
   );
@@ -225,7 +225,7 @@ test('injectTranslations: 분할 없는 일반 노드는 textContent가 번역�
   const originalMap = new Map();
   const translatedNodes = new WeakSet();
   const fns = load(
-    ['injectTranslations'],
+    ['keepEdgeSpaces', 'injectTranslations'],
     { console: silentConsole, Node: NodeStub, originalMap, translatedNodes },
     ['reassembleParts', 'markTranslated']
   );
@@ -242,7 +242,7 @@ test('원문 ↔ 번역: 분할된 노드도 전체가 원문으로 돌아가고
   const originalMap = new Map();
   const translatedNodes = new WeakSet();
   const fns = load(
-    ['splitLongText', 'injectTranslations', 'reassembleParts', 'originalOf', 'hideNodeTranslations', 'showNodeTranslations'],
+    ['splitLongText', 'keepEdgeSpaces', 'injectTranslations', 'reassembleParts', 'originalOf', 'hideNodeTranslations', 'showNodeTranslations'],
     { CONFIG: { MAX_TEXT_LENGTH: MAX }, console: silentConsole, Node: NodeStub, originalMap, translatedNodes }
   );
   const fullText = 'A'.repeat(1600) + '\n\n' + 'B'.repeat(1600);
@@ -306,11 +306,23 @@ test('단축키: 글을 쓰는 중, 꾹 누름, 페이지가 만든 가짜 입�
 
 // ── 재번역 방지: WeakSet 기반 노드 실체 기록 ─────────────
 
+test('injectTranslations: 원문 앞뒤 공백을 지켜 옆의 링크와 붙지 않게 함', () => {
+  const originalMap = new Map();
+  const nodes = ['The ', 'Moon', '\n  pulls on the ocean'].map((textContent) => ({ textContent, isConnected: true, nodeType: 3 }));
+  nodes.forEach((node, i) => originalMap.set(`n${i}`, { node, originalText: node.textContent.trim(), originalFull: node.textContent }));
+  const fns = load(
+    ['keepEdgeSpaces', 'injectTranslations'],
+    { originalMap, translatedNodes: new WeakSet(), console: { log() {}, warn() {}, error() {} } },
+  );
+  fns.injectTranslations(['그', '달', ' 바다를 끌어당긴다 '].map((translation, i) => ({ id: `n${i}`, translation })));
+  assert.strictEqual(nodes.map((n) => n.textContent).join('|'), '그 |달|\n  바다를 끌어당긴다');
+});
+
 test('injectTranslations: 번역된 노드는 translatedNodes(WeakSet)에 기록되고 DOM에는 흔적을 남기지 않음', () => {
   const originalMap = new Map();
   const translatedNodes = new WeakSet();
   const fns = load(
-    ['injectTranslations'],
+    ['keepEdgeSpaces', 'injectTranslations'],
     { console: silentConsole, Node: NodeStub, originalMap, translatedNodes },
     ['reassembleParts', 'markTranslated']
   );
@@ -328,7 +340,7 @@ test('injectTranslations: 분할 노드도 재조립 시 WeakSet에 기록됨', 
   const originalMap = new Map();
   const translatedNodes = new WeakSet();
   const fns = load(
-    ['splitLongText', 'injectTranslations'],
+    ['splitLongText', 'keepEdgeSpaces', 'injectTranslations'],
     { CONFIG: { MAX_TEXT_LENGTH: MAX }, console: silentConsole, Node: NodeStub, originalMap, translatedNodes },
     ['reassembleParts', 'markTranslated']
   );
