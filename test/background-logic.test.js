@@ -848,7 +848,7 @@ test('배선: LLM 서버로 나가는 모든 fetch가 buildApiHeaders를 씀', (
   assert.strictEqual(src.split('await postChat(').length - 1, 4);
   assert.strictEqual((src.match(/(=>|await|return) fetch\(/g) || []).length, 3, 'postChat, 모델 정보 조회, 사진 받기 말고 다른 요청이 있으면 안 됨');
   assert.ok(extract('modelInfo').includes('headers: buildApiHeaders(config)'));
-  assert.ok(!extract('loadPageImage').includes('buildApiHeaders'), '사진 서버에 API 토큰을 보내면 안 됨');
+  assert.ok(!extract('openImageBlob').includes('buildApiHeaders'), '사진 서버에 API 토큰을 보내면 안 됨');
 });
 
 test('모델 정보: LM Studio·vLLM·llama.cpp가 각자 알려주는 값을 모두 읽는다', () => {

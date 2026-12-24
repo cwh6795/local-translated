@@ -1686,7 +1686,7 @@ async function loadChatImages(chat, turn, signal) {
       images[url] = chatImages.get(url);
     } catch (err) {
       if (signal.aborted) throw err;
-      if (url === turn.image) throw new Error('사진을 가져오지 못했습니다.');
+      if (url === turn.image) throw new Error(`사진을 가져오지 못했습니다. (${err.message})`);
     }
   }
   while (chatImages.size > 8) chatImages.delete(chatImages.keys().next().value);
@@ -1697,27 +1697,56 @@ async function loadChatImages(chat, turn, signal) {
 // 모델이 모르는 형식(WebP, AVIF, SVG)도 있으므로 JPEG로 바꿔 보낸다
 async function loadPageImage(url, signal) {
   if (!/^(https?:|data:image\/)/i.test(url)) throw new Error('지원하지 않는 주소');
+  const reasons = [];
+  // Safari에서 되는 것이 형식과 사이트마다 달라 차례로 시도한다
+  for (const open of [openImageBlob, openImageUrl]) {
+    try {
+      return drawJpeg(await open(url, signal));
+    } catch (err) {
+      if (signal.aborted) throw err;
+      reasons.push(err.message || err.name);
+    }
+  }
+  throw new Error(reasons.join(' / '));
+}
+
+async function openImageBlob(url, signal) {
   const response = await fetch(url, { signal });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const objectUrl = URL.createObjectURL(await response.blob());
+  const blob = await response.blob();
   try {
-    const img = new Image();
-    img.src = objectUrl;
-    await img.decode();
-    const width = img.naturalWidth || 800; // 크기를 적지 않은 SVG
-    const height = img.naturalHeight || 600;
-    const scale = Math.min(1, CHAT_IMAGE_MAX_PX / Math.max(width, height));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(width * scale));
-    canvas.height = Math.max(1, Math.round(height * scale));
-    const pen = canvas.getContext('2d');
-    pen.fillStyle = '#fff'; // 투명한 곳이 검게 나오지 않게
-    pen.fillRect(0, 0, canvas.width, canvas.height);
-    pen.drawImage(img, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.88);
-  } finally {
-    URL.revokeObjectURL(objectUrl);
+    return await createImageBitmap(blob);
+  } catch (err) { // SVG는 여기서 거절된다
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      return await openImageUrl(objectUrl);
+    } catch (e) {
+      throw new Error(`${blob.type || '형식 모름'} ${blob.size}바이트를 열지 못함`);
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
   }
+}
+
+async function openImageUrl(url) {
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  return img;
+}
+
+function drawJpeg(source) {
+  const width = source.naturalWidth || source.width || 800; // 크기를 적지 않은 SVG
+  const height = source.naturalHeight || source.height || 600;
+  const scale = Math.min(1, CHAT_IMAGE_MAX_PX / Math.max(width, height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const pen = canvas.getContext('2d');
+  pen.fillStyle = '#fff'; // 투명한 곳이 검게 나오지 않게
+  pen.fillRect(0, 0, canvas.width, canvas.height);
+  pen.drawImage(source, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.88);
 }
 
 function readChatPage(chat) {
