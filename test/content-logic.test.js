@@ -731,7 +731,7 @@ test('자동 번역: 서버 실패가 연속 2번이면 끄고, 성공하면 다
     const env = { stopped: null, unitMap: new Map([['u', {}]]), auto: { failures: 0, queue: new Set(), inFlight: null } };
     const { finish } = new Function('AUTO', 'env', `
       let auto = env.auto; const unitMap = env.unitMap;
-      const clearTimeout = () => {}, stopSessionKeepalive = () => {}, pruneUndoRecords = () => {}, scheduleAutoFlush = () => {};
+      const clearTimeout = () => {}, stopSessionKeepalive = () => {}, renderAutoNote = () => {}, pruneUndoRecords = () => {}, scheduleAutoFlush = () => {};
       const stopAuto = (r) => { env.stopped = r; };
       ${extract('finishAutoBatch')}
       return { finish: (ok) => { const b = { ids: ['u'] }; auto.inFlight = b; finishAutoBatch(b, { ok }); } };`)({ MAX_FAILURES: 2 }, env);
@@ -976,11 +976,11 @@ test('질문 버튼: 데스크톱은 늘 아이콘, 터치는 번역 버튼과 �
       querySelector: () => null, replaceChildren: () => { launcher.textContent = 'ICON'; }, setAttribute() {},
       classList: { toggle: (name, value) => { on[name] = value; } },
     };
-    const ui = { launcher, panel: {}, host: { isConnected: true, remove: () => { on.removed = true; } } };
+    const ui = { launcher, panel: { hidden: true }, host: { isConnected: true, remove: () => { on.removed = true; } } };
     const { renderChatLauncher } = load(['renderChatLauncher', 'shortcutText', 'chatLauncherLabel', 'isChatBusy'], {
       settings: { chatButton, shortcutChat: 'Alt+KeyX' }, isTouchDevice: () => isTouch, PAGE_BUTTON_ID: 'b',
       document: { getElementById: () => (hasPageButton ? {} : null) }, chatList: [], chatOpen: false, chatUi: ui,
-      pageButtonHidden: true, withoutObserving: (fn) => fn(), chatIcon: () => ({}), buildChatUi: () => ui,
+      pageButtonHidden: true, showChatPanel: () => {}, withoutObserving: (fn) => fn(), chatIcon: () => ({}), buildChatUi: () => ui,
     });
     renderChatLauncher();
     return { ...on, text: launcher.textContent, title: launcher.title };
@@ -994,6 +994,43 @@ test('질문 버튼: 데스크톱은 늘 아이콘, 터치는 번역 버튼과 �
   assert.strictEqual(run(true, false, true).away, true, '아래로 스크롤하면 숨는다');
   assert.ok(run(true, false, false).removed);
   assert.ok(run(false, false, false).removed);
+});
+
+test('질문 창: 내려가는 애니메이션이 끝난 뒤에 숨기고, 그 사이 다시 열면 숨기지 않는다', () => {
+  const on = new Set();
+  const panel = { hidden: false, classList: { add: (c) => on.add(c), remove: (c) => on.delete(c), contains: (c) => on.has(c) } };
+  const timers = [];
+  const show = new Function('chatUi', 'setTimeout', `
+    let chatOpen; const CHAT_CLOSE_MS = 200, renderChatLauncher = () => {};
+    ${extract('showChatPanel')}
+    return (open) => { chatOpen = open; showChatPanel(); };`)({ panel }, (fn) => timers.push(fn));
+  show(false); show(false);
+  assert.strictEqual(timers.length, 1, '다시 그려도 한 번만 닫는다');
+  assert.ok(!panel.hidden && on.has('closing'));
+  show(true);
+  timers.pop()();
+  assert.ok(!panel.hidden && !on.has('closing'), '닫히는 중에 다시 열었다');
+  show(false);
+  timers.pop()();
+  assert.ok(panel.hidden && !on.has('closing'));
+});
+
+test('자동 번역 표시: 요청 중에만, 진행률 표시를 껐으면 띄우지 않는다', () => {
+  const run = (auto, progressStyle, existing) => {
+    const seen = [];
+    const el = { setAttribute() {}, classList: { toggle: (c, value) => seen.push(value) } };
+    const { renderAutoNote } = load(['renderAutoNote'], {
+      auto, settings: { progressStyle }, AUTO_NOTE_ID: 'n', autoNoteTimer: null, clearTimeout() {}, setTimeout: (fn) => fn(),
+      withoutObserving: (fn) => fn(), document: { getElementById: () => (existing ? el : null), createElement: () => el, body: { appendChild() {} } },
+    });
+    renderAutoNote();
+    return seen.join();
+  };
+  assert.strictEqual(run({ inFlight: {} }, 'bar', false), 'true');
+  assert.strictEqual(run({ inFlight: null }, 'bar', false), '', '할 일이 없으면 만들지도 않는다');
+  assert.strictEqual(run({ inFlight: null }, 'bar', true), 'false');
+  assert.strictEqual(run(null, 'bar', true), 'false', '자동 번역이 꺼짐');
+  assert.strictEqual(run({ inFlight: {} }, 'none', false), '');
 });
 
 test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는 숨기고, 누르면 그 질문을 보낸다', () => {

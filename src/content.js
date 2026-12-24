@@ -218,6 +218,7 @@ function setupSettingsSync() {
     renderPageButton();
     renderChatPresets();
     if (settings.imageButton === false) hideImageButton();
+    renderAutoNote();
     if (settings.selectionTranslate === false) closeSelectionTranslate();
     if (settings.autoTranslate !== true) stopAuto('setting');
   });
@@ -1163,7 +1164,7 @@ function renderPageButton() {
       document.body.appendChild(el);
     }
     el.textContent = pageButtonLabel(manualRunning, translated, showingOriginal, pageButtonPending !== null);
-    el.classList.toggle('lm-hidden', pageButtonHidden && !manualRunning);
+    el.classList.toggle('lm-hidden', pageButtonHidden);
   });
   renderChatLauncher();
 }
@@ -1788,7 +1789,8 @@ function openChat(mode, quote) {
   const last = chatUi.body.lastElementChild;
   if (last) chatUi.body.scrollTop += last.getBoundingClientRect().top - chatUi.body.getBoundingClientRect().top - 14;
   // 터치 기기에서 답을 보러 열었는데 키보드가 올라오면 화면을 가린다
-  if (mode === 'ask' || !isTouchDevice()) chatUi.input.focus();
+  // (올라오는 중이라 입력칸이 화면 밖에 있다 — 그대로 두면 브라우저가 페이지를 스크롤한다)
+  if (mode === 'ask' || !isTouchDevice()) chatUi.input.focus({ preventScroll: true });
 }
 
 function pickChat(list, mode, url) {
@@ -1802,6 +1804,7 @@ function closeChat() {
   chatOpen = false;
   clearTimeout(chatDeleteArmed);
   chatDeleteArmed = null;
+  if (chatUi) chatUi.input.blur(); // 창이 내려가는 동안 키보드가 남지 않게
   renderChat();
 }
 
@@ -2062,6 +2065,7 @@ function buildChatUi() {
   });
 
   ui.panel = chatEl('div', 'panel');
+  ui.panel.hidden = true;
   ui.panel.setAttribute('role', 'dialog');
   ui.panel.setAttribute('aria-label', '질문하기');
   const head = chatEl('div', 'head');
@@ -2139,12 +2143,31 @@ function chatIcon() {
   return svg;
 }
 
+// 닫을 때는 내려가는 애니메이션이 끝난 뒤에 숨긴다. 열 때는 hidden이 풀리면 CSS가 알아서 돈다
+const CHAT_CLOSE_MS = 200; // .panel.closing의 시간과 같게
+function showChatPanel() {
+  const { panel } = chatUi;
+  if (chatOpen) {
+    panel.classList.remove('closing');
+    panel.hidden = false;
+    return;
+  }
+  if (panel.hidden || panel.classList.contains('closing')) return;
+  panel.classList.add('closing');
+  setTimeout(() => {
+    if (chatOpen) return;
+    panel.classList.remove('closing');
+    panel.hidden = true;
+    renderChatLauncher();
+  }, CHAT_CLOSE_MS);
+}
+
 function renderChatLauncher() {
   const isTouch = isTouchDevice();
   const hasPageButton = !!document.getElementById(PAGE_BUTTON_ID);
   const label = chatLauncherLabel(chatList, settings.chatButton !== false);
   withoutObserving(() => {
-    if (!label && !chatOpen) { if (chatUi) chatUi.host.remove(); return; }
+    if (!label && !chatOpen && (!chatUi || chatUi.panel.hidden)) { if (chatUi) chatUi.host.remove(); return; }
     if (!chatUi) chatUi = buildChatUi();
     if (!chatUi.host.isConnected) document.body.appendChild(chatUi.host);
     const idle = label === '질문' || label === '대화';
@@ -2159,7 +2182,7 @@ function renderChatLauncher() {
     chatUi.launcher.classList.toggle('raised', hasPageButton); // 번역 버튼과 같은 구석을 쓸 때 (CSS가 데스크톱에만 적용)
     chatUi.launcher.classList.toggle('ready', label === '답변 완료');
     chatUi.launcher.classList.toggle('away', isTouch && pageButtonHidden && idle);
-    chatUi.panel.hidden = !chatOpen;
+    showChatPanel();
   });
 }
 
@@ -2309,7 +2332,11 @@ button { border: 0; background: none; cursor: pointer; }
   right: 16px; bottom: 16px; width: 400px; max-width: calc(100vw - 32px); height: min(600px, calc(100vh - 32px));
   display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: 14px;
   background: var(--bg); color: var(--fg); box-shadow: 0 8px 40px rgba(0,0,0,.28);
+  --away: translateY(14px) scale(.98); --fade: 0; animation: panel-in .24s cubic-bezier(.2,.8,.2,1);
 }
+.panel.closing { animation: panel-out .2s ease-in forwards; pointer-events: none; }
+@keyframes panel-in { from { opacity: var(--fade); transform: var(--away); } }
+@keyframes panel-out { to { opacity: var(--fade); transform: var(--away); } }
 .head { display: flex; align-items: center; gap: 4px; padding: 8px; border-bottom: 1px solid var(--line); }
 .title { flex: 1; min-width: 0; padding: 0 6px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .text { flex: none; padding: 5px 8px; border-radius: 7px; color: var(--dim); font-size: 13px; white-space: nowrap; }
@@ -2372,7 +2399,12 @@ textarea:focus { outline: 2px solid var(--accent); }
     left: 0; right: 0; bottom: var(--covered, 0px); width: auto; max-width: none;
     height: min(75vh, calc(var(--room, 100vh) - 12px)); border-width: 1px 0 0; border-radius: 16px 16px 0 0;
     padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 4px);
+    --away: translateY(100%); --fade: 1; animation-duration: .28s;
   }
+  .panel.closing { animation-duration: .2s; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .panel, .panel.closing { --away: none; --fade: 0; animation-duration: .12s; }
 }
 `;
 
@@ -2531,6 +2563,7 @@ function stopAuto(reason) {
   const a = auto;
   auto = null;
   autoStopReason = reason;
+  renderAutoNote();
   a.mutations.disconnect();
   a.visibility.disconnect();
   clearTimeout(a.scanTimer);
@@ -2779,6 +2812,7 @@ function sendAutoBatch(ids) {
   const spots = new Set(ids.map((id) => unitMap.get(id).spot));
   const batch = { ids, timer: setTimeout(() => finishAutoBatch(batch, { ok: false }), AUTO.RESULT_TIMEOUT_MS) };
   a.inFlight = batch;
+  renderAutoNote();
   ids.forEach((id) => a.queue.delete(id));
   spots.forEach((el) => a.pendingSince.delete(el));
   startSessionKeepalive();
@@ -2794,16 +2828,40 @@ function sendAutoBatch(ids) {
     // 수동 번역이 도는 중 — 큐에 되돌리고 나중에
     clearTimeout(batch.timer);
     a.inFlight = null;
+    renderAutoNote();
     stopSessionKeepalive();
     ids.forEach((id) => a.queue.add(id));
     scheduleAutoFlush(AUTO.RETRY_MS);
   });
 }
 
+// 자동 번역 중이라는 작은 표시. 금방 끝나면 띄우지 않고, 묶음이 이어지는 동안에는 깜빡이지 않게 늦게 내린다
+const AUTO_NOTE_ID = 'lm-auto-note';
+let autoNoteTimer = null;
+function renderAutoNote() {
+  const busy = !!(auto && auto.inFlight) && settings.progressStyle !== 'none';
+  clearTimeout(autoNoteTimer);
+  if (!busy && !document.getElementById(AUTO_NOTE_ID)) return;
+  autoNoteTimer = setTimeout(() => withoutObserving(() => {
+    let el = document.getElementById(AUTO_NOTE_ID);
+    if (!el) {
+      if (!busy) return;
+      el = document.createElement('div');
+      el.id = AUTO_NOTE_ID;
+      el.setAttribute('translate', 'no');
+      el.textContent = '새 글 번역 중';
+      document.body.appendChild(el);
+      void el.offsetWidth; // 처음에도 서서히 나타나도록 숨은 상태를 먼저 그린다
+    }
+    el.classList.toggle('lm-visible', busy);
+  }), busy ? 500 : 900);
+}
+
 function finishAutoBatch(batch, result) {
   if (!auto || !batch || auto.inFlight !== batch) return;
   clearTimeout(batch.timer);
   auto.inFlight = null;
+  renderAutoNote();
   stopSessionKeepalive();
   if (result.ok) {
     auto.failures = 0;
