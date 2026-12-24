@@ -199,6 +199,7 @@ function createSession(tabId) {
   const session = {
     abortController: new AbortController(),
     cancelled: false,
+    discarded: false, // 탭 닫힘/페이지 이동으로 문서가 사라짐 (cleanupTab)
     progress: { percent: 0, text: '' },
     startedAt: Date.now(), // 완료 시 소요시간 표시용 — 사용자가 버튼 누르고 기다린 전체 시간 기준
   };
@@ -258,6 +259,10 @@ function combineSignals(signals) {
 // 유령 상태 3원천: 탭 닫힘 / 페이지 이동(새 문서 = content 상태 소멸) / background 재기동
 
 function cleanupTab(tabId) {
+  // 사용자 취소와 달리 번역된 문서 자체가 사라짐 — 뒤늦게 끝나는 세션이
+  // 아래에서 지운 엔트리를 done으로 되살리지 못하게 표시해 둔다
+  const session = sessions.get(tabId);
+  if (session) session.discarded = true;
   cancelSession(tabId); // 진행 중이면 abort(cancelled=true) — handleStartTranslate의 finally가 sessions.delete
   updateContextCache((cache) => { delete cache[tabId]; return cache; });
   updateTranslationState((state) => { delete state[tabId]; return state; });
@@ -534,6 +539,11 @@ async function handleStartTranslate(tabId, incomingSettings) {
       }
     }
 
+    // 마지막 요청이 끝난 뒤 문서가 사라지면 abort할 fetch가 없어 여기까지 온다 — 취소로 처리
+    if (session.discarded) {
+      throw Object.assign(new Error('문서가 사라져 번역 중단'), { name: 'AbortError' });
+    }
+
     // 8. 완료 — done 기록 (소요시간까지 storage에 남겨 팝업 재오픈 시에도 복원)
     const elapsedSec = Math.max(1, Math.round((Date.now() - session.startedAt) / 1000));
     await updateTranslationState((state) => {
@@ -553,7 +563,8 @@ async function handleStartTranslate(tabId, incomingSettings) {
     const isUserCancel = err.name === 'AbortError' && session.cancelled;
     // 부분 적용된 게 있으면 엔트리를 지우지 않고 done으로 남긴다 — 지우면 팝업이
     // Undo를 숨겨 반쯤 번역된 페이지를 되돌릴 방법이 없어진다
-    const undoable = appliedCount > 0;
+    // (단, 문서 자체가 사라졌으면 되돌릴 것도 없으므로 제외)
+    const undoable = appliedCount > 0 && !session.discarded;
     const partialElapsedSec = Math.max(1, Math.round((Date.now() - session.startedAt) / 1000));
     await updateTranslationState((state) => {
       if (undoable) {

@@ -490,7 +490,7 @@ cancel-translate({tabId}) → cancelSession(tabId)
     → "번역이 취소되었습니다." 메시지 → popup (tabId 포함)
 ```
 
-탭 닫힘(`onRemoved`)·페이지 이동(`onUpdated` loading)도 `cleanupTab()` → `cancelSession()` 경유로 동일하게 처리됨 (retry 없이 즉시 종료).
+탭 닫힘(`onRemoved`)·페이지 이동(`onUpdated` loading)도 `cleanupTab()` → `cancelSession()` 경유로 동일하게 처리됨 (retry 없이 즉시 종료). 단 `session.discarded`로 표시해, 부분 적용분이 있어도 `done` 엔트리를 남기지 않음 (되돌릴 문서가 사라졌으므로).
 
 ### Safari 구버전 호환
 

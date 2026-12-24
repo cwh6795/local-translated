@@ -965,6 +965,84 @@ test('배선: hideProgress가 finally에 있어 모든 종료 경로를 덮는�
     'finally 밖이면 조기 return 시 진행률 바가 남고 content의 세션 핑도 안 멈춘다');
 });
 
+// handleStartTranslate를 실제로 돌리는 동기 하니스 — 러너가 동기라 async/await를 벗기고
+// 즉시 실행되는 가짜 Promise를 주입한다. duringTranslate는 첫 그룹이 주입된 뒤에 불린다
+function runSessionWith(duringTranslate) {
+  const syncPromise = (value) => ({
+    then(fn) { return syncPromise(fn(value)); },
+    catch() { return this; },
+  });
+  const box = { state: {}, messages: [] };
+  const sessions = new Map();
+  const updateTranslationState = (mutate) => { box.state = mutate({ ...box.state }); };
+  const names = ['createSession', 'cancelSession', 'cleanupTab', 'handleStartTranslate'];
+  const injected = {
+    sessions,
+    updateTranslationState,
+    updateContextCache: () => {},
+    AbortController: function () { this.signal = {}; this.abort = () => {}; },
+    Promise: { resolve: () => syncPromise() },
+    console: { log() {}, error() {} },
+    settings: {},
+    loadSettings: () => {},
+    normalizeSettings: (s) => ({ ...s, filterEnabled: false }),
+    llmSemaphore: { setLimit() {} },
+    effectiveMaxConcurrent: () => 1,
+    reportProgress: () => {},
+    classifyExtractedNodes: () => 'ok',
+    buildContextBlock: () => null,
+    detectLanguage: () => 'en',
+    dedupeUnits: (units) => ({ reps: units, groups: new Map() }),
+    fanOutTranslations: () => {},
+    formatDoneText: () => 'done',
+    translateItems: (reps, s, lang, session, tabId, silent, ctx, onGroup) => {
+      onGroup([{ id: 'u1', translated: '번역' }]);
+      duringTranslate(fns, tabId);
+      return new Map([['u1', '번역']]);
+    },
+    chrome: {
+      runtime: { sendMessage: (m) => { box.messages.push(m); } },
+      tabs: {
+        sendMessage: (tabId, m) => {
+          if (m.action === 'extract-units') return [{ id: 'u1', text: 'Hello' }];
+          return { catch: () => (m.action === 'inject-units' ? [{ id: 'u1', status: 'ok' }] : undefined) };
+        },
+      },
+    },
+  };
+  const body = names.map(extract).join('\n').replace(/\bawait /g, '').replace(/\basync /g, '')
+    + '\nreturn { ' + names.join(', ') + ' };';
+  const keys = Object.keys(injected);
+  const fns = new Function(...keys, body)(...keys.map((k) => injected[k]));
+  fns.handleStartTranslate(7, {});
+  return { ...box, sessions };
+}
+
+function throwAbort() {
+  throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+}
+
+test('부분 적용 후 페이지 이동/탭 닫힘: 정리된 엔트리를 done으로 되살리지 않는다', () => {
+  const r = runSessionWith((fns, tabId) => { fns.cleanupTab(tabId); throwAbort(); });
+  assert.strictEqual(r.state[7], undefined, '새 문서에는 번역이 없으므로 done이 남으면 안 됨');
+  assert.strictEqual(r.messages[0].action, 'error');
+  assert.strictEqual(r.messages[0].undoable, false, '되돌릴 DOM이 이미 사라짐');
+  assert.strictEqual(r.sessions.size, 0, '세션 정리');
+});
+
+test('마지막 요청이 끝난 뒤 페이지 이동: 정상 완료 경로도 done을 쓰지 않는다', () => {
+  const r = runSessionWith((fns, tabId) => { fns.cleanupTab(tabId); });
+  assert.strictEqual(r.state[7], undefined, 'abort할 fetch가 없어도 done이 남으면 안 됨');
+  assert.ok(!r.messages.some((m) => m.action === 'done'), 'done 메시지도 안 나감');
+});
+
+test('부분 적용 후 사용자 취소: done과 undoable은 그대로 유지된다', () => {
+  const r = runSessionWith((fns, tabId) => { fns.cancelSession(tabId); throwAbort(); });
+  assert.strictEqual(r.state[7].status, 'done');
+  assert.strictEqual(r.state[7].segments, 1);
+  assert.strictEqual(r.messages[0].undoable, true);
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;
