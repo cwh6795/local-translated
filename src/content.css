@@ -162,6 +162,12 @@
   -webkit-user-select: none;
 }
 
+#lm-translate-notice.lm-failed {
+  background: rgba(168, 28, 28, 0.96);
+  font-size: 15px;
+  font-weight: 600;
+}
+
 /* ── 자동 번역 중 표시 — 읽는 데 방해되지 않게 작고 흐리게 ───────────── */
 
 #lm-auto-note {

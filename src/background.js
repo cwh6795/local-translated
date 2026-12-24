@@ -12,6 +12,7 @@
 const CONFIG = {
   API_TIMEOUT: 120000, // 120초 (대형 모델 대응)
   API_RETRIES: 1,
+  SERVER_CHECK_MS: 8000,
 };
 
 // ── 상태 ─────────────────────────────────────────────────
@@ -519,6 +520,8 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
       return;
     }
 
+    await checkServer(mergedSettings, session, tabId);
+
     // 2. 필터링: 번역 불필요 단위 제거 (LLM YES/NO)
     let translateUnits = units;
     if (mergedSettings.filterEnabled !== false) {
@@ -647,7 +650,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
       reportError(tabId, session, { message: '번역이 취소되었습니다.', undoable, cancelled: true });
     } else {
       console.error(`[LM Translate Background] Translation failed, sending error to popup: ${err.message}`);
-      reportError(tabId, session, { message: `번역 실패: ${err.message}`, undoable });
+      reportError(tabId, session, { message: `번역 실패: ${err.message}`, undoable, failed: true });
     }
   } finally {
     sessions.delete(tabId);
@@ -661,10 +664,35 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
   }
 }
 
+// 서버가 꺼져 있으면 전처리·분석·번역이 차례로 재시도하느라 한참 뒤에야 실패한다 — 먼저 물어본다.
+// 추론 요청이 아니라서 llmSemaphore를 거치지 않는다.
+// 응답이 늦기만 한 것은 실패로 보지 않는다 — 추론하는 동안 다른 요청에 답하지 못하는 서버가 있다
+async function checkServer(settings, session, tabId) {
+  const url = settings.serverUrl.replace(/\/$/, '');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CONFIG.SERVER_CHECK_MS);
+  try {
+    await fetch(`${url}/v1/models`, {
+      headers: buildApiHeaders(settings),
+      signal: combineSignals([controller.signal, session.abortController.signal]),
+    });
+  } catch (err) {
+    if (session.cancelled) throw Object.assign(new Error('취소'), { name: 'AbortError' });
+    if (!controller.signal.aborted) throw new Error(`LLM 서버에 연결할 수 없습니다 (${url})`);
+    if (session.notifyPage) {
+      chrome.tabs.sendMessage(tabId, {
+        action: 'show-notice', message: `LLM 서버가 아직 응답하지 않습니다 (${url}). 계속 기다립니다.`, failed: true,
+      }).catch(() => {});
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function reportError(tabId, session, payload) {
   chrome.runtime.sendMessage({ action: 'error', tabId, ...payload });
   if (session.notifyPage) {
-    chrome.tabs.sendMessage(tabId, { action: 'show-notice', message: payload.message }).catch(() => {});
+    chrome.tabs.sendMessage(tabId, { action: 'show-notice', message: payload.message, failed: !!payload.failed }).catch(() => {});
   }
 }
 

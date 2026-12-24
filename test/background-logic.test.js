@@ -843,10 +843,10 @@ test('buildApiHeaders: 토큰이 있으면 Bearer, 없으면 헤더 자체를 �
 test('배선: LLM 서버로 나가는 모든 fetch가 buildApiHeaders를 씀', () => {
   const literal = (src.match(/headers: \{ 'Content-Type': 'application\/json' \}/g) || []).length;
   assert.strictEqual(literal, 0, '헤더 리터럴이 남아있으면 그 요청만 인증 없이 나감');
-  assert.strictEqual((src.match(/headers: buildApiHeaders\(settings\)/g) || []).length, 1,
-    'postChat 한 곳 — 번역·필터·브리프가 전부 이걸 거친다 (누락 시 그 단계만 401)');
+  assert.strictEqual((src.match(/headers: buildApiHeaders\(settings\)/g) || []).length, 2,
+    'postChat과 checkServer — 번역·필터·브리프가 전부 postChat을 거친다 (누락 시 그 단계만 401)');
   assert.strictEqual(src.split('await postChat(').length - 1, 4);
-  assert.strictEqual((src.match(/(=>|await|return) fetch\(/g) || []).length, 3, 'postChat, 모델 정보 조회, 사진 받기 말고 다른 요청이 있으면 안 됨');
+  assert.strictEqual((src.match(/(=>|await|return) fetch\(/g) || []).length, 4, 'postChat, 서버 확인, 모델 정보 조회, 사진 받기 말고 다른 요청이 있으면 안 됨');
   assert.ok(extract('modelInfo').includes('headers: buildApiHeaders(config)'));
   assert.ok(!extract('openImageBlob').includes('buildApiHeaders'), '사진 서버에 API 토큰을 보내면 안 됨');
 });
@@ -1027,7 +1027,7 @@ function runSessionWith(duringTranslate, { state = {}, stored = {}, units = [{ i
     effectiveMaxConcurrent: () => 1,
     reportProgress: () => {},
     classifyExtractedNodes: (u) => (u.length ? 'ok' : 'empty'),
-    buildContextBlock: () => null,
+    checkServer: () => {}, buildContextBlock: () => null,
     detectLanguage: () => 'en',
     dedupeUnits: (units) => ({ reps: units, groups: new Map() }),
     fanOutTranslations: () => {},
@@ -1176,6 +1176,33 @@ test('단축키로 시작한 번역의 실패는 페이지에도 알린다', () 
   assert.ok(runSessionWith(fail, { notifyPage: true }).tabMessages.includes('show-notice'));
   assert.ok(!runSessionWith(fail).tabMessages.includes('show-notice'), '팝업에서 시작하면 팝업에만');
   assert.ok(!runSessionWith(() => {}, { notifyPage: true }).tabMessages.includes('show-notice'), '성공은 화면으로 보인다');
+});
+
+test('서버 확인: 닿지 않으면 바로 실패, 늦으면 알리고 계속, 취소는 취소로', () => {
+  const run = (fetchError, { timedOut = false, cancelled = false, notifyPage = true } = {}) => {
+    const out = { sent: [], error: null };
+    const checkServer = new Function('env', `
+      const { chrome, fetch, setTimeout } = env;
+      const clearTimeout = () => {}, buildApiHeaders = () => ({}), combineSignals = () => null, CONFIG = { SERVER_CHECK_MS: 1 };
+      class AbortController { constructor() { this.signal = { aborted: false }; } abort() { this.signal.aborted = true; } }
+      ${extract('checkServer').replace(/^async /, '').replace(/await /g, '')}
+      return checkServer;`)({
+      chrome: { tabs: { sendMessage: (id, m) => { out.sent.push(m.message); return { catch() {} }; } } },
+      fetch: () => { if (fetchError) throw fetchError; return { ok: false, status: 404 }; },
+      setTimeout: (fn) => { if (timedOut) fn(); },
+    });
+    try {
+      checkServer({ serverUrl: 'http://pc:1/' }, { cancelled, notifyPage, abortController: { signal: null } }, 7);
+    } catch (err) { out.error = err; }
+    return out;
+  };
+  assert.strictEqual(run(null).error, null, '404라도 답했으면 살아 있는 서버');
+  assert.ok(run(new Error('Load failed')).error.message.includes('http://pc:1'), '어느 주소인지 알려준다');
+  const slow = run(new Error('aborted'), { timedOut: true });
+  assert.strictEqual(slow.error, null, '추론 중이라 늦는 서버일 수 있다');
+  assert.strictEqual(slow.sent.length, 1);
+  assert.strictEqual(run(new Error('aborted'), { timedOut: true, notifyPage: false }).sent.length, 0);
+  assert.strictEqual(run(new Error('aborted'), { cancelled: true }).error.name, 'AbortError');
 });
 
 // ── 그룹 실패 허용 ───────────────────────────────────────

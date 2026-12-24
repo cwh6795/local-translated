@@ -1225,7 +1225,7 @@ function setupPageButton() {
 
 // 단축키·페이지 버튼으로 시작·취소한 번역의 안내 — 팝업이 닫혀 있어 보여줄 곳이 페이지뿐이다
 let noticeTimer = null;
-function showPageNotice(text) {
+function showPageNotice(text, failed) {
   withoutObserving(() => {
     let el = document.getElementById('lm-translate-notice');
     if (!el) {
@@ -1236,12 +1236,13 @@ function showPageNotice(text) {
       document.body.appendChild(el);
     }
     el.textContent = text;
+    el.classList.toggle('lm-failed', !!failed);
   });
   clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => withoutObserving(() => {
     const el = document.getElementById('lm-translate-notice');
     if (el) el.remove();
-  }), 4000);
+  }), failed ? 12000 : 4000);
 }
 
 // ── 선택 번역 ────────────────────────────────────────────
@@ -2880,6 +2881,7 @@ function finishAutoBatch(batch, result) {
   auto.failures++;
   if (auto.failures >= AUTO.MAX_FAILURES) {
     stopAuto('server');
+    showPageNotice('서버 응답이 계속 실패해 자동 번역을 껐습니다', true);
     return;
   }
   batch.ids.forEach((id) => { if (unitMap.has(id)) auto.queue.add(id); });
@@ -3032,7 +3034,7 @@ function setupMessageHandler() {
         return false;
 
       case 'show-notice':
-        showPageNotice(message.message);
+        showPageNotice(message.message, message.failed);
         sendResponse({ ok: true });
         return false;
 

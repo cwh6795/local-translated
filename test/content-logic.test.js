@@ -768,7 +768,7 @@ test('자동 번역: 서버 실패가 연속 2번이면 끄고, 성공하면 다
     const env = { stopped: null, unitMap: new Map([['u', {}]]), auto: { failures: 0, queue: new Set(), inFlight: null } };
     const { finish } = new Function('AUTO', 'env', `
       let auto = env.auto; const unitMap = env.unitMap;
-      const clearTimeout = () => {}, stopSessionKeepalive = () => {}, renderAutoNote = () => {}, pruneUndoRecords = () => {}, scheduleAutoFlush = () => {};
+      const clearTimeout = () => {}, stopSessionKeepalive = () => {}, renderAutoNote = () => {}, showPageNotice = (text) => { env.notice = text; }, pruneUndoRecords = () => {}, scheduleAutoFlush = () => {};
       const stopAuto = (r) => { env.stopped = r; };
       ${extract('finishAutoBatch')}
       return { finish: (ok) => { const b = { ids: ['u'] }; auto.inFlight = b; finishAutoBatch(b, { ok }); } };`)({ MAX_FAILURES: 2 }, env);
@@ -780,6 +780,7 @@ test('자동 번역: 서버 실패가 연속 2번이면 끄고, 성공하면 다
   assert.ok(a.env.auto.queue.has('u'), '실패한 글은 다시 시도');
   a.finish(false);
   assert.strictEqual(a.env.stopped, 'server');
+  assert.ok(a.env.notice, '꺼졌다고 페이지에 알린다');
   const b = mk();
   b.finish(false); b.finish(true); b.finish(false);
   assert.strictEqual(b.env.stopped, null);
