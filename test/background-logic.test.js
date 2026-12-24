@@ -850,6 +850,15 @@ test('배선: LLM 서버로 나가는 모든 fetch가 buildApiHeaders를 씀', (
   assert.ok(extract('modelContextLength').includes('headers: buildApiHeaders(config)'));
 });
 
+test('modelContextLength: LM Studio·vLLM·llama.cpp가 각자 알려주는 값을 모두 읽는다', () => {
+  const line = extract('modelContextLength').match(/const length = ([^;]+);/)[1];
+  const read = new Function('model', `return ${line};`);
+  assert.strictEqual(read({ loaded_context_length: 8192 }), 8192);
+  assert.strictEqual(read({ max_model_len: 40960 }), 40960);
+  assert.strictEqual(read({ meta: { n_ctx: 32768, n_ctx_train: 1048576 } }), 32768, '학습 최대치가 아니라 지금 띄운 크기');
+  assert.ok(!read({ id: 'm' }) && !read({ meta: null }) && !read(undefined));
+});
+
 // ── in-flight 추적 / keepalive 기반 취소 (iOS 이식 1단계) ──────────────
 //
 // 버려진 요청이 llmSemaphore 슬롯을 최대 10분 쥐면 다른 탭이 통째로 멈춘다.

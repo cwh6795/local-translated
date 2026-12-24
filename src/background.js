@@ -1689,7 +1689,8 @@ async function modelContextLength(config) {
       const response = await fetch(base + path, { headers: buildApiHeaders(config), signal: controller.signal });
       const list = response.ok ? (await response.json()).data : null;
       const model = Array.isArray(list) ? list.find((m) => m && m.id === config.model) : null;
-      const length = model && (model.loaded_context_length || model.max_model_len);
+      // 순서대로 LM Studio, vLLM, llama.cpp
+      const length = model && (model.loaded_context_length || model.max_model_len || (model.meta && model.meta.n_ctx));
       if (length > 0) return length;
     } catch (err) {
       // 모르면 기본값으로
