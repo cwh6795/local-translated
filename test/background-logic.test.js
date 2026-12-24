@@ -661,6 +661,32 @@ test('effectiveMaxConcurrent: 미설정/0/음수 → 1, 상한 16 클램프', ()
   assert.strictEqual(effectiveMaxConcurrent({ maxConcurrentRequests: 99 }), 16);
 });
 
+test('reasoning_effort: none도 보내고, 거절(400)당하면 빼고 다시 보낸다', () => {
+  const run = (statuses, effort) => {
+    const sent = [];
+    // 동기 러너라 await를 걷어내고 실행한다
+    const postChat = new Function('fetch', 'buildApiHeaders',
+      extract('postChat').replace(/await /g, '') + '\nreturn postChat;')(
+      (u, o) => { sent.push(JSON.parse(o.body).reasoning_effort || '없음'); return { status: statuses[sent.length - 1] }; },
+      () => ({}));
+    postChat('u', { reasoning_effort: effort }, {}, null);
+    return sent;
+  };
+  assert.strictEqual(run([200], 'none').join(), 'none');
+  assert.strictEqual(run([400, 200], 'none').join(), 'none,없음');
+  assert.strictEqual(run([400], 'low').join(), 'low', '사용자가 고른 값은 몰래 빼지 않는다');
+  assert.strictEqual(src.split("reasoning_effort: settings.reasoningEffort || 'none'").length - 1, 3, '세 요청이 같은 설정을 따른다');
+});
+
+test('전처리·문서 분석 제한 시간: 생각을 켜면 늘리고, 사용자 값이 우선', () => {
+  const { prepTimeout, prepReasoningTokens } = load(['prepTimeout', 'prepReasoningTokens']);
+  assert.strictEqual(prepTimeout({}), 30000);
+  assert.strictEqual(prepTimeout({ reasoningEffort: 'low' }), 90000);
+  assert.strictEqual(prepTimeout({ reasoningEffort: 'low', apiTimeout: 5000 }), 5000);
+  assert.strictEqual(prepReasoningTokens({ reasoningEffort: 'none' }), 0);
+  assert.ok(prepReasoningTokens({ reasoningEffort: 'low' }) > 0);
+});
+
 test('배선: 슬롯이 fetch를 감싸고 finally에서 반납, 타이머는 슬롯 확보 후 시작', () => {
   const count = (s, sub) => s.split(sub).length - 1;
   assert.ok(src.includes('const llmSemaphore = createLlmSemaphore(1)'), '전역 세마포어 인스턴스');
@@ -817,8 +843,10 @@ test('buildApiHeaders: 토큰이 있으면 Bearer, 없으면 헤더 자체를 �
 test('배선: LLM 서버로 나가는 모든 fetch가 buildApiHeaders를 씀', () => {
   const literal = (src.match(/headers: \{ 'Content-Type': 'application\/json' \}/g) || []).length;
   assert.strictEqual(literal, 0, '헤더 리터럴이 남아있으면 그 요청만 인증 없이 나감');
-  assert.strictEqual((src.match(/headers: buildApiHeaders\(settings\)/g) || []).length, 3,
-    '번역·필터·브리프 세 fetch 전부 (누락 시 그 단계만 401)');
+  assert.strictEqual((src.match(/headers: buildApiHeaders\(settings\)/g) || []).length, 1,
+    'postChat 한 곳 — 번역·필터·브리프가 전부 이걸 거친다 (누락 시 그 단계만 401)');
+  assert.strictEqual(src.split('await postChat(').length - 1, 3);
+  assert.strictEqual((src.match(/(=>|await|return) fetch\(/g) || []).length, 1, 'postChat을 거치지 않는 요청이 있으면 안 됨');
 });
 
 // ── in-flight 추적 / keepalive 기반 취소 (iOS 이식 1단계) ──────────────

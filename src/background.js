@@ -862,16 +862,14 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
     const body = {
       model: settings.model,
       messages: [{ role: 'user', content: prompt }],
-      max_tokens: Math.max(2560, groupSize * 80),
+      max_tokens: Math.max(2560, groupSize * 80) + prepReasoningTokens(settings),
       temperature: 0,
-      // reasoning 모델이라도 필터는 단순 분류 — reasoning 토큰이 답변을 삼키지 않게 끔
-      // (reasoning_effort: 'none'은 vLLM/Ollama/gpt-oss 모두 표준 필드로 받아서 내부에서 처리)
-      reasoning_effort: 'none',
+      reasoning_effort: settings.reasoningEffort || 'none',
     };
 
     const releaseSlot = await acquireLlmSlot();
     const controller = new AbortController();
-    const timeout = settings.apiTimeout > 0 ? settings.apiTimeout : 30000; // 필터는 30초
+    const timeout = prepTimeout(settings);
     // 타이머는 슬롯 확보 후 시작 — 세마포어 대기 시간이 타임아웃에 포함되지 않도록
     const timer = setTimeout(() => controller.abort(), timeout);
 
@@ -885,12 +883,7 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
       console.log(`[LM Translate Background] ── FILTER REQUEST UNITS ──`);
       console.log(group.map((u, i) => `${i}: ${u.text}`).join('\n'));
 
-      const response = await fetch(`${url}/v1/chat/completions`, {
-        method: 'POST',
-        headers: buildApiHeaders(settings),
-        body: JSON.stringify(body),
-        signal: fetchSignal,
-      });
+      const response = await postChat(`${url}/v1/chat/completions`, body, settings, fetchSignal);
 
       if (!response.ok) {
         const errorBody = await response.text();
@@ -1145,14 +1138,14 @@ List up to 15 key terms in the Glossary that must be translated consistently acr
     const body = {
       model: settings.model,
       messages: [{ role: 'user', content: prompt }],
-      max_tokens: 1024,
+      max_tokens: 1024 + prepReasoningTokens(settings),
       temperature: 0,
-      reasoning_effort: 'none',
+      reasoning_effort: settings.reasoningEffort || 'none',
     };
 
     const releaseSlot = await acquireLlmSlot();
     const controller = new AbortController();
-    const timeout = settings.apiTimeout > 0 ? settings.apiTimeout : 30000; // 브리프도 필터와 동일 규칙
+    const timeout = prepTimeout(settings);
     // 타이머는 슬롯 확보 후 시작 — 세마포어 대기 시간이 타임아웃에 포함되지 않도록
     const timer = setTimeout(() => controller.abort(), timeout);
 
@@ -1164,12 +1157,7 @@ List up to 15 key terms in the Glossary that must be translated consistently acr
       console.log(`[LM Translate Background] ── BRIEF REQUEST JSON ──`);
       console.log(JSON.stringify(body, null, 2));
 
-      const response = await fetch(`${url}/v1/chat/completions`, {
-        method: 'POST',
-        headers: buildApiHeaders(settings),
-        body: JSON.stringify(body),
-        signal: fetchSignal,
-      });
+      const response = await postChat(`${url}/v1/chat/completions`, body, settings, fetchSignal);
 
       if (!response.ok) {
         const errorBody = await response.text();
@@ -1347,6 +1335,32 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
 
 // ── LLM 서버 API 호출 ──────────────────────────────────
 
+// 'none'도 반드시 보낸다 — 빼면 reasoning 모델은 자기 기본값(대개 가장 깊은 생각)으로 돈다.
+// 이 값을 모르는 서버는 400으로 거절하므로 그때만 빼고 다시 보낸다
+async function postChat(apiUrl, body, settings, signal) {
+  const send = () => fetch(apiUrl, {
+    method: 'POST',
+    headers: buildApiHeaders(settings),
+    body: JSON.stringify(body),
+    signal,
+  });
+  const response = await send();
+  if (response.status !== 400 || body.reasoning_effort !== 'none') return response;
+  delete body.reasoning_effort;
+  return send();
+}
+
+// 전처리·문서 분석의 제한 시간. 생각을 켠 모델은 30초 안에 못 끝내 결과를 통째로 버리게 된다
+function prepTimeout(settings) {
+  if (settings.apiTimeout > 0) return settings.apiTimeout;
+  return (settings.reasoningEffort || 'none') === 'none' ? 30000 : 90000;
+}
+
+// 생각에 쓴 토큰도 max_tokens에 포함되므로 그만큼 더 준다
+function prepReasoningTokens(settings) {
+  return (settings.reasoningEffort || 'none') === 'none' ? 0 : 4096;
+}
+
 async function callChatCompletions(texts, sourceLang, settings, session, contextBlock) {
   const url = settings.serverUrl.replace(/\/$/, '');
   const apiUrl = `${url}/v1/chat/completions`;
@@ -1363,13 +1377,6 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
   const maxTokens = settings.maxTokens > 0 ? settings.maxTokens : autoMaxTokens;
   const timeout = settings.apiTimeout > 0 ? settings.apiTimeout : autoTimeout;
 
-  // reasoning_effort: vLLM/Ollama OpenAI 호환 엔드포인트 표준 필드
-  // LM Studio는 아직 공식 지원 안 함 (미래 배선)
-  const reasoningParams =
-    settings.reasoningEffort && settings.reasoningEffort !== 'none'
-      ? { reasoning_effort: settings.reasoningEffort }
-      : {};
-
   const body = {
     model: settings.model,
     messages: [
@@ -1384,7 +1391,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
     ],
     temperature: 0.3,
     max_tokens: maxTokens,
-    ...reasoningParams,
+    reasoning_effort: settings.reasoningEffort || 'none',
   };
 
   // ── 요청 덤프 ────────────────────────────────────────
@@ -1411,12 +1418,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
           ? combineSignals([controller.signal, session.abortController.signal])
           : controller.signal;
 
-        const response = await fetch(apiUrl, {
-          method: 'POST',
-          headers: buildApiHeaders(settings),
-          body: JSON.stringify(body),
-          signal: combinedSignal,
-        });
+        const response = await postChat(apiUrl, body, settings, combinedSignal);
 
         if (!response.ok) {
           const errorBody = await response.text();
