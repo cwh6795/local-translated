@@ -68,6 +68,18 @@ function reportStorageUsage(reason) {
   });
 }
 
+// 확장이 다시 설치·업데이트되는 순간의 저장은 공간이 남아도 "Exceeded storage quota"로 실패한다
+// (macOS Safari 27 실측). 잠시 뒤 다시 쓴다
+const STORAGE_RETRY_MS = [500, 2000, 5000];
+function saveLocal(items, done, attempt = 0) {
+  chrome.storage.local.set(items, () => {
+    const error = chrome.runtime.lastError;
+    if (!error) { done(true); return; }
+    if (attempt >= STORAGE_RETRY_MS.length) { reportStorageUsage(error.message); done(false); return; }
+    setTimeout(() => saveLocal(items, done, attempt + 1), STORAGE_RETRY_MS[attempt]);
+  });
+}
+
 let contextWriteChain = Promise.resolve();
 function updateContextCache(mutate) {
   contextWriteChain = contextWriteChain.then(() => new Promise((resolve) => {
@@ -75,14 +87,7 @@ function updateContextCache(mutate) {
       const current = data[CONTEXT_CACHE_KEY] || {};
       const next = mutate({ ...current });
       if (JSON.stringify(next) === JSON.stringify(current)) { resolve(); return; }
-      chrome.storage.local.set({ [CONTEXT_CACHE_KEY]: next }, () => {
-        if (chrome.runtime.lastError) {
-          // 저장 공간이 찼으면 줄이는 쓰기도 실패한다. 다시 만들 수 있는 캐시이므로 통째로 비운다
-          reportStorageUsage(chrome.runtime.lastError.message);
-          chrome.storage.local.remove(CONTEXT_CACHE_KEY);
-        }
-        resolve();
-      });
+      saveLocal({ [CONTEXT_CACHE_KEY]: next }, resolve);
     });
   }));
   return contextWriteChain;
@@ -250,7 +255,7 @@ function updateTranslationState(mutate) {
       const current = data.translationState || {};
       const next = mutate({ ...current });
       if (JSON.stringify(next) === JSON.stringify(current)) { resolve(); return; }
-      chrome.storage.local.set({ translationState: next }, () => resolve());
+      saveLocal({ translationState: next }, resolve);
     });
   }));
   return stateWriteChain;

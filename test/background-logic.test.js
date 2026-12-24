@@ -1293,6 +1293,25 @@ test('배선: 짧은 글도 2분은 기다리고, 시간 초과를 알아볼 수
   assert.ok(fn.includes('lastError = isTimeout ?'));
 });
 
+test('saveLocal: 저장이 실패하면 잠시 뒤 다시 쓰고, 끝내 안 되면 실패를 알린다', () => {
+  const run = (failures) => {
+    const log = [];
+    const chrome = { runtime: { lastError: null }, storage: { local: { set: (items, cb) => {
+      chrome.runtime.lastError = failures-- > 0 ? { message: 'Exceeded storage quota.' } : null;
+      log.push('set');
+      cb();
+    } } } };
+    new Function('chrome', 'setTimeout', 'log', `
+      const STORAGE_RETRY_MS = [500, 2000], reportStorageUsage = () => log.push('기록');
+      ${extract('saveLocal')}
+      saveLocal({ a: 1 }, (ok) => log.push(ok));`)(chrome, (fn, ms) => { log.push(ms); fn(); }, log);
+    return log.join();
+  };
+  assert.strictEqual(run(0), 'set,true');
+  assert.strictEqual(run(1), 'set,500,set,true');
+  assert.strictEqual(run(9), 'set,500,set,2000,set,기록,false');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;
