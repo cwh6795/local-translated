@@ -60,6 +60,14 @@ const sessions = new Map(); // tabId → { abortController, cancelled, progress:
 // (반대로 inFlight 맵은 fetch 수명 안에만 살면 되므로 메모리로 둔다 — 위 주석 참고)
 const CONTEXT_CACHE_KEY = 'contextCache'; // { "<tabId>": { url, block } }
 
+// 저장 실패 원인 파악용 — 값은 남기지 않고 키별 크기만 찍는다 (settings에 토큰이 있다)
+function reportStorageUsage(reason) {
+  chrome.storage.local.get(null, (data) => {
+    const sizes = Object.keys(data || {}).map((key) => `${key}=${JSON.stringify(data[key]).length}`);
+    console.error(`[LM Translate Background] storage 저장 실패: ${reason} — 키별 글자 수: ${sizes.join(', ')}`);
+  });
+}
+
 let contextWriteChain = Promise.resolve();
 function updateContextCache(mutate) {
   contextWriteChain = contextWriteChain.then(() => new Promise((resolve) => {
@@ -67,7 +75,14 @@ function updateContextCache(mutate) {
       const current = data[CONTEXT_CACHE_KEY] || {};
       const next = mutate({ ...current });
       if (JSON.stringify(next) === JSON.stringify(current)) { resolve(); return; }
-      chrome.storage.local.set({ [CONTEXT_CACHE_KEY]: next }, () => resolve());
+      chrome.storage.local.set({ [CONTEXT_CACHE_KEY]: next }, () => {
+        if (chrome.runtime.lastError) {
+          // 저장 공간이 찼으면 줄이는 쓰기도 실패한다. 다시 만들 수 있는 캐시이므로 통째로 비운다
+          reportStorageUsage(chrome.runtime.lastError.message);
+          chrome.storage.local.remove(CONTEXT_CACHE_KEY);
+        }
+        resolve();
+      });
     });
   }));
   return contextWriteChain;
@@ -375,7 +390,9 @@ function setupMessageListener() {
       // 응답 내용보다 '메시지를 받았다'는 사실 자체가 본체다 —
       // 이벤트 수신이 iOS 비영속 background의 유휴 타이머를 리셋한다.
       const known = touchInFlight(message.requestId, Date.now());
-      sendResponse({ ok: true, known });
+      const result = textResults.get(message.requestId); // 전달하지 못한 선택 번역 결과
+      textResults.delete(message.requestId);
+      sendResponse({ ok: true, known, result });
       return false;
     }
     if (message.action === 'translate-text' && sender.tab) {
@@ -1350,6 +1367,8 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
 
 // 페이지 번역 세션(sessions)과 무관하다 — 페이지를 번역하는 중에도 쓸 수 있고 서로 취소하지 않는다.
 // 말풍선을 닫거나 탭이 사라져 핑이 끊기면 inFlight가 끊어준다
+const textResults = new Map(); // requestId → 페이지가 받았다고 답하지 않은 결과. 다음 핑이 가져간다
+
 async function handleTranslateText(tabId, { requestId, text, context }) {
   const session = { abortController: new AbortController(), cancelled: false };
   registerInFlight(requestId, {
@@ -1358,7 +1377,12 @@ async function handleTranslateText(tabId, { requestId, text, context }) {
       session.abortController.abort();
     },
   }, Date.now());
-  const reply = (result) => chrome.tabs.sendMessage(tabId, { action: 'text-translated', requestId, ...result }).catch(() => {});
+  const reply = async (result) => {
+    textResults.set(requestId, result); // 보내기 전에 넣어야 그 사이 온 핑도 결과를 받는다
+    const ack = await chrome.tabs.sendMessage(tabId, { action: 'text-translated', requestId, ...result }).catch(() => null);
+    if (ack && ack.ok) textResults.delete(requestId);
+    else setTimeout(() => textResults.delete(requestId), 60000); // 말풍선이 이미 닫힌 경우
+  };
   try {
     await loadSettings();
     llmSemaphore.setLimit(effectiveMaxConcurrent(settings));
@@ -1417,7 +1441,8 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
   // reasoning 모델 대응: reasoning 토큰(2-5x) + 번역 토큰 여유 + 대기 시간
   const totalChars = texts.reduce((sum, t) => sum + t.length, 0);
   const autoMaxTokens = Math.max(2048, 1024 + Math.ceil(totalChars * 20)); // 약 5x
-  const autoTimeout = Math.min(600000, 20000 + totalChars * 500); // 최대 10분
+  // 짧은 글도 2분은 기다린다 — 생각하는 모델은 단어 하나에도 수십 초를 쓴다. 최대 10분
+  const autoTimeout = Math.min(600000, 120000 + totalChars * 500);
 
   // 사용자 설정: 0 또는 음수 → 자동, 양수 → 사용자 값 우선
   const maxTokens = settings.maxTokens > 0 ? settings.maxTokens : autoMaxTokens;
@@ -1502,7 +1527,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
       const hint = isTimeout ? ' (타임아웃 — LLM 서버 응답이 너무 느림)' :
                    isCORS ? ' (CORS — LLM 서버에서 교차 출처 요청 허용 필요. LM Studio는 "Allow all origins")' : '';
       console.error(`[LM Translate Background] attempt ${attempt} FAILED:${hint}`, err.name, err.message);
-      lastError = err;
+      lastError = isTimeout ? new Error(`모델이 ${Math.round(timeout / 1000)}초 안에 답하지 않았습니다`) : err;
       if (attempt < CONFIG.API_RETRIES) {
         await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
       }

@@ -1346,19 +1346,29 @@ function translateSelection({ text, context, box }) {
     }
   };
   const keepalive = createKeepalive(id, {
-    // background가 요청을 잊었으면(종료 후 재기동) 답이 영영 안 오므로 알려준다
-    send: (message) => send(message).then((r) => {
-      if (r && r.known === false) finishSelectionRequest(id, null, '번역이 중단되었습니다. 다시 시도해 주세요.');
-    }),
+    send: (message) => send(message).then((r) => onSelectionPing(id, r, request)),
     setInterval: (fn, ms) => setInterval(fn, ms),
     clearInterval: (h) => clearInterval(h),
     intervalMs: KEEPALIVE_INTERVAL_MS,
   });
-  selectionRequest = { id, keepalive, box };
-  keepalive.start();
-  send({ action: 'translate-text', requestId: id, text, context }).then((r) => {
+  const request = () => send({ action: 'translate-text', requestId: id, text, context }).then((r) => {
     if (!r) finishSelectionRequest(id, null, '확장 프로그램이 응답하지 않습니다. 페이지를 새로 고쳐 주세요.');
   });
+  selectionRequest = { id, keepalive, box, retried: false };
+  keepalive.start();
+  request();
+}
+
+// 핑의 답: 전달되지 못한 결과가 있으면 받고, background가 요청을 잊었으면(종료 후 재기동) 한 번만 다시 보낸다
+function onSelectionPing(id, reply, request) {
+  if (!reply || !selectionRequest || selectionRequest.id !== id) return;
+  if (reply.result) finishSelectionRequest(id, reply.result.text, reply.result.error);
+  else if (reply.known === false && !selectionRequest.retried) {
+    selectionRequest.retried = true;
+    request();
+  } else if (reply.known === false) {
+    finishSelectionRequest(id, null, '번역 도중 Safari가 확장 프로그램을 멈췄습니다. 다시 시도해 주세요.');
+  }
 }
 
 function finishSelectionRequest(id, text, error) {
@@ -1868,6 +1878,7 @@ function setupMessageHandler() {
     switch (message.action) {
       case 'text-translated':
         finishSelectionRequest(message.requestId, message.text, message.error);
+        sendResponse({ ok: true }); // 받았다는 답이 없으면 background가 보관했다가 다음 핑에 실어 보낸다
         return false;
 
       case 'extract-units': {

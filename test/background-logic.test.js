@@ -1280,6 +1280,19 @@ test('배선: 선택 번역은 즉시 응답하고, 닫으면 취소되며, 끝�
   assert.ok(!fn.includes('sessions.'), '페이지 번역 세션과 섞이면 안 됨');
 });
 
+test('배선: 선택 번역 결과는 받았다는 답이 올 때까지 보관한다', () => {
+  const fn = extract('handleTranslateText');
+  assert.ok(fn.indexOf('textResults.set(') < fn.indexOf('chrome.tabs.sendMessage('), '보내기 전에 보관');
+  assert.ok(fn.includes('if (ack && ack.ok) textResults.delete(requestId)'));
+  assert.ok(extract('setupMessageListener').includes('sendResponse({ ok: true, known, result })'));
+});
+
+test('배선: 짧은 글도 2분은 기다리고, 시간 초과를 알아볼 수 있게 알린다', () => {
+  const fn = extract('callChatCompletions');
+  assert.ok(fn.includes('Math.min(600000, 120000 + totalChars * 500)'));
+  assert.ok(fn.includes('lastError = isTimeout ?'));
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

@@ -862,6 +862,26 @@ test('선택 번역: 닫으면 요청을 취소하고, 늦게 온 답은 무시�
   assert.strictEqual(log.join(), 'stop,cancel-text,stop,번역');
 });
 
+test('선택 번역: 핑으로 결과를 받고, 요청이 사라졌으면 한 번만 다시 보낸다', () => {
+  const log = [];
+  const api = new Function('log', `
+    let selectionRequest = { id: 1, retried: false };
+    const finishSelectionRequest = (id, text, error) => { log.push(text || (error ? '에러' : '')); selectionRequest = null; };
+    ${extract('onSelectionPing')}
+    return { ping: (r) => onSelectionPing(1, r, () => log.push('재요청')), reset() { selectionRequest = { id: 1, retried: false }; } };`)(log);
+  api.ping(undefined);
+  api.ping({ known: true });
+  assert.strictEqual(log.join(), '');
+  api.ping({ known: false });
+  api.ping({ known: true });
+  api.ping({ known: false });
+  assert.strictEqual(log.join(), '재요청,에러');
+  api.reset();
+  api.ping({ known: false, result: { text: '번역' } });
+  api.ping({ known: false });
+  assert.strictEqual(log.join(), '재요청,에러,번역', '끝난 뒤의 핑은 무시');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

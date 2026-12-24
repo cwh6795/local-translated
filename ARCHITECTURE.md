@@ -442,7 +442,7 @@ Content-Type: application/json
 | 파라미터 | 자동 공식 | 최대 |
 |----------|-----------|------|
 | `max_tokens` | `max(2048, 1024 + ceil(totalChars * 20))` | 사용자 설정 우선 |
-| `timeout` | `min(600000, 20000 + totalChars * 500)` | 10분 |
+| `timeout` | `min(600000, 120000 + totalChars * 500)` | 10분 |
 
 ### 동시 요청 세마포어 (`llmSemaphore`)
 
