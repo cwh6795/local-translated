@@ -998,7 +998,14 @@ test('질문 버튼: 데스크톱은 늘 아이콘, 터치는 번역 버튼과 �
 
 test('질문 창: 내려가는 애니메이션이 끝난 뒤에 숨기고, 그 사이 다시 열면 숨기지 않는다', () => {
   const on = new Set();
-  const panel = { hidden: false, classList: { add: (c) => on.add(c), remove: (c) => on.delete(c), contains: (c) => on.has(c) } };
+  let covered = '';
+  const panel = {
+    hidden: false, style: { getPropertyValue: () => covered },
+    classList: {
+      add: (c) => on.add(c), remove: (...cs) => cs.forEach((c) => on.delete(c)), contains: (c) => on.has(c),
+      toggle: (c, value) => (value ? on.add(c) : on.delete(c)),
+    },
+  };
   const timers = [];
   const show = new Function('chatUi', 'setTimeout', `
     let chatOpen; const CHAT_CLOSE_MS = 200, renderChatLauncher = () => {};
@@ -1006,13 +1013,17 @@ test('질문 창: 내려가는 애니메이션이 끝난 뒤에 숨기고, 그 �
     return (open) => { chatOpen = open; showChatPanel(); };`)({ panel }, (fn) => timers.push(fn));
   show(false); show(false);
   assert.strictEqual(timers.length, 1, '다시 그려도 한 번만 닫는다');
-  assert.ok(!panel.hidden && on.has('closing'));
+  assert.ok(!panel.hidden && on.has('closing') && !on.has('still'));
   show(true);
   timers.pop()();
   assert.ok(!panel.hidden && !on.has('closing'), '닫히는 중에 다시 열었다');
   show(false);
   timers.pop()();
   assert.ok(panel.hidden && !on.has('closing'));
+  show(true);
+  covered = '336px';
+  show(false);
+  assert.ok(on.has('still'), '키보드가 떠 있으면 미끄러지지 않고 흐려진다');
 });
 
 test('자동 번역 표시: 요청 중에만, 진행률 표시를 껐으면 띄우지 않는다', () => {

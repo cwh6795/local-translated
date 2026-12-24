@@ -1788,9 +1788,9 @@ function openChat(mode, quote) {
   // 긴 답도 처음부터 읽도록 마지막 질문을 맨 위에
   const last = chatUi.body.lastElementChild;
   if (last) chatUi.body.scrollTop += last.getBoundingClientRect().top - chatUi.body.getBoundingClientRect().top - 14;
-  // 터치 기기에서 답을 보러 열었는데 키보드가 올라오면 화면을 가린다
-  // (올라오는 중이라 입력칸이 화면 밖에 있다 — 그대로 두면 브라우저가 페이지를 스크롤한다)
-  if (mode === 'ask' || !isTouchDevice()) chatUi.input.focus({ preventScroll: true });
+  fitChatToKeyboard(); // 지난번에 키보드가 있던 자리가 남아 있을 수 있다
+  // 터치 기기는 입력칸을 눌러야 키보드가 올라온다 — 창과 키보드가 함께 올라오면 창이 중간에 한 번 더 튄다
+  if (!isTouchDevice()) chatUi.input.focus({ preventScroll: true });
 }
 
 function pickChat(list, mode, url) {
@@ -2148,15 +2148,17 @@ const CHAT_CLOSE_MS = 200; // .panel.closing의 시간과 같게
 function showChatPanel() {
   const { panel } = chatUi;
   if (chatOpen) {
-    panel.classList.remove('closing');
+    panel.classList.remove('closing', 'still');
     panel.hidden = false;
     return;
   }
   if (panel.hidden || panel.classList.contains('closing')) return;
+  // 키보드가 떠 있으면 제자리에서 흐려진다 — 키보드와 창이 따로 내려가면 어색하다
+  panel.classList.toggle('still', parseInt(panel.style.getPropertyValue('--covered'), 10) > 0);
   panel.classList.add('closing');
   setTimeout(() => {
     if (chatOpen) return;
-    panel.classList.remove('closing');
+    panel.classList.remove('closing', 'still');
     panel.hidden = true;
     renderChatLauncher();
   }, CHAT_CLOSE_MS);
@@ -2402,6 +2404,7 @@ textarea:focus { outline: 2px solid var(--accent); }
     --away: translateY(100%); --fade: 1; animation-duration: .28s;
   }
   .panel.closing { animation-duration: .2s; }
+  .panel.still { --away: none; --fade: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .panel, .panel.closing { --away: none; --fade: 0; animation-duration: .12s; }

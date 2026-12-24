@@ -200,7 +200,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
   - 사진은 **background가 주소로 직접 받는다**(`loadPageImage`). 페이지의 canvas·fetch는 다른 서버의 사진에서 막히고, 확장의 fetch는 CORS 허용이 없어도 된다(macOS Safari 27.2 실측, iOS 미확인). `captureVisibleTab`도 되지만 쓰지 않는다. 받을 때 API 토큰을 보내지 말 것
   - 긴 변 1280px JPEG로 바꿔 보내고, 같은 사진은 대화에 한 번만 싣는다. 사진을 못 보는 모델이라고 서버가 알려주면(`readsImages`) 보내지 않고 안내한다
   - CSS 배경 이미지와 `<canvas>`는 대상이 아니다
-- 화면은 `#lm-chat`의 **closed Shadow DOM**(`CHAT_CSS`) — 사이트 CSS·스크립트와 서로 닿지 않는다. 입력 중인 키가 사이트 단축키나 우리 단축키를 건드리지 않게 `isChatHost`로 거른다. 창은 애니메이션이 끝난 뒤에 숨긴다(`showChatPanel`, 시간은 `CHAT_CLOSE_MS`와 CSS가 같아야 함)
+- 화면은 `#lm-chat`의 **closed Shadow DOM**(`CHAT_CSS`) — 사이트 CSS·스크립트와 서로 닿지 않는다. 입력 중인 키가 사이트 단축키나 우리 단축키를 건드리지 않게 `isChatHost`로 거른다. 창은 애니메이션이 끝난 뒤에 숨긴다(`showChatPanel`, 시간은 `CHAT_CLOSE_MS`와 CSS가 같아야 함). 터치 기기에서는 창을 열 때 키보드를 띄우지 않고, 키보드가 뜬 채 닫으면 미끄러지지 않고 흐려진다(`still`) — 창과 키보드가 함께 움직이면 창이 튄다
 - 진실의 원천은 background의 `chats`이고 storage(`chats`, 본문은 `chatPage:<id>`)에도 적는다. 개인정보 보호 창의 대화는 저장하지 않는다. 최대 20개
 - **답이 도는 중 background가 죽으면** 질문이 `waiting`으로 남고, 페이지가 보내는 다음 `chat-*` 메시지에서 다시 요청한다. 평소에는 background가 10초마다 `chat-nudge`를 보내고 페이지가 핑으로 답해 살려 둔다
 - **Safari를 껐다 켜면 탭 번호가 바뀐다**(iOS 27.3 시뮬레이터 실측). `storage.session`의 `chatRun`이 달라졌으면 옛 번호를 버리고(`releaseOldTabs`), 마지막 주소(`at`)가 같은 탭에 돌려준다(`claimChats`). 번호를 그대로 믿으면 대화를 잃거나 남의 탭에 붙는다. 주인을 못 찾은 대화는 7일 뒤 지운다
