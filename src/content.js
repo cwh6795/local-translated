@@ -1084,7 +1084,7 @@ function onShortcutKey(event) {
   if (!event.isTrusted || event.repeat || isTypingTarget(event.composedPath()[0]) || isChatHost(event.target)) return;
   const pressed = shortcutFromEvent(event);
   if (pressed === settings.shortcutTranslate) {
-    chrome.runtime.sendMessage({ action: 'toggle-translate' });
+    requestToggle();
   } else if (pressed === settings.shortcutToggle) {
     toggleView();
   } else if (pressed === settings.shortcutChat) {
@@ -1179,9 +1179,9 @@ function onPageButtonTap(event) {
   if (!manualRunning && hasTranslation()) toggleView();
   else {
     if (pageButtonPending !== null) return;
-    chrome.runtime.sendMessage({ action: 'toggle-translate' });
     pageButtonPending = setTimeout(settlePageButton, 10000);
     renderPageButton();
+    requestToggle();
   }
 }
 
@@ -1194,6 +1194,22 @@ function onPageButtonTouchEnd(event) {
   const box = event.currentTarget.getBoundingClientRect();
   if (touch.clientX < box.left || touch.clientX > box.right || touch.clientY < box.top || touch.clientY > box.bottom) return;
   onPageButtonTap(event);
+}
+
+// 확장을 새로 설치하면 이미 열려 있던 페이지의 버튼은 화면에 남지만 background와 연결이 끊긴다.
+// 이때 메시지는 예외·빈 응답·무응답 중 무엇으로든 끝날 수 있다
+function requestToggle() {
+  let done = false;
+  const finish = (reply) => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    if (reply && reply.ok) return;
+    settlePageButton();
+    showPageNotice('확장과 연결이 끊겼습니다. 페이지를 새로 고쳐 주세요', true);
+  };
+  const timer = setTimeout(finish, 10000);
+  sendToBackground({ action: 'toggle-translate' }).then(finish);
 }
 
 function settlePageButton() {

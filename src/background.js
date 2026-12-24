@@ -447,6 +447,7 @@ function setupMessageListener() {
       } else {
         handleStartTranslate(tabId, {}, true);
       }
+      sendResponse({ ok: true }); // 페이지는 이 답으로 연결이 살아 있는지 안다
       return false;
     }
   });
@@ -512,7 +513,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
       await updateTranslationState((state) => restoreEntry(state, tabId, previousDone));
       reportError(tabId, session, {
         message: extractResult === 'unreachable'
-          ? '이 페이지에서는 번역할 수 없습니다. (http/https 페이지에서만 동작 — file://나 브라우저 내장 페이지는 불가)'
+          ? '페이지와 연결되지 않았습니다. 페이지를 새로 고친 뒤 다시 눌러 주세요. (확장을 새로 설치하면 열려 있던 페이지도 새로 고쳐야 하고, http/https 페이지에서만 동작합니다)'
           : '번역할 텍스트가 없습니다.',
         undoable: !!previousDone,
       });

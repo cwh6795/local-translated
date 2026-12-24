@@ -279,7 +279,7 @@ function pressKey(over, settings = { shortcutTranslate: 'Alt+KeyA', shortcutTogg
   const fns = load(['shortcutFromEvent', 'isTypingTarget', 'onShortcutKey', 'isChatHost'], {
     settings, CHAT_HOST_ID: 'lm-chat',
     toggleView: () => { box.toggled++; },
-    chrome: { runtime: { sendMessage: (m) => box.sent.push(m.action) } },
+    requestToggle: () => box.sent.push('toggle-translate'),
   });
   fns.onShortcutKey({ isTrusted: true, altKey: true, code: 'KeyA', target: 'BODY',
     composedPath: () => [{ tagName: typeof over.target === 'string' ? over.target : 'BODY', isContentEditable: !!over.editable }],
@@ -830,7 +830,7 @@ test('페이지 버튼: 누르면 할 일을 글자로 보여주고 그대로 �
       let lastTapAt = 0, pageButtonPending = null; const setTimeout = () => 1, renderPageButton = () => {}, settlePageButton = () => {};
       const manualRunning = ${running};
       const hasTranslation = () => ${translated}, toggleView = () => did.push('toggle');
-      const chrome = { runtime: { sendMessage: (m) => did.push(m.action) } };
+      const requestToggle = () => did.push('toggle-translate');
       ${extract('onPageButtonTap')}
       return { tap: onPageButtonTap };`)(did);
     const event = { isTrusted, stopPropagation() {} };
@@ -841,6 +841,24 @@ test('페이지 버튼: 누르면 할 일을 글자로 보여주고 그대로 �
   assert.strictEqual(tap(true, true), 'toggle-translate', '번역 중이면 취소가 우선');
   assert.strictEqual(tap(false, true), 'toggle');
   assert.strictEqual(tap(false, false, false), '', '페이지가 만든 가짜 클릭');
+});
+
+test('번역 요청: 확장과 연결이 끊긴 페이지면 새로 고치라고 알린다', () => {
+  const run = (reply) => {
+    const did = [];
+    let onTimeout;
+    const { requestToggle } = load(['requestToggle'], {
+      settlePageButton: () => did.push('settle'), showPageNotice: (text) => did.push(text),
+      setTimeout: (fn) => { onTimeout = fn; return 1; }, clearTimeout: () => did.push('clear'),
+      sendToBackground: () => ({ then: (fn) => { if (reply !== 'never') fn(reply); } }),
+    });
+    requestToggle();
+    if (reply === 'never') onTimeout();
+    return did.join('|');
+  };
+  assert.strictEqual(run({ ok: true }), 'clear');
+  assert.ok(run(undefined).includes('새로 고쳐'));
+  assert.ok(run('never').includes('새로 고쳐'));
 });
 
 test('페이지 버튼: 손을 뗄 때 처리하고 기본 동작(두 번 톡 확대)을 막는다', () => {

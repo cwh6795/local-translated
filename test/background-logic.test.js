@@ -83,7 +83,7 @@ test('classifyExtractedNodes: 노드가 있으면 ok', () => {
 test('handleStartTranslate가 분류 결과를 실제로 사용함 (문자열 수준 확인)', () => {
   assert.ok(src.includes('classifyExtractedNodes(nodes)'),
     'handleStartTranslate가 classifyExtractedNodes를 호출해야 함');
-  assert.ok(src.includes('이 페이지에서는 번역할 수 없습니다'),
+  assert.ok(src.includes('페이지를 새로 고친 뒤 다시 눌러 주세요'),
     'unreachable 분기의 사용자 안내 메시지가 있어야 함');
 });
 
