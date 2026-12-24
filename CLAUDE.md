@@ -193,7 +193,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 2026-12-24 추가. 페이지 전체나 선택한 글에 대해 묻는다. **대화는 페이지가 아니라 탭에 붙는다** — 질문을 맡기고 다른 링크로 가도 답을 계속 만들고, 옮겨 간 페이지에서 볼 수 있다. 창을 내리는 것은 취소가 아니며 취소는 `중지`뿐이다.
 
-- 여는 곳: 팝업 버튼, `⌥X`, 터치 기기의 `질문` 버튼(왼쪽 아래), 글 선택 시 `질문하기`(`#lm-ask-button`), 선택 번역 말풍선. 창은 저절로 뜨지 않고 버튼 글자만 `답변 중…` → `답변 완료` → `대화`로 바뀐다
+- 여는 곳: 팝업 버튼, `⌥X`, 질문 버튼(`chatButton`: 데스크톱은 모든 페이지 오른쪽 아래 아이콘, 터치 기기는 페이지 버튼이 뜰 때 왼쪽 아래 `질문`), 글 선택 시 `질문하기`(`#lm-ask-button`), 선택 번역 말풍선. 창은 저절로 뜨지 않고 버튼 글자만 `답변 중…` → `답변 완료` → `대화`로 바뀐다
 - 화면은 `#lm-chat`의 **closed Shadow DOM**(`CHAT_CSS`) — 사이트 CSS·스크립트와 서로 닿지 않는다. 입력 중인 키가 사이트 단축키나 우리 단축키를 건드리지 않게 `isChatHost`로 거른다
 - 진실의 원천은 background의 `chats`이고 storage(`chats`, 본문은 `chatPage:<id>`)에도 적는다. 개인정보 보호 창의 대화는 저장하지 않는다. 최대 20개
 - **답이 도는 중 background가 죽으면** 질문이 `waiting`으로 남고, 페이지가 보내는 다음 `chat-*` 메시지에서 다시 요청한다. 평소에는 background가 10초마다 `chat-nudge`를 보내고 페이지가 핑으로 답해 살려 둔다
@@ -321,6 +321,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
   shortcutChat: 'Alt+KeyX',
   pageButton: 'auto',        // 'auto'(터치 기기만) | 'on' | 'off' — 위 "페이지 버튼" 참고
   selectionTranslate: true,  // 글을 선택하면 번역 버튼 표시 — 위 "선택 번역" 참고
+  chatButton: true,          // 페이지 구석의 질문 버튼 — 위 "질문하기" 참고
   servers: [],               // 등록 서버 [{id, name, serverUrl, apiToken, model}] — 아래 "등록 서버 목록" 참고
   activeServerId: '',
 }
@@ -393,7 +394,7 @@ translationState = {
 
 ## 알려진 이슈 / 미해결
 
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 56개, `test/background-logic.test.js` 119개, `test/options-logic.test.js` 33개, 총 253개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 57개, `test/background-logic.test.js` 119개, `test/options-logic.test.js` 33개, 총 254개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**

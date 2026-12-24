@@ -32,6 +32,7 @@ const DEFAULT_SETTINGS = {
   shortcutChat: 'Alt+KeyX',      // 질문하기
   pageButton: 'auto',           // 'auto'(터치 기기만) | 'on' | 'off'
   selectionTranslate: true,  // 글을 선택하면 번역 버튼을 띄운다 (content가 소비)
+  chatButton: true,          // 페이지 구석의 질문 버튼 (content가 소비)
   servers: [],               // 등록 서버 [{id, name, serverUrl, apiToken, model}] — serverList() 참고
   activeServerId: '',
 };
@@ -58,6 +59,7 @@ const FIELDS = [
   { id: 'contextEnabled', kind: 'bool' },
   { id: 'progressStyle', kind: 'select' },
   { id: 'pageButton', kind: 'select' },
+  { id: 'chatButton', kind: 'bool' },
 ];
 
 // 서버마다 따로 갖는 값 — 저장 시 등록 목록의 해당 서버에도 함께 쓴다

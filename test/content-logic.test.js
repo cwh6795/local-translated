@@ -959,6 +959,31 @@ test('질문하기: 답의 마크다운은 굵은 글씨와 목록만 남긴다'
   assert.strictEqual(parts.map((p) => (p.bold ? `[${p.text}]` : p.text)).join(''), '제목\n• [달]은 x\n• 둘');
 });
 
+test('질문 버튼: 데스크톱은 늘 아이콘, 터치는 번역 버튼과 함께, 끄면 숨긴다', () => {
+  const run = (isTouch, hasPageButton, chatButton) => {
+    const on = {};
+    const launcher = {
+      querySelector: () => null, replaceChildren: () => { launcher.textContent = 'ICON'; }, setAttribute() {},
+      classList: { toggle: (name, value) => { on[name] = value; } },
+    };
+    const ui = { launcher, panel: {}, host: { isConnected: true, remove: () => { on.removed = true; } } };
+    const { renderChatLauncher } = load(['renderChatLauncher', 'shortcutText', 'chatLauncherLabel', 'isChatBusy'], {
+      settings: { chatButton, shortcutChat: 'Alt+KeyX' }, isTouchDevice: () => isTouch, PAGE_BUTTON_ID: 'b',
+      document: { getElementById: () => (hasPageButton ? {} : null) }, chatList: [], chatOpen: false, chatUi: ui,
+      pageButtonHidden: true, withoutObserving: (fn) => fn(), chatIcon: () => ({}), buildChatUi: () => ui,
+    });
+    renderChatLauncher();
+    return { ...on, text: launcher.textContent, title: launcher.title };
+  };
+  const mac = run(false, false, true);
+  assert.strictEqual(mac.text, 'ICON');
+  assert.strictEqual(mac.title, '이 페이지에 질문하기 (⌥X)');
+  assert.strictEqual(mac.away, false, '스크롤해도 숨지 않는다');
+  assert.strictEqual(run(true, true, true).text, '질문');
+  assert.ok(run(true, false, true).removed);
+  assert.ok(run(false, false, false).removed);
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

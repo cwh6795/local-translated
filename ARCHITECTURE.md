@@ -588,7 +588,8 @@ iOS에서는 팝업이 시트로 뜨면서 시트 헤더에도 확장 이름이 
   "shortcutToggle": "Alt+KeyZ",
   "shortcutChat": "Alt+KeyX",
   "pageButton": "auto",
-  "selectionTranslate": true
+  "selectionTranslate": true,
+  "chatButton": true
 }
 ```
 
@@ -613,6 +614,7 @@ iOS에서는 팝업이 시트로 뜨면서 시트 헤더에도 확장 이름이 
 | `shortcutChat` | `Alt+KeyX` | 질문하기 단축키 |
 | `pageButton` | `auto` | 페이지 버튼 — `auto`(터치 기기만) / `on` / `off` |
 | `selectionTranslate` | `true` | 글을 선택하면 번역 버튼을 띄우고, 맡긴 번역이 끝나면 말풍선이나 알림으로 표시 |
+| `chatButton` | `true` | 페이지 구석의 질문 버튼 표시 |
 
 ### 읽기/쓰기 규약 (writer가 둘)
 

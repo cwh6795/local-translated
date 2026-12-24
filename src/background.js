@@ -39,6 +39,7 @@ const DEFAULT_SETTINGS = {
   shortcutChat: 'Alt+KeyX',      // 질문하기
   pageButton: 'auto',           // 'auto'(터치 기기만) | 'on' | 'off'
   selectionTranslate: true,  // 글을 선택하면 번역 버튼을 띄운다 (content가 소비)
+  chatButton: true,          // 페이지 구석의 질문 버튼 (content가 소비)
   servers: [],               // 등록 서버 목록 (popup/options 전용 — background는 위 serverUrl/apiToken/model만 봄)
   activeServerId: '',
 };

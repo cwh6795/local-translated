@@ -324,10 +324,26 @@
   background: #1c1c22;
 }
 
-/* 왼쪽 아래의 '대화' 버튼 위로 */
-#lm-chat ~ #lm-selection-toast,
-#lm-selection-toast:has(~ #lm-chat) {
-  bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+/* 질문 버튼 위로 — 터치 기기는 왼쪽 아래(알림과 겹침), 데스크톱은 오른쪽 아래(도넛과 겹침) */
+@media (pointer: coarse) {
+  #lm-chat ~ #lm-selection-toast,
+  #lm-selection-toast:has(~ #lm-chat) {
+    bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media not all and (pointer: coarse) {
+  #lm-chat ~ #lm-translate-progress.lm-style-circle,
+  #lm-translate-progress.lm-style-circle:has(~ #lm-chat) {
+    bottom: 68px;
+  }
+
+  #lm-translate-button ~ #lm-chat ~ #lm-translate-progress.lm-style-circle,
+  #lm-translate-progress.lm-style-circle:has(~ #lm-translate-button):has(~ #lm-chat),
+  #lm-translate-button ~ #lm-translate-progress.lm-style-circle:has(~ #lm-chat),
+  #lm-chat ~ #lm-translate-progress.lm-style-circle:has(~ #lm-translate-button) {
+    bottom: 124px;
+  }
 }
 
 #lm-selection-toast > button {

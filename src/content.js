@@ -55,6 +55,7 @@ let settings = {
   shortcutChat: 'Alt+KeyX',
   pageButton: 'auto',
   selectionTranslate: true,
+  chatButton: true,
 };
 
 let originalMap = new Map();  // id → { node, originalText }
@@ -1957,17 +1958,45 @@ function growChatInput() {
   el.style.height = `${Math.min(el.scrollHeight + 2, 120)}px`;
 }
 
+// 'Alt+KeyX' → '⌥X' (options.js#formatShortcut과 같은 표기)
+function shortcutText(value) {
+  const symbols = { Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Meta: '⌘' };
+  return value.split('+').map((part) => symbols[part] || part.replace(/^(Key|Digit)/, '')).join('');
+}
+
+function chatIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', 'M6.5 4h11A3.5 3.5 0 0 1 21 7.5v6a3.5 3.5 0 0 1-3.5 3.5H12l-4.5 3.8V17h-1A3.5 3.5 0 0 1 3 13.5v-6A3.5 3.5 0 0 1 6.5 4z');
+  svg.append(path);
+  return svg;
+}
+
 function renderChatLauncher() {
-  const offerNew = !!document.getElementById(PAGE_BUTTON_ID); // 단축키가 없는 기기: 번역 버튼이 뜨는 페이지에 함께
+  const isTouch = isTouchDevice();
+  const hasPageButton = !!document.getElementById(PAGE_BUTTON_ID);
+  // 터치 기기는 화면이 좁으므로 번역 버튼이 뜨는 페이지에만 함께 띄운다
+  const offerNew = settings.chatButton !== false && (!isTouch || hasPageButton);
   const label = chatLauncherLabel(chatList, offerNew);
   withoutObserving(() => {
     if (!label && !chatOpen) { if (chatUi) chatUi.host.remove(); return; }
     if (!chatUi) chatUi = buildChatUi();
     if (!chatUi.host.isConnected) document.body.appendChild(chatUi.host);
-    chatUi.launcher.textContent = label;
+    const idle = label === '질문' || label === '대화';
+    if (!isTouch && idle) {
+      if (!chatUi.launcher.querySelector('svg')) chatUi.launcher.replaceChildren(chatIcon());
+    } else chatUi.launcher.textContent = label;
+    const name = label === '질문' ? '이 페이지에 질문하기' : label;
+    chatUi.launcher.setAttribute('aria-label', name);
+    chatUi.launcher.title = settings.shortcutChat ? `${name} (${shortcutText(settings.shortcutChat)})` : name;
     chatUi.launcher.hidden = chatOpen || !label;
+    chatUi.launcher.classList.toggle('icon', !isTouch && idle);
+    chatUi.launcher.classList.toggle('raised', hasPageButton); // 번역 버튼과 같은 구석을 쓸 때 (CSS가 데스크톱에만 적용)
     chatUi.launcher.classList.toggle('ready', label === '답변 완료');
-    chatUi.launcher.classList.toggle('away', pageButtonHidden && (label === '질문' || label === '대화'));
+    chatUi.launcher.classList.toggle('away', isTouch && pageButtonHidden && idle);
     chatUi.panel.hidden = !chatOpen;
   });
 }
@@ -2071,6 +2100,13 @@ button { border: 0; background: none; cursor: pointer; }
   left: calc(16px + env(safe-area-inset-left, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   height: 36px; padding: 0 16px; border-radius: 18px; background: #1c1c22; color: #fff; font-weight: 600;
   box-shadow: 0 2px 12px rgba(0,0,0,.28); transition: transform .2s ease, opacity .2s ease;
+}
+.launcher.icon { width: 40px; height: 40px; padding: 9px; border-radius: 50%; opacity: .8; }
+.launcher.icon:hover, .launcher.icon:focus-visible { opacity: 1; }
+.launcher svg { display: block; width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; pointer-events: none; }
+@media not all and (pointer: coarse) {
+  .launcher { left: auto; right: 16px; }
+  .launcher.raised { bottom: 72px; }
 }
 .launcher.ready { background: #4338ca; }
 .launcher.away { transform: translateY(80px); opacity: 0; pointer-events: none; }
