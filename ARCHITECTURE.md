@@ -615,7 +615,7 @@ iOS에서는 팝업이 시트로 뜨면서 시트 헤더에도 확장 이름이 
 | `shortcutTranslate` | `Alt+KeyA` | 번역/취소 단축키 (빈 문자열 = 끔) |
 | `shortcutToggle` | `Alt+KeyZ` | 원문 ↔ 번역 전환 단축키 |
 | `shortcutChat` | `Alt+KeyX` | 질문하기 단축키 |
-| `pageButton` | `auto` | 페이지 버튼 — `auto`(터치 기기만) / `on` / `off` |
+| `pageButton` | `auto` | 페이지 버튼 — `auto`(외국어 페이지에만) / `on` / `off` |
 | `selectionTranslate` | `true` | 글을 선택하면 번역 버튼을 띄우고, 맡긴 번역이 끝나면 말풍선이나 알림으로 표시 |
 | `chatButton` | `true` | 페이지 구석의 질문 버튼 표시 |
 | `chatPresets` | 질문 3개 | 질문 창에 버튼으로 미리 두는 질문. 빈 배열이면 버튼 없음 |

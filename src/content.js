@@ -1103,15 +1103,39 @@ let lastScrollY = 0;
 let lastTapAt = 0;
 let pageButtonPending = null; // 눌렀지만 아직 응답이 없는 동안의 타이머 — 쉬던 background가 깨어나는 데 몇 초 걸린다
 
-function shouldShowPageButton(mode, isTouch, isKoreanPage, translated) {
+function shouldShowPageButton(mode, isKoreanPage, translated) {
   if (mode === 'on') return true;
   if (mode === 'off') return false;
-  return isTouch && (translated || !isKoreanPage);
+  return translated || !isKoreanPage;
 }
 
+// 페이지에 적힌 lang은 메뉴의 언어일 때가 많다(메뉴만 한국어인 해외 사이트, lang="en"을 그대로 둔 한국 사이트).
+// 그래서 문장이 될 만큼 긴 글을 세어 본다
+let koreanPage = { at: 0, value: false };
 function isKoreanPage() {
-  const lang = document.documentElement.lang;
-  return lang ? /^ko\b/i.test(lang) : isAlreadyKorean(document.title);
+  if (Date.now() - koreanPage.at > 3000) { // 스크롤할 때마다 불린다
+    koreanPage = { at: Date.now(), value: looksKorean(longTexts(document.body), document.documentElement.lang, document.title) };
+  }
+  return koreanPage.value;
+}
+
+function looksKorean(texts, lang, title) {
+  const korean = texts.filter(isAlreadyKorean).length;
+  const foreign = texts.length - korean;
+  if (korean !== foreign) return korean > foreign;
+  return lang ? /^ko\b/i.test(lang) : isAlreadyKorean(title);
+}
+
+function longTexts(root) {
+  const texts = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let seen = 0; seen < 4000 && texts.length < 60 && walker.nextNode(); seen++) {
+    const node = walker.currentNode;
+    if (node.nodeValue.length < 30 || !node.parentElement) continue;
+    if (node.parentElement.closest('script, style, noscript, template, svg, pre, code, textarea')) continue;
+    if (countAllLetters(node.nodeValue) >= 20) texts.push(node.nodeValue);
+  }
+  return texts;
 }
 
 function pageButtonLabel(running, translated, original, pending) {
@@ -1122,8 +1146,7 @@ function pageButtonLabel(running, translated, original, pending) {
 
 function renderPageButton() {
   const translated = hasTranslation();
-  const isTouch = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
-  const show = shouldShowPageButton(settings.pageButton, isTouch, isKoreanPage(), translated);
+  const show = shouldShowPageButton(settings.pageButton, isKoreanPage(), translated);
   withoutObserving(() => {
     let el = document.getElementById(PAGE_BUTTON_ID);
     if (!show) {
@@ -1194,6 +1217,7 @@ function setupPageButton() {
   lastScrollY = window.scrollY;
   window.addEventListener('scroll', onPageScroll, { passive: true });
   renderPageButton();
+  setTimeout(renderPageButton, 3500); // 글을 나중에 채우는 사이트
 }
 
 // 단축키·페이지 버튼으로 시작·취소한 번역의 안내 — 팝업이 닫혀 있어 보여줄 곳이 페이지뿐이다

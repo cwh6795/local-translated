@@ -37,7 +37,7 @@ const DEFAULT_SETTINGS = {
   shortcutTranslate: 'Alt+KeyA', // 번역/취소. 빈 문자열이면 끔
   shortcutToggle: 'Alt+KeyZ',    // 원문 ↔ 번역
   shortcutChat: 'Alt+KeyX',      // 질문하기
-  pageButton: 'auto',           // 'auto'(터치 기기만) | 'on' | 'off'
+  pageButton: 'auto',           // 'auto'(외국어 페이지에만) | 'on' | 'off'
   selectionTranslate: true,  // 글을 선택하면 번역 버튼을 띄운다 (content가 소비)
   chatButton: true,          // 페이지 구석의 질문 버튼 (content가 소비)
   chatPresets: ['세 줄로 요약해줘', '쉽게 설명해줘', '핵심 용어를 설명해줘'], // 질문 창에 미리 두는 질문 (content가 소비)

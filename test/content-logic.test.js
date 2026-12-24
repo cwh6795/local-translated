@@ -756,14 +756,24 @@ test('자동 번역: 원문을 보는 동안은 쉰다', () => {
 
 // ── 페이지 버튼 ─────────────────────────────────────────
 
-test('페이지 버튼: 자동이면 터치 기기의 외국어 페이지에만, 번역했으면 계속 보인다', () => {
+test('페이지 버튼: 자동이면 외국어 페이지에만, 번역했으면 계속 보인다', () => {
   const { shouldShowPageButton: f } = load(['shouldShowPageButton']);
-  assert.strictEqual(f('auto', false, false, true), false, 'Mac');
-  assert.strictEqual(f('auto', true, false, false), true);
-  assert.strictEqual(f('auto', true, true, false), false, '한국어 페이지');
-  assert.strictEqual(f('auto', true, true, true), true, '번역했으면 되돌릴 수 있어야 함');
-  assert.strictEqual(f('on', false, true, false), true);
-  assert.strictEqual(f('off', true, false, true), false);
+  assert.strictEqual(f('auto', false, false), true);
+  assert.strictEqual(f('auto', true, false), false, '한국어 페이지');
+  assert.strictEqual(f('auto', true, true), true, '번역했으면 되돌릴 수 있어야 함');
+  assert.strictEqual(f('on', true, false), true);
+  assert.strictEqual(f('off', false, true), false);
+});
+
+test('페이지 버튼: 언어는 lang보다 실제 글을 믿는다', () => {
+  const { looksKorean } = load(['looksKorean', 'isAlreadyKorean', 'countAllLetters', 'countUnicodeRange']);
+  const en = 'The moon pulls on the ocean every day';
+  const ko = '달은 날마다 바다를 끌어당깁니다';
+  assert.strictEqual(looksKorean([en, en, ko], 'ko', '홈'), false, '메뉴만 한국어인 해외 사이트');
+  assert.strictEqual(looksKorean([ko, ko, en], 'en', 'Blog'), true, 'lang을 안 고친 한국 사이트');
+  assert.strictEqual(looksKorean([], 'ko-KR', 'Home'), true, '긴 글이 없으면 lang');
+  assert.strictEqual(looksKorean([], 'en', '홈'), false);
+  assert.strictEqual(looksKorean([], '', '한국어 제목'), true);
 });
 
 test('페이지 버튼: 누르면 할 일을 글자로 보여주고 그대로 한다', () => {
