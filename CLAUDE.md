@@ -12,7 +12,7 @@
 popup (팝업, ephemeral)          background page (event page)         content script (탭에 주입)
 ─────────────────────           ──────────────────────────           ──────────────────────
 실행 표면만 담당.                 번역 오케스트레이션 전체 담당.          DOM 텍스트 추출/주입만 담당.
-실행용 설정·서버 선택.             LLM 서버 API 호출 (fetch).           LLM 호출 안 함 (CSP로 막힘).
+실행용 설정·서버·모델.            LLM 서버 API 호출 (fetch).           LLM 호출 안 함 (CSP로 막힘).
 연결 상태 체크(fetch 직접).       AbortController로 취소 처리.
 버튼 클릭 → runtime.sendMessage  chrome.tabs.sendMessage로            chrome.runtime.sendMessage로
   로 background에 위임             content script에 지시                 popup에 진행상황 보고
@@ -69,7 +69,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 | `manifest.json` | MV2. `background.page: "background.html"`, **`persistent: false`**(2026-07-26, iOS 이식 2단계 — 아래 "비영속 background와 세션 keepalive" 참고). content_scripts는 모든 `http(s)://*/*`에 `document_idle`로 주입 |
 | `background.html` | `background.js`를 감싸는 얇은 wrapper (charset 고정용, 로직 없음) |
 | `background.js` | 번역 오케스트레이션 전체: 메시지 리스너, LLM 서버 API 호출, 번역 파싱, 언어 감지, 취소 처리 |
-| `popup/popup.html`, `popup.js`, `popup.css` | 실행 표면. 버튼 3개(번역/원문 ↔ 번역 보기/취소), 진행률, 연결 상태, 원본 언어·번역 모드·서버 전환(2개 이상 등록 시), 설정 페이지 열기 |
+| `popup/popup.html`, `popup.js`, `popup.css` | 실행 표면. 버튼 3개(번역/원문 ↔ 번역 보기/취소), 진행률, 연결 상태, 원본 언어·번역 모드·모델 선택·서버 전환(2개 이상 등록 시), 설정 페이지 열기 |
 | `options/options.html`, `options.js`, `options.css` | 설정 전용 페이지(2026-07-26 분리). 2열 마스터-디테일 5섹션(번역/서버/번역 품질/성능/표시), 설정 편집·서버 여러 개 등록·모델 목록 조회(연결 테스트)·기본값 복원, Save 버튼 없이 즉시 저장. 설계 근거는 `docs/superpowers/specs/2026-07-26-options-page-design.md` |
 | `content.js`, `content.css` | 블록 단위 추출/직렬화/절단·마커 주입·원문 ↔ 번역 전환(주 경로) + 텍스트 노드 추출(TreeWalker, 폴백 경로), 페이지 진행률 표시기(`progressStyle`로 하단 막대/우하단 도넛/숨김) |
 | `test-page.html` | 수동 테스트용 로컬 픽스처 페이지 |
@@ -320,6 +320,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - 목록이 비어 있으면(도입 이전 설정) `serverList()`가 최상위 값을 1번 서버로 취급 — 별도 마이그레이션 없음
 - 목록 갱신은 반드시 `writeSettings((s) => patch)` **함수형**으로 — 배열을 낡은 스냅샷으로 통째로 덮는 사고 방지
 - 모델 목록·연결 테스트는 `GET /v1/models` 하나(`refreshModels`). 목록을 못 읽거나 '직접 입력'이면 텍스트 입력으로 폴백. 빠른 서버 전환 시 앞 서버의 늦은 응답은 시퀀스 번호로 버린다(popup의 `checkConnection`도 동일)
+- popup의 모델 선택도 `updateServerPatch`로 저장한다. 연결 확인(`checkConnection`)이 받은 목록을 쓰고, 목록을 모르면 저장된 모델만 보여주고 잠근다
 - '기본값으로 복원'은 접속 정보(`RESET_KEEP`)를 건드리지 않는다
 
 ### 설정 읽기/쓰기 규약 (writer가 둘 — 어기면 조용한 데이터 손실)
@@ -368,7 +369,7 @@ translationState = {
 
 ## 알려진 이슈 / 미해결
 
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 48개, `test/background-logic.test.js` 108개, `test/options-logic.test.js` 31개, 총 232개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 48개, `test/background-logic.test.js` 108개, `test/options-logic.test.js` 33개, 총 234개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**

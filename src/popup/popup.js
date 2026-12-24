@@ -4,7 +4,7 @@
  * - 번역 버튼 클릭 → background script에 start-translate 메시지 전송
  * - progress / done / error 메시지 수신 (background script에서)
  * - LLM 서버 연결 상태 체크 (serverUrl은 읽기만 — 편집은 options 페이지)
- * - 실행용 설정(sourceLang/translationMode)과 사용할 서버 선택만 편집·저장
+ * - 실행용 설정(sourceLang/translationMode)과 사용할 서버·모델 선택만 편집·저장
  * - 원문 ↔ 번역 전환 버튼 영속성 / 진행 중 표시 (get-session-state 질의)
  *
  * 서버·튜닝 설정 9개는 options/options.html로 분리됨 (2026-07-26).
@@ -55,6 +55,7 @@ const sourceLang = $('#sourceLang');
 const translationMode = $('#translationMode');
 const serverRow = $('#serverRow');
 const serverSelect = $('#serverSelect');
+const modelSelect = $('#modelSelect');
 const btnSettings = $('#btnSettings');
 const autoRow = $('#autoRow');
 const autoText = $('#autoText');
@@ -62,6 +63,7 @@ const btnAutoStop = $('#btnAutoStop');
 const errorMsg = $('#errorMsg');
 
 let settings = { ...DEFAULT_SETTINGS };
+let modelIds = null; // 지금 서버의 모델 목록. null = 아직 모름(확인 중이거나 연결 실패)
 
 // ── 초기화 ──────────────────────────────────────────────
 
@@ -190,11 +192,12 @@ function buildApiHeaders(settings) {
   return headers;
 }
 
-// 팝업이 편집하는 건 실행용 2개뿐 — 나머지는 options 페이지 소관이라 폼이 없다
+// 팝업이 편집하는 건 실행용 2개와 서버·모델 선택뿐 — 나머지는 options 페이지 소관이라 폼이 없다
 function applySettingsToForm(s) {
   sourceLang.value = s.sourceLang || 'auto';
   translationMode.value = s.translationMode || 'batch';
   renderServerSelect(s);
+  renderModelSelect();
 }
 
 // 서버가 하나면 고를 게 없으므로 줄 자체를 숨긴다
@@ -209,6 +212,30 @@ function renderServerSelect(s) {
     serverSelect.appendChild(option);
   }
   serverSelect.value = activeServer(s).id;
+}
+
+// 목록을 못 받았으면 저장된 모델만 보여주고 잠근다
+function renderModelSelect() {
+  const { options, disabled } = modelChoices(modelIds, settings.model);
+  modelSelect.textContent = '';
+  for (const { value, label } of options) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    modelSelect.appendChild(option);
+  }
+  modelSelect.value = settings.model || '';
+  modelSelect.disabled = disabled;
+}
+
+function modelChoices(ids, model) {
+  const known = ids || [];
+  const options = known.map((id) => ({ value: id, label: id }));
+  if (!model) options.unshift({ value: '', label: '모델을 선택하세요' });
+  else if (known.indexOf(model) < 0) {
+    options.unshift({ value: model, label: ids ? `${model} (서버 목록에 없음)` : model });
+  }
+  return { options, disabled: known.length === 0 };
 }
 
 // 부분 갱신 — options 페이지도 같은 storage 키를 쓰므로 팝업이 들고 있는 스냅샷을
@@ -273,9 +300,21 @@ function selectServerPatch(s, id) {
   };
 }
 
+function updateServerPatch(s, id, changes) {
+  const servers = serverList(s).map((x) => (x.id === id ? { ...x, ...changes } : x));
+  const next = { ...s, servers, activeServerId: activeServer(s).id };
+  return { servers, ...selectServerPatch(next, next.activeServerId) };
+}
+
 function serverLabel(server) {
   const host = formatServerHost(server.serverUrl);
   return server.name ? `${server.name} (${host})` : host;
+}
+
+// options.js에 같은 함수가 중복 존재
+function parseModelIds(data) {
+  const list = data && Array.isArray(data.data) ? data.data : [];
+  return list.map((m) => m && m.id).filter((id) => typeof id === 'string' && id !== '');
 }
 
 // ── 연결 상태 체크 (popup에서 직접 fetch) ────────────────
@@ -285,6 +324,8 @@ let connectionSeq = 0; // 서버를 빠르게 바꿀 때 앞 서버의 늦은 �
 async function checkConnection() {
   const seq = ++connectionSeq;
   setStatus('checking', 'LLM 서버 확인 중...');
+  modelIds = null; // 앞 서버의 모델을 고르지 못하도록
+  renderModelSelect();
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
@@ -303,8 +344,11 @@ async function checkConnection() {
       throw new Error(`HTTP ${response.status}`);
     }
 
-    await response.json();
-    if (seq === connectionSeq) setStatus('connected', `연결됨 (${formatServerHost(url)})`);
+    const ids = parseModelIds(await response.json());
+    if (seq !== connectionSeq) return;
+    setStatus('connected', `연결됨 (${formatServerHost(url)})`);
+    modelIds = ids;
+    renderModelSelect();
   } catch (err) {
     if (seq === connectionSeq) setStatus('disconnected', '연결 실패 — LLM 서버에 닿지 않음');
   } finally {
@@ -494,4 +538,11 @@ translationMode.addEventListener('change', () => {
 serverSelect.addEventListener('change', () => {
   const id = serverSelect.value;
   writeSettings((s) => selectServerPatch(s, id), () => checkConnection());
+});
+
+// 서버 목록에도 함께 저장해야 서버를 바꿨다 돌아와도 유지된다
+modelSelect.addEventListener('change', () => {
+  const id = serverSelect.value;
+  const model = modelSelect.value;
+  writeSettings((s) => updateServerPatch(s, id, { model }));
 });

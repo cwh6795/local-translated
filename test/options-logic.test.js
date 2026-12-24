@@ -402,6 +402,21 @@ test('단축키 입력: 조합키가 있어야 저장하고, 지우기·취소·
   assert.strictEqual(formatShortcut(''), '');
 });
 
+test('popup 모델 선택: 목록에 없는 모델도 유지하고, 목록을 모르면 잠근다', () => {
+  const f = new Function(`${extractFrom(popupSrc, 'modelChoices')}; return modelChoices;`)();
+  const show = (r) => `${r.options.map((o) => o.label).join('|')} ${r.disabled}`;
+  assert.strictEqual(show(f(['a', 'b'], 'b')), 'a|b false');
+  assert.strictEqual(show(f(['a'], 'x')), 'x (서버 목록에 없음)|a false');
+  assert.strictEqual(show(f(null, 'x')), 'x true');
+  assert.strictEqual(show(f(['a'], '')), '모델을 선택하세요|a false');
+});
+
+test('popup 모델 선택: 저장·목록 해석이 options와 같다', () => {
+  for (const name of ['updateServerPatch', 'parseModelIds']) {
+    assert.strictEqual(extractFrom(popupSrc, name), extractFrom(optionsSrc, name), name);
+  }
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

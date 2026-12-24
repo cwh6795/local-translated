@@ -241,6 +241,17 @@ body {
   cursor: pointer;
 }
 
+/* 모델·서버 이름은 길어서 라벨만 남기고 다 쓴다 */
+#serverRow select,
+#modelRow select {
+  max-width: none;
+}
+
+.lang-row select:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 /* Settings Button */
 .btn-settings {
   display: flex;

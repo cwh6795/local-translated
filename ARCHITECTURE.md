@@ -541,7 +541,7 @@ iOS에서는 팝업이 시트로 뜨면서 시트 헤더에도 확장 이름이 
 | 섹션 | 항목 |
 |---|---|
 | 번역 | `sourceLang`, `translationMode` — 팝업과 공유 |
-| 서버 | `serverUrl`, `model` |
+| 서버 | `serverUrl`, `model` — 서버·모델 선택은 팝업과 공유 |
 | 번역 품질 | `maxSegmentChars`, `nodeFallback`, `filterEnabled`, `contextEnabled` |
 | 성능 | `maxConcurrentRequests`, `maxTokens`, `apiTimeout`, `reasoningEffort` |
 | 표시 | `progressStyle` — 페이지 진행률 표시기, `pageButton` — 페이지 버튼 (번역 동작에는 무영향) |
