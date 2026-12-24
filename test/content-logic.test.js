@@ -816,6 +816,52 @@ test('페이지 버튼: 아래로 내리면 숨고 올리면 나타난다', () =
   assert.strictEqual(step(0), false);
 });
 
+// ── 선택 번역 ───────────────────────────────────────────
+
+test('선택 번역: 번역할 글이 있을 때만, 줄은 유지하고 공백은 정리한다', () => {
+  const { selectionText } = load(['selectionText', 'countAllLetters', 'countUnicodeRange', 'isAlreadyKorean']);
+  assert.strictEqual(selectionText('  Hello   world \n\n  Next\tline '), 'Hello world\nNext line');
+  assert.strictEqual(selectionText(' 123 — '), '');
+  assert.strictEqual(selectionText('이미 한국어 문장입니다'), '');
+});
+
+test('선택 번역: 짧게 선택하면 앞뒤 글을 함께 보낸다', () => {
+  const { selectionContext: f } = load(['selectionContext'], { SELECTION_CONTEXT_CHARS: 500 });
+  assert.strictEqual(f('bank', 'We sat on the  bank of the river.'), 'We sat on the bank of the river.');
+  assert.strictEqual(f('Same text', 'Same text'), '');
+  assert.strictEqual(f('x'.repeat(201), 'x'.repeat(400)), '');
+  const long = f('target', 'a '.repeat(1000) + 'target' + ' b'.repeat(1000));
+  assert.ok(long.length === 500 && long.includes('target'));
+});
+
+test('선택 번역: 말풍선은 아래 → 위 → 화면 안쪽 순으로 자리를 잡는다', () => {
+  const { placeBox } = load(['placeBox']);
+  const view = { width: 400, height: 800 }, size = { width: 200, height: 100 };
+  const at = (top, bottom, left) => { const r = placeBox({ top, bottom, left }, size, view, 8); return `${r.left},${r.top}`; };
+  assert.strictEqual(at(100, 120, 50), '50,128');
+  assert.strictEqual(at(700, 720, 390), '188,592', '오른쪽도 넘지 않음');
+  assert.strictEqual(at(0, 800, 0), '12,688');
+});
+
+test('선택 번역: 닫으면 요청을 취소하고, 늦게 온 답은 무시한다', () => {
+  const log = [];
+  const api = new Function('log', `
+    const BUBBLE_ID = 'b', document = { getElementById: () => null };
+    const chrome = { runtime: { sendMessage: (m) => log.push(m.action) } };
+    const renderBubble = (t) => log.push(t), keepalive = { stop: () => log.push('stop') };
+    let bubbleText = 'x', selectionRequest = { id: 1, box: {}, keepalive };
+    ${extract('closeBubble')}
+    ${extract('finishSelectionRequest')}
+    return { closeBubble, finishSelectionRequest, again() { selectionRequest = { id: 2, box: {}, keepalive }; } };`)(log);
+  api.closeBubble();
+  api.finishSelectionRequest(1, '늦은 답');
+  assert.strictEqual(log.join(), 'stop,cancel-text');
+  api.again();
+  api.finishSelectionRequest(1, '이전 답');
+  api.finishSelectionRequest(2, '번역');
+  assert.strictEqual(log.join(), 'stop,cancel-text,stop,번역');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

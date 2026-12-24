@@ -98,6 +98,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 **content → popup / background**
 - `{action: 'toggle-translate'}` — 단축키·페이지 버튼. background가 진행 중이면 취소, 아니면 시작
+- `{action: 'translate-text', requestId, text, context}`, `{action: 'cancel-text', requestId}` — 선택 번역. 결과는 background → content `{action: 'text-translated', requestId, text | error}`
 
 **popup → content**
 - `get-view-state`, `toggle-view` → `{hasTranslation, showingOriginal}` 응답
@@ -172,6 +173,16 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - 누른 직후 `시작 중`/`취소 중`(`pageButtonPending`) — 쉬던 background가 깨어나는 데 몇 초 걸려 눌렸는지 알 수 없었다. 응답이 없으면 10초 뒤 원래 글자로
 - 버튼을 바꾸는 코드는 `renderPageButton()` 하나이고 `withoutObserving()` 안에서 돈다
 
+### 선택 번역 (`selectionTranslate`)
+
+2026-12-24 추가, 기본 켜짐. 글을 선택하면 `번역` 버튼(`#lm-selection-button`)이 뜨고, 누르면 번역을 말풍선(`#lm-translate-bubble`)으로 보여준다. 페이지 원문은 바꾸지 않으며 페이지 번역 세션(`sessions`)과도 무관하다.
+
+- 흐름: `translate-text` → background가 **즉시 응답**하고 `handleTranslateText`가 번역 → `text-translated`. 요청 중에는 `createKeepalive` 핑이 돌고, 핑 응답이 `known: false`면 background가 죽었다 깨어난 것이므로 말풍선에 중단을 알린다
+- 닫으면(바깥 누르기·Esc·페이지 이동) `cancel-text`로 서버 요청까지 끊는다. 누른 채 움직인 것(스크롤)은 닫기로 보지 않는다
+- 200자 이하를 선택하면 앞뒤 글(최대 500자)을 컨텍스트로 함께 보낸다 — 단어 하나로는 뜻을 정할 수 없음
+- **터치 기기에서는 버튼을 화면 오른쪽 아래에 고정**(`선택 번역`)한다. iOS가 선택한 글 근처에 자기 메뉴를 띄워 그 자리의 버튼을 덮는다(시뮬레이터 확인)
+- `llmSemaphore`를 함께 쓰므로 페이지 번역 중이고 `maxConcurrentRequests: 1`이면 진행 중인 요청이 끝날 때까지 기다린다
+
 ### 진행률 보고 시점 (`reportProgress`)
 
 팝업(`action: 'progress'`) + 페이지 표시기(`action: 'setProgress'`, 위 "페이지 진행률 표시기" 참고) + `session.progress`(팝업 재오픈 복원용) 세 채널을 `reportProgress(tabId, session, percent, text, current, total)` 하나가 동기화한다. **보고 종류가 두 가지이고, 섞으면 안 된다**:
@@ -239,9 +250,9 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 이 단계는 **오케스트레이션을 옮기지 않고** 세션 keepalive만으로 iOS를 감당할 수 있는지 보는 최소 변경이다. 감당되면 재설계 스펙의 §2~§4(주도권 이전)는 불필요해지거나 연기된다. 판단 근거는 실기 결과.
 
-### keepalive / in-flight 추적 (iOS 이식 1단계 — **아직 미사용 배선**)
+### keepalive / in-flight 추적 (선택 번역이 사용)
 
-2026-07-26에 추가. **현재 파이프라인은 이 경로를 쓰지 않는다** — iOS 이식 재설계의 1단계로 메커니즘만 먼저 넣고 테스트로 박제한 것이다. 설계 전문은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`, 실측 근거는 `docs/ios-portability.md` §0.
+2026-07-26에 추가. **페이지 번역은 이 경로를 쓰지 않고**, 선택 번역이 `createKeepalive`와 `inFlight`를 쓴다(`callLlm`/`llm-request`는 아직 미사용). 설계 전문은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`, 실측 근거는 `docs/ios-portability.md` §0.
 
 배경: iOS의 비영속 background는 유휴 25~30초에 죽는데 **진행 중인 fetch는 유휴 타이머를 리셋하지 않는다**(실측). 반면 content script가 보내는 메시지는 리셋한다. 그래서 LLM 요청이 도는 동안 content script가 10초마다 핑을 보내 background를 살려둔다.
 
@@ -286,6 +297,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
   shortcutTranslate: 'Alt+KeyA', // 위 "단축키" 참고. '' = 끔
   shortcutToggle: 'Alt+KeyZ',
   pageButton: 'auto',        // 'auto'(터치 기기만) | 'on' | 'off' — 위 "페이지 버튼" 참고
+  selectionTranslate: true,  // 글을 선택하면 번역 버튼 표시 — 위 "선택 번역" 참고
   servers: [],               // 등록 서버 [{id, name, serverUrl, apiToken, model}] — 아래 "등록 서버 목록" 참고
   activeServerId: '',
 }
@@ -356,7 +368,7 @@ translationState = {
 
 ## 알려진 이슈 / 미해결
 
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 44개, `test/background-logic.test.js` 106개, `test/options-logic.test.js` 31개, 총 226개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 45개, `test/content-logic.test.js` 48개, `test/background-logic.test.js` 108개, `test/options-logic.test.js` 31개, 총 232개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**

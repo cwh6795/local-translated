@@ -1261,6 +1261,25 @@ test('사용자 취소 메시지는 cancelled로 표시되어 팝업이 에러�
   assert.ok(!failed.messages[0].cancelled, '진짜 실패는 에러로 남아야 함');
 });
 
+// ── 선택 번역 ───────────────────────────────────────────
+
+test('선택 번역: 빠진 줄은 원문으로, 한 줄은 번호 없는 답도 받는다', () => {
+  const { joinTranslatedLines: f } = load(['joinTranslatedLines', 'parseLineTranslations'], { console: { log() {} } });
+  assert.strictEqual(f('0: 하나\n1: 둘', ['one', 'two']), '하나\n둘');
+  assert.strictEqual(f('0: 하나', ['one', 'two']), '하나\ntwo');
+  assert.strictEqual(f('하나', ['one']), '하나');
+  assert.strictEqual(f('엉뚱한 답', ['one', 'two']), '');
+  assert.strictEqual(f(null, ['one']), '');
+});
+
+test('배선: 선택 번역은 즉시 응답하고, 닫으면 취소되며, 끝나면 정리한다', () => {
+  const fn = extract('handleTranslateText');
+  assert.ok(/finally \{\s*releaseInFlight\(requestId\)/.test(fn));
+  assert.ok(fn.indexOf('registerInFlight(') < fn.indexOf('await '), '첫 핑보다 먼저 등록돼야 한다');
+  assert.ok(fn.includes('session.cancelled = true'), '취소와 타임아웃을 구분해야 재시도하지 않는다');
+  assert.ok(!fn.includes('sessions.'), '페이지 번역 세션과 섞이면 안 됨');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

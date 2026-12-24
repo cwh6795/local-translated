@@ -37,6 +37,7 @@ const DEFAULT_SETTINGS = {
   shortcutTranslate: 'Alt+KeyA', // 번역/취소. 빈 문자열이면 끔
   shortcutToggle: 'Alt+KeyZ',    // 원문 ↔ 번역
   pageButton: 'auto',           // 'auto'(터치 기기만) | 'on' | 'off'
+  selectionTranslate: true,  // 글을 선택하면 번역 버튼을 띄운다 (content가 소비)
   servers: [],               // 등록 서버 목록 (popup/options 전용 — background는 위 serverUrl/apiToken/model만 봄)
   activeServerId: '',
 };
@@ -373,8 +374,18 @@ function setupMessageListener() {
     if (message.action === 'keepalive') {
       // 응답 내용보다 '메시지를 받았다'는 사실 자체가 본체다 —
       // 이벤트 수신이 iOS 비영속 background의 유휴 타이머를 리셋한다.
-      touchInFlight(message.requestId, Date.now());
-      sendResponse({ ok: true });
+      const known = touchInFlight(message.requestId, Date.now());
+      sendResponse({ ok: true, known });
+      return false;
+    }
+    if (message.action === 'translate-text' && sender.tab) {
+      handleTranslateText(sender.tab.id, message);
+      sendResponse({ ok: true }); // 결과는 text-translated로 따로 — start-translate와 같은 이유
+      return false;
+    }
+    if (message.action === 'cancel-text') {
+      const entry = inFlight.get(message.requestId);
+      if (entry) entry.controller.abort();
       return false;
     }
     if (message.action === 'auto-translate' && sender.tab) {
@@ -1334,6 +1345,41 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
 }
 
 // ── LLM 서버 API 호출 ──────────────────────────────────
+
+// ── 선택 번역 ────────────────────────────────────────────
+
+// 페이지 번역 세션(sessions)과 무관하다 — 페이지를 번역하는 중에도 쓸 수 있고 서로 취소하지 않는다.
+// 말풍선을 닫거나 탭이 사라져 핑이 끊기면 inFlight가 끊어준다
+async function handleTranslateText(tabId, { requestId, text, context }) {
+  const session = { abortController: new AbortController(), cancelled: false };
+  registerInFlight(requestId, {
+    abort() {
+      session.cancelled = true; // 타임아웃과 구분 — 재시도하지 않는다
+      session.abortController.abort();
+    },
+  }, Date.now());
+  const reply = (result) => chrome.tabs.sendMessage(tabId, { action: 'text-translated', requestId, ...result }).catch(() => {});
+  try {
+    await loadSettings();
+    llmSemaphore.setLimit(effectiveMaxConcurrent(settings));
+    const lines = text.split('\n');
+    const contextBlock = context ? `Passage containing the text: ${context}` : null;
+    const response = await callChatCompletions(lines, settings.sourceLang, settings, session, contextBlock);
+    const translated = joinTranslatedLines(response, lines);
+    await reply(translated ? { text: translated } : { error: '모델이 번역을 돌려주지 않았습니다.' });
+  } catch (err) {
+    if (!session.cancelled) await reply({ error: `번역 실패: ${err.message}` });
+  } finally {
+    releaseInFlight(requestId);
+  }
+}
+
+// 빠진 줄은 원문으로 채운다. 한 줄짜리는 모델이 번호 없이 답하는 일이 흔해 그대로 받아준다
+function joinTranslatedLines(response, lines) {
+  const { results, missing } = parseLineTranslations(response || '', lines.length);
+  if (missing.length === lines.length) return lines.length === 1 ? (response || '').trim() : '';
+  return lines.map((line, i) => results[i] || line).join('\n');
+}
 
 // 'none'도 반드시 보낸다 — 빼면 reasoning 모델은 자기 기본값(대개 가장 깊은 생각)으로 돈다.
 // 이 값을 모르는 서버는 400으로 거절하므로 그때만 빼고 다시 보낸다

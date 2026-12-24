@@ -53,6 +53,7 @@ let settings = {
   shortcutTranslate: 'Alt+KeyA',
   shortcutToggle: 'Alt+KeyZ',
   pageButton: 'auto',
+  selectionTranslate: true,
 };
 
 let originalMap = new Map();  // id → { node, originalText }
@@ -78,6 +79,7 @@ async function init() {
   setupRouteReset();
   setupShortcuts();
   setupPageButton();
+  setupSelectionTranslate();
   renderProgress();
 }
 
@@ -207,6 +209,7 @@ function setupSettingsSync() {
     settings = normalizeSettings({ ...settings, ...(changes.settings.newValue || {}) });
     renderProgress();
     renderPageButton();
+    if (settings.selectionTranslate === false) closeSelectionTranslate();
     if (settings.autoTranslate !== true) stopAuto('setting');
   });
 }
@@ -1196,6 +1199,214 @@ function showPageNotice(text) {
   }), 4000);
 }
 
+// ── 선택 번역 (말풍선) ───────────────────────────────────
+// 글을 선택하면 그 아래에 버튼이 뜨고, 누르면 번역을 말풍선으로 보여준다. 페이지 원문은 건드리지 않는다.
+
+const SELECTION_BUTTON_ID = 'lm-selection-button';
+const BUBBLE_ID = 'lm-translate-bubble';
+const SELECTION_DELAY_MS = 350; // 드래그하는 동안 버튼이 따라다니지 않도록
+const SELECTION_MAX_CHARS = 3000;
+const SELECTION_CONTEXT_CHARS = 500;
+let selectionTimer = null;
+let selectionTarget = null;  // 버튼이 가리키는 { text, context, box }
+let selectionRequest = null; // 응답을 기다리는 { id, keepalive }
+let bubbleText = null;       // 지금 말풍선이 보여주는 원문
+let pressStart = null;
+
+function setupSelectionTranslate() {
+  document.addEventListener('selectionchange', () => {
+    clearTimeout(selectionTimer);
+    selectionTimer = setTimeout(updateSelectionButton, SELECTION_DELAY_MS);
+  });
+  // 바깥을 누르면 닫는다. 누른 채 움직이면(스크롤) 닫지 않는다
+  window.addEventListener('pointerdown', (e) => { pressStart = { x: e.clientX, y: e.clientY }; }, true);
+  window.addEventListener('pointerup', (e) => {
+    if (!bubbleText || !pressStart || isOwnSelectionUi(e.target)) return;
+    if (Math.hypot(e.clientX - pressStart.x, e.clientY - pressStart.y) < 10) closeBubble();
+  }, true);
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSelectionTranslate(); }, true);
+}
+
+function isOwnSelectionUi(node) {
+  const el = node && (node.nodeType === 1 ? node : node.parentElement);
+  return !!(el && el.closest && el.closest(`#${SELECTION_BUTTON_ID}, #${BUBBLE_ID}`));
+}
+
+// 번역할 게 없으면 빈 문자열
+function selectionText(raw) {
+  const text = raw.split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
+  return countAllLetters(text) === 0 || isAlreadyKorean(text) ? '' : text;
+}
+
+// 짧게 선택한 말은 그것만으로 뜻을 알 수 없어 앞뒤 글을 함께 보낸다
+function selectionContext(text, around) {
+  const whole = around.replace(/\s+/g, ' ').trim();
+  if (text.length > 200 || whole.length <= text.length) return '';
+  const at = Math.max(0, whole.indexOf(text));
+  const start = Math.max(0, Math.min(at - (SELECTION_CONTEXT_CHARS - text.length) / 2, whole.length - SELECTION_CONTEXT_CHARS));
+  return whole.slice(start, start + SELECTION_CONTEXT_CHARS);
+}
+
+function updateSelectionButton() {
+  const sel = window.getSelection();
+  if (settings.selectionTranslate === false || !sel || sel.isCollapsed || sel.rangeCount === 0) return removeSelectionButton();
+  if (isOwnSelectionUi(sel.anchorNode)) return; // 말풍선 글을 복사하려고 선택한 것
+  const range = sel.getRangeAt(0);
+  const holder = range.commonAncestorContainer;
+  const el = holder.nodeType === 1 ? holder : holder.parentElement;
+  const text = selectionText(sel.toString());
+  if (!text || isTypingTarget(document.activeElement) || (el && el.isContentEditable)) return removeSelectionButton();
+  if (text === bubbleText) return;
+  const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+  if (rects.length === 0) return removeSelectionButton();
+  const first = rects[0];
+  const last = rects[rects.length - 1];
+  selectionTarget = {
+    text,
+    context: el ? selectionContext(text, el.textContent.slice(0, 20000)) : '',
+    // 문서 기준 좌표 — 스크롤해도 글을 따라간다
+    box: {
+      left: Math.min(first.left, last.left) + window.scrollX, right: last.right + window.scrollX,
+      top: first.top + window.scrollY, bottom: last.bottom + window.scrollY,
+    },
+  };
+  showSelectionButton();
+}
+
+// iOS는 선택한 글 위아래에 자기 메뉴(복사하기…)를 띄워 그 근처 버튼을 덮는다.
+// 터치 기기에서는 버튼을 화면 오른쪽 아래에 고정한다(content.css)
+function isTouchDevice() {
+  return window.matchMedia('(pointer: coarse)').matches;
+}
+
+function showSelectionButton() {
+  const touch = isTouchDevice();
+  withoutObserving(() => {
+    let el = document.getElementById(SELECTION_BUTTON_ID);
+    if (!el) {
+      el = document.createElement('button');
+      el.id = SELECTION_BUTTON_ID;
+      el.type = 'button';
+      el.setAttribute('translate', 'no');
+      el.textContent = touch ? '선택 번역' : '번역';
+      // 버튼을 누르는 순간 선택이 풀려 버튼이 사라지는 것 방지. touchstart를 막으면 click이 안 오므로 touchend로 받는다
+      for (const type of ['mousedown', 'touchstart']) el.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+      el.addEventListener('click', onSelectionButton);
+      el.addEventListener('touchend', onSelectionButton);
+      document.body.appendChild(el);
+    }
+    if (!touch) placeNear(el, selectionTarget.box, selectionTarget.box.right);
+  });
+}
+
+function onSelectionButton(event) {
+  event.stopPropagation();
+  if (!event.isTrusted || !selectionTarget) return;
+  const target = selectionTarget;
+  if (isTouchDevice()) window.getSelection().removeAllRanges(); // iOS 메뉴가 말풍선을 가리지 않도록
+  translateSelection(target);
+}
+
+// 선택 아래에 두되, 자리가 없으면 위로. 페이지가 body를 어떻게 배치했든 맞도록 놓아보고 어긋난 만큼 옮긴다
+function placeNear(el, box, wantLeft) {
+  el.style.left = '0px';
+  el.style.top = '0px';
+  const at = el.getBoundingClientRect();
+  const { left, top } = placeBox({
+    top: box.top - window.scrollY, bottom: box.bottom - window.scrollY, left: wantLeft - window.scrollX,
+  }, at, { width: document.documentElement.clientWidth, height: window.innerHeight }, 8);
+  el.style.left = `${left - at.left}px`;
+  el.style.top = `${top - at.top}px`;
+}
+
+function placeBox(box, size, view, gap) {
+  const left = Math.max(12, Math.min(box.left, view.width - size.width - 12));
+  const below = box.bottom + gap;
+  const above = box.top - gap - size.height;
+  if (below + size.height <= view.height - 12) return { left, top: below };
+  if (above >= 12) return { left, top: above };
+  // 화면보다 길게 선택했으면 보이는 곳 안쪽에
+  return { left, top: Math.max(12, view.height - size.height - 12) };
+}
+
+function translateSelection({ text, context, box }) {
+  closeSelectionTranslate();
+  bubbleText = text;
+  if (text.length > SELECTION_MAX_CHARS) {
+    renderBubble(`선택한 글이 너무 깁니다. ${SELECTION_MAX_CHARS.toLocaleString()}자까지 번역할 수 있습니다.`, box, 'lm-error');
+    return;
+  }
+  renderBubble('번역 중…', box, 'lm-waiting');
+  const id = newRequestId();
+  const send = (message) => {
+    try {
+      return Promise.resolve(chrome.runtime.sendMessage(message)).catch(() => undefined);
+    } catch (err) {
+      return Promise.resolve(undefined); // 확장이 업데이트되어 연결이 끊긴 페이지
+    }
+  };
+  const keepalive = createKeepalive(id, {
+    // background가 요청을 잊었으면(종료 후 재기동) 답이 영영 안 오므로 알려준다
+    send: (message) => send(message).then((r) => {
+      if (r && r.known === false) finishSelectionRequest(id, null, '번역이 중단되었습니다. 다시 시도해 주세요.');
+    }),
+    setInterval: (fn, ms) => setInterval(fn, ms),
+    clearInterval: (h) => clearInterval(h),
+    intervalMs: KEEPALIVE_INTERVAL_MS,
+  });
+  selectionRequest = { id, keepalive, box };
+  keepalive.start();
+  send({ action: 'translate-text', requestId: id, text, context }).then((r) => {
+    if (!r) finishSelectionRequest(id, null, '확장 프로그램이 응답하지 않습니다. 페이지를 새로 고쳐 주세요.');
+  });
+}
+
+function finishSelectionRequest(id, text, error) {
+  if (!selectionRequest || selectionRequest.id !== id) return; // 이미 닫았거나 다른 글을 번역 중
+  const { box, keepalive } = selectionRequest;
+  keepalive.stop();
+  selectionRequest = null;
+  renderBubble(error || text, box, error ? 'lm-error' : '');
+}
+
+function renderBubble(text, box, state) {
+  withoutObserving(() => {
+    let el = document.getElementById(BUBBLE_ID);
+    if (!el) {
+      el = document.createElement('div');
+      el.id = BUBBLE_ID;
+      el.setAttribute('translate', 'no');
+      el.setAttribute('role', 'status');
+      document.body.appendChild(el);
+    }
+    el.className = state;
+    el.textContent = text;
+    placeNear(el, box, box.left);
+  });
+}
+
+function removeSelectionButton() {
+  selectionTarget = null;
+  const el = document.getElementById(SELECTION_BUTTON_ID);
+  if (el) withoutObserving(() => el.remove());
+}
+
+function closeBubble() {
+  bubbleText = null;
+  if (selectionRequest) {
+    selectionRequest.keepalive.stop();
+    try { chrome.runtime.sendMessage({ action: 'cancel-text', requestId: selectionRequest.id }); } catch (err) { /* 연결 끊김 */ }
+    selectionRequest = null;
+  }
+  const el = document.getElementById(BUBBLE_ID);
+  if (el) withoutObserving(() => el.remove());
+}
+
+function closeSelectionTranslate() {
+  removeSelectionButton();
+  closeBubble();
+}
+
 // ── SPA 라우트 변경 ──────────────────────────────────────
 
 // 레거시 경로뿐 아니라 블록 단위 경로 상태도 함께 비워야
@@ -1207,6 +1418,7 @@ function setupRouteReset() {
     unitMap.clear();
     unitUndoRecords = [];
     showingOriginal = false;
+    closeSelectionTranslate();
     chrome.storage.local.remove('originalMap');
     renderPageButton();
   });
@@ -1654,6 +1866,10 @@ function setupMessageHandler() {
     console.log(`[LM Translate] sender:`, sender ? JSON.stringify(sender) : 'null');
 
     switch (message.action) {
+      case 'text-translated':
+        finishSelectionRequest(message.requestId, message.text, message.error);
+        return false;
+
       case 'extract-units': {
         console.log('[LM Translate] extract-units requested');
         const units = extractUnits();
