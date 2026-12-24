@@ -52,6 +52,7 @@ let settings = {
   autoTranslate: false,
   shortcutTranslate: 'Alt+KeyA',
   shortcutToggle: 'Alt+KeyZ',
+  shortcutChat: 'Alt+KeyX',
   pageButton: 'auto',
   selectionTranslate: true,
 };
@@ -80,6 +81,7 @@ async function init() {
   setupShortcuts();
   setupPageButton();
   setupSelectionTranslate();
+  setupChat();
   renderProgress();
 }
 
@@ -1069,12 +1071,15 @@ function setupShortcuts() {
 
 function onShortcutKey(event) {
   // isTrusted: 페이지 스크립트가 만든 가짜 키 입력으로 번역이 시작되면 안 된다
-  if (!event.isTrusted || event.repeat || isTypingTarget(event.composedPath()[0])) return;
+  if (!event.isTrusted || event.repeat || isTypingTarget(event.composedPath()[0]) || isChatHost(event.target)) return;
   const pressed = shortcutFromEvent(event);
   if (pressed === settings.shortcutTranslate) {
     chrome.runtime.sendMessage({ action: 'toggle-translate' });
   } else if (pressed === settings.shortcutToggle) {
     toggleView();
+  } else if (pressed === settings.shortcutChat) {
+    if (selectionTarget) askAboutSelection(selectionTarget);
+    else openChat('ask');
   } else {
     return;
   }
@@ -1130,6 +1135,7 @@ function renderPageButton() {
     el.textContent = pageButtonLabel(manualRunning, translated, showingOriginal, pageButtonPending !== null);
     el.classList.toggle('lm-hidden', pageButtonHidden && !manualRunning);
   });
+  renderChatLauncher();
 }
 
 function onPageButtonTap(event) {
@@ -1211,6 +1217,7 @@ function showPageNotice(text) {
 // 페이지 원문은 건드리지 않는다 — 밑줄도 DOM이 아니라 CSS Highlight로 그린다.
 
 const SELECTION_BUTTON_ID = 'lm-selection-button';
+const ASK_BUTTON_ID = 'lm-ask-button';
 const BUBBLE_ID = 'lm-translate-bubble';
 const JOB_TOAST_ID = 'lm-selection-toast';
 const SELECTION_DELAY_MS = 350; // 드래그하는 동안 버튼이 따라다니지 않도록
@@ -1283,7 +1290,7 @@ function rangeBox(range) {
 
 function isOwnSelectionUi(node) {
   const el = node && (node.nodeType === 1 ? node : node.parentElement);
-  return !!(el && el.closest && el.closest('.lm-selection-ui'));
+  return !!(el && el.closest && el.closest(`.lm-selection-ui, #${CHAT_HOST_ID}`));
 }
 
 // 번역할 게 없으면 빈 문자열
@@ -1312,7 +1319,7 @@ function updateSelectionButton() {
   if (!text || isTypingTarget(document.activeElement) || (el && el.isContentEditable)) return removeSelectionButton();
   const box = rangeBox(range);
   if (!box) return removeSelectionButton();
-  selectionTarget = { text, context: el ? selectionContext(text, el.textContent.slice(0, 20000)) : '', range, box };
+  selectionTarget = { text, context: el ? selectionContext(text, el.textContent.slice(0, 20000)) : '', range, box, el };
   showSelectionButton();
 }
 
@@ -1350,7 +1357,19 @@ function showSelectionButton() {
       el.textContent = touch ? '선택 번역' : '번역';
       document.body.appendChild(el);
     }
-    if (!touch) placeNear(el, selectionTarget.box, selectionTarget.box.right);
+    let ask = document.getElementById(ASK_BUTTON_ID);
+    if (!ask) {
+      ask = makeSelectionUi('button', '', () => { if (selectionTarget) askAboutSelection(selectionTarget); });
+      ask.id = ASK_BUTTON_ID;
+      ask.textContent = '질문하기';
+      document.body.appendChild(ask);
+    }
+    if (touch) return; // 화면 오른쪽 아래에 고정 (content.css)
+    // 둘을 나란히 — 오른쪽 끝에서 질문하기가 잘리지 않게 그만큼 왼쪽에서 시작한다
+    const room = document.documentElement.clientWidth - ask.offsetWidth - el.offsetWidth - 16;
+    placeNear(el, selectionTarget.box, Math.min(selectionTarget.box.right, window.scrollX + room));
+    const at = el.getBoundingClientRect();
+    moveTo(ask, at.right + 6, at.top);
   });
 }
 
@@ -1421,6 +1440,7 @@ function isSameRange(a, b) {
 }
 
 function sendToBackground(message) {
+  if (message.action.startsWith('chat-')) message.at = location.href; // Safari를 껐다 켠 뒤 대화를 이 탭에 되돌려 주기 위해
   try {
     return Promise.resolve(chrome.runtime.sendMessage(message)).catch(() => undefined);
   } catch (err) {
@@ -1555,6 +1575,11 @@ function openBubble(job) {
     el.id = BUBBLE_ID;
     el.setAttribute('role', 'status');
     el.textContent = job.result;
+    if (job.state === 'done') {
+      const ask = makeSelectionUi('button', 'lm-bubble-ask', () => askAboutSelection(job));
+      ask.textContent = '질문하기';
+      el.appendChild(ask);
+    }
     document.body.appendChild(el);
     placeNear(el, job.box, job.box.left);
     const at = el.getBoundingClientRect();
@@ -1622,8 +1647,10 @@ function showJob(job) {
 
 function removeSelectionButton() {
   selectionTarget = null;
-  const el = document.getElementById(SELECTION_BUTTON_ID);
-  if (el) withoutObserving(() => el.remove());
+  withoutObserving(() => [SELECTION_BUTTON_ID, ASK_BUTTON_ID].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.remove();
+  }));
 }
 
 // 페이지 이동·설정 끔 — 맡긴 번역까지 모두 그만둔다
@@ -1632,6 +1659,481 @@ function closeSelectionTranslate() {
   closeBubble();
   selectionJobs.slice().forEach(removeJob);
 }
+
+// ── 질문하기 (챗봇) ──────────────────────────────────────
+//
+// 대화와 답은 background가 탭 단위로 갖고 있다. 여기는 보여주고 묻기만 하므로
+// 다른 페이지로 옮겨도 새 페이지의 content script가 같은 대화를 이어서 보여준다.
+// 화면은 닫힌 Shadow DOM 안에 둔다 — 사이트의 CSS와 섞이지 않고, 다른 사이트에서 나눈 대화를
+// 지금 페이지의 스크립트가 읽지 못한다.
+
+const CHAT_HOST_ID = 'lm-chat';
+const CHAT_PAGE_MAX_CHARS = 300000;
+const CHAT_SKIP_TAGS = new Set([
+  'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'IFRAME', 'NAV', 'ASIDE', 'FOOTER', 'BUTTON', 'INPUT', 'TEXTAREA', 'SELECT',
+]);
+let chatUi = null;        // 만들어 둔 화면 요소들
+let chatList = [];        // background가 준 이 탭의 대화. 최근 것이 앞
+let chatOpen = false;
+let chatView = 'talk';    // 'talk' | 'list'
+let chatCurrent = null;   // 보고 있는 대화 id. null이면 지금 페이지에 대한 새 대화
+let chatQuote = null;     // 질문에 붙일 인용 { text, around }
+let chatDrawn = '';       // 마지막으로 그린 내용 — 같으면 다시 그리지 않아 선택과 스크롤이 유지된다
+let chatDeleteArmed = null; // 확인을 기다리는 타이머
+let chatSending = false;
+let chatScrollY = 0;
+
+function setupChat() {
+  // 새로고침 없이 주소가 바뀌는 사이트도 있으므로, 탭을 떠날 때 지금 주소를 알려 둔다
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && chatList.length > 0) sendToBackground({ action: 'chat-ping' });
+  });
+  const refresh = () => sendToBackground({ action: 'chat-list' }).then((r) => { if (r) applyChats(r.chats); });
+  // 대화가 하나도 없으면 묻지 않는다 — 모든 페이지가 background를 깨우지 않도록
+  if (chrome.extension && chrome.extension.inIncognitoContext) refresh(); // 저장하지 않으므로 물어봐야 안다
+  else {
+    chrome.storage.local.get('chats', (data) => {
+      if (data && data.chats && Object.keys(data.chats).length > 0) refresh();
+    });
+  }
+  window.addEventListener('pageshow', (e) => { if (e.persisted) refresh(); }); // 뒤로 가기로 되살아난 페이지
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && isChatBusy(chatList)) refresh(); });
+  // 답을 기다리는 동안 background가 잠들지 않게 하고, 놓친 소식도 여기서 받는다
+  setInterval(() => { if (isChatBusy(chatList)) refresh(); }, KEEPALIVE_INTERVAL_MS);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', fitChatToKeyboard);
+    window.visualViewport.addEventListener('scroll', fitChatToKeyboard);
+  }
+}
+
+function isChatHost(node) {
+  return !!node && node.id === CHAT_HOST_ID;
+}
+
+function isChatBusy(list) {
+  return list.some((c) => c.turns.some((t) => t.state === 'waiting'));
+}
+
+function chatPageUrl() {
+  return location.href.split('#')[0];
+}
+
+function applyChats(list) {
+  chatList = list || [];
+  if (chatCurrent && !chatList.some((c) => c.id === chatCurrent)) chatCurrent = null;
+  markChatSeen();
+  renderChat();
+}
+
+function applyChatDelta({ chatId, turnId, answer, phase }) {
+  const chat = chatList.find((c) => c.id === chatId);
+  const turn = chat && chat.turns.find((t) => t.id === turnId);
+  if (!turn || turn.state !== 'waiting') return;
+  turn.answer = answer;
+  turn.phase = phase;
+  if (chatOpen && chatCurrent === chatId) renderAnswer(turn);
+}
+
+function markChatSeen() {
+  const chat = chatOpen && !document.hidden && chatList.find((c) => c.id === chatCurrent);
+  if (!chat || !chat.turns.some((t) => t.state !== 'waiting' && !t.seen)) return;
+  chat.turns.forEach((t) => { if (t.state !== 'waiting') t.seen = true; });
+  sendToBackground({ action: 'chat-seen', chatId: chat.id });
+}
+
+// mode 'ask': 지금 페이지에 묻는다 / 'resume': 진행 중이거나 최근의 대화를 본다
+function openChat(mode, quote) {
+  closeBubble();
+  removeSelectionButton();
+  chatOpen = true;
+  chatView = 'talk';
+  chatQuote = quote || null;
+  chatCurrent = pickChat(chatList, mode, chatPageUrl());
+  chatDrawn = '';
+  markChatSeen();
+  renderChat();
+  // 긴 답도 처음부터 읽도록 마지막 질문을 맨 위에
+  const last = chatUi.body.lastElementChild;
+  if (last) chatUi.body.scrollTop += last.getBoundingClientRect().top - chatUi.body.getBoundingClientRect().top - 14;
+  // 터치 기기에서 답을 보러 열었는데 키보드가 올라오면 화면을 가린다
+  if (mode === 'ask' || !isTouchDevice()) chatUi.input.focus();
+}
+
+function pickChat(list, mode, url) {
+  const unread = (c) => c.turns.some((t) => t.state === 'waiting' || !t.seen);
+  const here = list.find((c) => c.url === url);
+  const chosen = mode === 'ask' ? here : (list.find(unread) || here || list[0]);
+  return chosen ? chosen.id : null;
+}
+
+function closeChat() {
+  chatOpen = false;
+  clearTimeout(chatDeleteArmed);
+  chatDeleteArmed = null;
+  renderChat();
+}
+
+function askAboutSelection(target) {
+  const quote = { text: target.text.slice(0, SELECTION_MAX_CHARS), around: passageAround(target.el, target.text) };
+  window.getSelection().removeAllRanges();
+  openChat('ask', quote);
+}
+
+// 선택한 글의 앞뒤. 한 문단으로 부족하면 바깥 요소까지 넓힌다
+function passageAround(el, text) {
+  let holder = el;
+  while (holder && holder.parentElement && holder !== document.body && holder.textContent.length < text.length + 800) holder = holder.parentElement;
+  if (!holder) return '';
+  const whole = readableText(holder);
+  const at = whole.replace(/\s/g, ' ').indexOf(text.replace(/\s/g, ' ').slice(0, 40));
+  return at < 0 ? whole.slice(0, 1800) : whole.slice(Math.max(0, at - 900), at + text.length + 900);
+}
+
+// 읽을 글만 모은다: 메뉴·꼬리말·버튼과 보이지 않는 것은 뺀다
+function readableText(root) {
+  const out = [];
+  const visit = (node) => {
+    if (node.nodeType === 3) { out.push(node.nodeValue.replace(/\s+/g, ' ')); return; }
+    if (node.nodeType !== 1 || CHAT_SKIP_TAGS.has(node.tagName.toUpperCase())) return;
+    if (/^lm-/.test(node.id) || node.getAttribute('aria-hidden') === 'true') return;
+    if (/^(navigation|banner|contentinfo|complementary|search)$/.test(node.getAttribute('role') || '')) return;
+    const style = getComputedStyle(node);
+    if (style.display === 'none' || style.visibility === 'hidden') return;
+    const block = !/^(inline|contents)/.test(style.display) || node.tagName === 'BR';
+    if (block) out.push('\n');
+    if (node.tagName === 'PRE') out.push(node.textContent);
+    else node.childNodes.forEach(visit);
+    if (block) out.push('\n');
+  };
+  visit(root);
+  return out.join('').replace(/[ \t]*\n[ \t]*/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function chatPageText() {
+  const mains = document.querySelectorAll('main, [role="main"]');
+  const articles = document.querySelectorAll('article');
+  const root = mains.length === 1 ? mains[0] : (articles.length === 1 ? articles[0] : document.body);
+  let text = readableText(root);
+  if (text.length < 200 && root !== document.body) text = readableText(document.body);
+  if (text.length < 200) text = document.body.innerText.trim(); // 전부 걸러졌다 — 있는 그대로
+  return text.slice(0, CHAT_PAGE_MAX_CHARS);
+}
+
+function sendQuestion() {
+  const question = chatUi.input.value.trim();
+  if (!question || chatSending) return;
+  chatSending = true;
+  const message = { action: 'chat-ask', chatId: chatCurrent, question, quote: chatQuote ? chatQuote.text : '', around: chatQuote ? chatQuote.around : '' };
+  if (!chatCurrent) message.page = { url: chatPageUrl(), title: document.title.trim() || location.hostname, text: chatPageText() };
+  sendToBackground(message).then((r) => {
+    chatSending = false;
+    if (!r) { chatUi.hint.textContent = '확장 프로그램이 응답하지 않습니다. 페이지를 새로 고쳐 주세요.'; return; }
+    chatUi.input.value = '';
+    growChatInput();
+    if (isTouchDevice()) chatUi.input.blur(); // 키보드를 내려 답이 보이게
+    chatCurrent = r.chatId;
+    chatView = 'talk';
+    applyChats(r.chats);
+    chatUi.body.scrollTop = chatUi.body.scrollHeight;
+  });
+}
+
+// ── 화면 ──
+
+function chatLauncherLabel(list, offerNew) {
+  if (isChatBusy(list)) return '답변 중…';
+  if (list.some((c) => c.turns.some((t) => !t.seen))) return '답변 완료';
+  if (list.length > 0) return '대화';
+  return offerNew ? '질문' : '';
+}
+
+function phaseText(turn) {
+  if (turn.phase === 'reading') return '글을 읽는 중…';
+  if (turn.phase === 'thinking') return '생각하는 중…';
+  return turn.phase === 'writing' ? '' : '차례를 기다리는 중…';
+}
+
+// 모델이 마크다운을 섞어 쓴다. 굵은 글씨와 목록만 살리고 나머지 기호는 지운다
+function answerParts(text) {
+  const plain = text.replace(/^#{1,6}\s+/gm, '').replace(/^(\s*)[-*]\s+/gm, '$1• ').replace(/^```.*$/gm, '').replace(/`([^`\n]+)`/g, '$1');
+  return plain.split(/\*\*([^*\n]+)\*\*/).map((part, i) => ({ text: part, bold: i % 2 === 1 })).filter((p) => p.text);
+}
+
+function chatEl(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text) el.textContent = text;
+  return el;
+}
+
+function chatButton(className, text, onPress) {
+  const el = chatEl('button', className, text);
+  el.type = 'button';
+  el.addEventListener('click', (e) => { if (e.isTrusted) onPress(); });
+  return el;
+}
+
+function buildChatUi() {
+  const host = document.createElement('div');
+  host.id = CHAT_HOST_ID;
+  host.setAttribute('translate', 'no');
+  const root = host.attachShadow({ mode: 'closed' });
+  // adoptedStyleSheets는 페이지의 CSP(style-src)에 막히지 않는다
+  try {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(CHAT_CSS);
+    root.adoptedStyleSheets = [sheet];
+  } catch (err) {
+    root.appendChild(chatEl('style', '', CHAT_CSS));
+  }
+  // 입력이 사이트의 단축키(j, k, / 등)로 새지 않게 한다
+  for (const type of ['keydown', 'keyup', 'keypress', 'beforeinput', 'input', 'paste', 'copy', 'click', 'mousedown', 'pointerdown', 'touchstart']) {
+    host.addEventListener(type, (e) => e.stopPropagation(), { passive: true });
+  }
+
+  const ui = { host };
+  ui.launcher = chatButton('launcher', '', () => openChat(chatList.length > 0 ? 'resume' : 'ask'));
+  // 두 번 톡 치기로 페이지가 확대되지 않도록 터치는 touchend에서 받는다 (페이지 버튼과 같은 이유)
+  ui.launcher.addEventListener('touchend', (e) => {
+    e.preventDefault();
+    if (e.isTrusted) openChat(chatList.length > 0 ? 'resume' : 'ask');
+  });
+
+  ui.panel = chatEl('div', 'panel');
+  ui.panel.setAttribute('role', 'dialog');
+  ui.panel.setAttribute('aria-label', '질문하기');
+  const head = chatEl('div', 'head');
+  ui.listButton = chatButton('text', '목록', () => { chatView = chatView === 'list' ? 'talk' : 'list'; renderChat(); });
+  ui.title = chatEl('div', 'title');
+  ui.remove = chatButton('text', '지우기', () => {
+    clearTimeout(chatDeleteArmed);
+    if (!chatDeleteArmed) {
+      chatDeleteArmed = setTimeout(() => { chatDeleteArmed = null; renderChat(); }, 4000);
+      renderChat();
+      return;
+    }
+    chatDeleteArmed = null;
+    sendToBackground({ action: 'chat-delete', chatId: chatCurrent }).then((r) => { if (r) applyChats(r.chats); });
+  });
+  const close = chatButton('text', '내리기', closeChat);
+  head.append(ui.listButton, ui.title, ui.remove, close);
+
+  ui.body = chatEl('div', 'body');
+  ui.quote = chatEl('div', 'quote-bar');
+  ui.quoteText = chatEl('div', 'quote-text');
+  const dropQuote = chatButton('text', '×', () => { chatQuote = null; renderChat(); });
+  dropQuote.setAttribute('aria-label', '인용 빼고 페이지 전체에 질문');
+  ui.quote.append(ui.quoteText, dropQuote);
+  ui.elsewhere = chatButton('elsewhere', '이 페이지에 질문하기', () => { chatCurrent = null; renderChat(); ui.input.focus(); });
+  const form = chatEl('div', 'form');
+  ui.input = chatEl('textarea');
+  ui.input.rows = 1;
+  ui.input.setAttribute('aria-label', '질문');
+  ui.input.addEventListener('input', growChatInput);
+  // iOS는 입력칸을 보이게 하려고 페이지를 스크롤한다 — 키보드가 내려가면 읽던 자리로 되돌린다
+  ui.input.addEventListener('focus', () => { chatScrollY = window.scrollY; });
+  ui.input.addEventListener('blur', () => {
+    if (isTouchDevice()) setTimeout(() => window.scrollTo({ top: chatScrollY, behavior: 'instant' }), 50);
+  });
+  ui.input.addEventListener('keydown', (e) => {
+    // 한글 조합 중의 Enter는 글자를 확정하는 키다
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229 || isTouchDevice()) return;
+    e.preventDefault();
+    if (e.isTrusted) sendQuestion();
+  });
+  ui.send = chatButton('send', '보내기', sendQuestion);
+  form.append(ui.input, ui.send);
+  ui.hint = chatEl('div', 'hint');
+  ui.panel.append(head, ui.body, ui.elsewhere, ui.quote, form, ui.hint);
+  ui.panel.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.isComposing) closeChat(); });
+  root.append(ui.launcher, ui.panel);
+  ui.answers = new Map(); // turnId → 답을 그린 요소
+  return ui;
+}
+
+function growChatInput() {
+  const el = chatUi.input;
+  el.style.height = 'auto';
+  el.style.height = `${Math.min(el.scrollHeight + 2, 120)}px`;
+}
+
+function renderChatLauncher() {
+  const offerNew = !!document.getElementById(PAGE_BUTTON_ID); // 단축키가 없는 기기: 번역 버튼이 뜨는 페이지에 함께
+  const label = chatLauncherLabel(chatList, offerNew);
+  withoutObserving(() => {
+    if (!label && !chatOpen) { if (chatUi) chatUi.host.remove(); return; }
+    if (!chatUi) chatUi = buildChatUi();
+    if (!chatUi.host.isConnected) document.body.appendChild(chatUi.host);
+    chatUi.launcher.textContent = label;
+    chatUi.launcher.hidden = chatOpen || !label;
+    chatUi.launcher.classList.toggle('ready', label === '답변 완료');
+    chatUi.launcher.classList.toggle('away', pageButtonHidden && (label === '질문' || label === '대화'));
+    chatUi.panel.hidden = !chatOpen;
+  });
+}
+
+function renderChat() {
+  renderChatLauncher();
+  if (!chatUi || !chatOpen) return;
+  const chat = chatList.find((c) => c.id === chatCurrent) || null;
+  const elsewhere = !!chat && chat.url !== chatPageUrl();
+  const listing = chatView === 'list';
+  chatUi.title.textContent = listing ? '이 탭의 대화' : (chat ? chat.title : document.title.trim() || location.hostname);
+  chatUi.listButton.hidden = chatList.length === 0 || (chatList.length === 1 && chat && !listing);
+  chatUi.listButton.textContent = listing ? '돌아가기' : '목록';
+  chatUi.remove.hidden = !chat || listing;
+  chatUi.remove.textContent = chatDeleteArmed ? '정말 지우기' : '지우기';
+  chatUi.elsewhere.hidden = !elsewhere || listing || !!chatQuote;
+  chatUi.quote.hidden = !chatQuote || listing;
+  if (chatQuote) chatUi.quoteText.textContent = chatQuote.text;
+  chatUi.input.placeholder = chatQuote ? '선택한 글에 대해 물어보세요' : (elsewhere ? '이전 페이지에 대해 이어서 묻기' : '이 페이지에 대해 물어보세요');
+  chatUi.hint.textContent = '';
+  fitChatToKeyboard();
+
+  // 써지는 중인 답은 renderAnswer가 따로 갱신하므로 비교에서 뺀다
+  const drawn = JSON.stringify([listing, chatCurrent, (listing ? chatList : [chat]).map((c) => c && c.turns.map((t) => [t.id, t.state, t.note]))]);
+  if (drawn === chatDrawn) {
+    if (chat && !listing) chat.turns.forEach(renderAnswer);
+    return;
+  }
+  chatDrawn = drawn;
+  const stick = isChatAtBottom();
+  chatUi.answers.clear();
+  chatUi.body.replaceChildren(...(listing ? chatList.map(chatListItem) : (chat ? chat.turns.map(chatTurn) : [chatEl('div', 'empty', chatQuote
+    ? '선택한 글과 그 앞뒤를 읽고 답합니다.' : '이 페이지의 글을 읽고 답합니다. 보내고 나면 창을 내리거나 다른 페이지로 가도 됩니다.')])));
+  if (chat && !listing) chat.turns.forEach(renderAnswer);
+  if (stick) chatUi.body.scrollTop = chatUi.body.scrollHeight;
+}
+
+function isChatAtBottom() {
+  const { scrollTop, scrollHeight, clientHeight } = chatUi.body;
+  return scrollHeight - scrollTop - clientHeight < 40;
+}
+
+function chatListItem(chat) {
+  const last = chat.turns[chat.turns.length - 1];
+  const item = chatButton('item', '', () => { chatCurrent = chat.id; chatView = 'talk'; markChatSeen(); renderChat(); });
+  item.append(chatEl('div', 'item-title', chat.title), chatEl('div', 'item-last', `${last.state === 'waiting' ? '답변 중 · ' : ''}${last.question}`));
+  return item;
+}
+
+function chatTurn(turn) {
+  const el = chatEl('div', 'turn');
+  const question = chatEl('div', 'question');
+  if (turn.quote) question.append(chatEl('div', 'question-quote', turn.quote));
+  question.append(chatEl('div', '', turn.question));
+  const answer = chatEl('div', 'answer');
+  const foot = chatEl('div', 'foot');
+  el.append(question, answer, foot);
+  const act = (action) => () => sendToBackground({ action, chatId: chatCurrent, turnId: turn.id }).then((r) => { if (r) applyChats(r.chats); });
+  if (turn.state === 'waiting') foot.append(chatEl('span', 'phase'), chatButton('text', '중지', act('chat-stop')));
+  else {
+    const note = turn.state === 'error' ? `답하지 못했어요. ${turn.note}` : (turn.state === 'stopped' ? '중지했어요.' : turn.note);
+    if (note) foot.append(chatEl('span', turn.state === 'error' ? 'failed' : '', note));
+    if (turn.state !== 'done') foot.append(chatButton('text', '다시 묻기', act('chat-retry')));
+  }
+  chatUi.answers.set(turn.id, { answer, phase: foot.querySelector('.phase'), shown: null });
+  return el;
+}
+
+function renderAnswer(turn) {
+  const view = chatUi.answers.get(turn.id);
+  if (!view) return;
+  if (view.phase) view.phase.textContent = phaseText(turn);
+  if (view.shown === turn.answer) return;
+  const stick = isChatAtBottom();
+  view.shown = turn.answer;
+  view.answer.replaceChildren(...answerParts(turn.answer).map((p) => (p.bold ? chatEl('b', '', p.text) : document.createTextNode(p.text))));
+  if (stick) chatUi.body.scrollTop = chatUi.body.scrollHeight;
+}
+
+// iOS 키보드는 화면을 줄이지 않고 덮는다 — 가린 만큼 창을 올린다
+function fitChatToKeyboard() {
+  if (!chatUi || !chatOpen || !window.visualViewport) return;
+  const view = window.visualViewport;
+  const covered = view.scale > 1.01 ? 0 : Math.max(0, Math.round(window.innerHeight - view.height - view.offsetTop));
+  chatUi.panel.style.setProperty('--covered', `${covered}px`);
+  chatUi.panel.style.setProperty('--room', `${Math.round(view.height)}px`);
+}
+
+const CHAT_CSS = `
+:host { all: initial; }
+@media print { :host { display: none; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+button, textarea { font: inherit; color: inherit; margin: 0; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+button { border: 0; background: none; cursor: pointer; }
+.launcher, .panel {
+  position: fixed; z-index: 2147483646; color-scheme: light dark;
+  font: 400 14px/1.55 -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
+}
+.launcher {
+  left: calc(16px + env(safe-area-inset-left, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  height: 36px; padding: 0 16px; border-radius: 18px; background: #1c1c22; color: #fff; font-weight: 600;
+  box-shadow: 0 2px 12px rgba(0,0,0,.28); transition: transform .2s ease, opacity .2s ease;
+}
+.launcher.ready { background: #4338ca; }
+.launcher.away { transform: translateY(80px); opacity: 0; pointer-events: none; }
+.panel {
+  --bg: #fff; --fg: #1c1c22; --soft: #f1f1f6; --line: #dcdce4; --dim: #666675; --accent: #4338ca; --bad: #b3261e;
+  right: 16px; bottom: 16px; width: 400px; max-width: calc(100vw - 32px); height: min(600px, calc(100vh - 32px));
+  display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: 14px;
+  background: var(--bg); color: var(--fg); box-shadow: 0 8px 40px rgba(0,0,0,.28);
+}
+.head { display: flex; align-items: center; gap: 4px; padding: 8px; border-bottom: 1px solid var(--line); }
+.title { flex: 1; min-width: 0; padding: 0 6px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.text { flex: none; padding: 5px 8px; border-radius: 7px; color: var(--dim); font-size: 13px; white-space: nowrap; }
+.text:hover { background: var(--soft); }
+.body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px; }
+.empty { color: var(--dim); }
+.turn + .turn { margin-top: 20px; }
+.question {
+  width: fit-content; max-width: 88%; margin-left: auto; padding: 8px 12px; border-radius: 12px;
+  background: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.question-quote, .quote-text {
+  color: var(--dim); font-size: 13px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+}
+.question-quote { margin-bottom: 4px; }
+.answer { margin-top: 10px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.answer:empty { display: none; }
+.foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 6px; color: var(--dim); font-size: 13px; }
+.foot .text { color: var(--accent); }
+.failed { color: var(--bad); overflow-wrap: anywhere; }
+.item { display: block; width: 100%; padding: 10px; border-radius: 10px; text-align: left; }
+.item:hover { background: var(--soft); }
+.item-title { font-weight: 600; }
+.item-title, .item-last { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item-last { color: var(--dim); font-size: 13px; }
+.elsewhere { margin: 0 14px 8px; padding: 7px 10px; border-radius: 8px; background: var(--soft); color: var(--accent); font-size: 13px; font-weight: 600; }
+.quote-bar { display: flex; align-items: flex-start; gap: 4px; margin: 0 14px 8px; padding: 7px 4px 7px 10px; border-radius: 8px; background: var(--soft); }
+.quote-text { flex: 1; min-width: 0; }
+.form { display: flex; align-items: flex-end; gap: 8px; padding: 0 14px; }
+textarea {
+  flex: 1; min-width: 0; height: 38px; max-height: 120px; padding: 8px 11px; resize: none; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--bg); line-height: 20px; outline-offset: -1px;
+}
+textarea:focus { outline: 2px solid var(--accent); }
+.send { flex: none; height: 38px; padding: 0 14px; border-radius: 10px; background: #4338ca; color: #fff; font-weight: 600; }
+.hint { min-height: 12px; padding: 2px 14px; color: var(--bad); font-size: 13px; }
+@media (prefers-color-scheme: dark) {
+  .panel { --bg: #1c1c22; --fg: #ececf1; --soft: #2c2c35; --line: #3b3b46; --dim: #a5a5b3; --accent: #a7a0ff; --bad: #ffb4ab; }
+}
+@media (pointer: coarse) {
+  .launcher { height: 44px; border-radius: 22px; font-size: 15px; }
+  .text { padding: 11px 10px; font-size: 15px; }
+  .answer, .question { font-size: 16px; }
+  textarea { font-size: 16px; height: 44px; padding: 11px 12px; }
+  .send { height: 44px; font-size: 16px; }
+}
+@media (pointer: coarse) and (max-width: 600px) {
+  .panel {
+    left: 0; right: 0; bottom: var(--covered, 0px); width: auto; max-width: none;
+    height: min(75vh, calc(var(--room, 100vh) - 12px)); border-width: 1px 0 0; border-radius: 16px 16px 0 0;
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 4px);
+  }
+}
+`;
 
 // ── SPA 라우트 변경 ──────────────────────────────────────
 
@@ -2095,6 +2597,23 @@ function setupMessageHandler() {
       case 'text-translated':
         finishSelectionRequest(message.requestId, message.text, message.error);
         sendResponse({ ok: true }); // 받았다는 답이 없으면 background가 보관했다가 다음 핑에 실어 보낸다
+        return false;
+
+      case 'chat-state':
+        applyChats(message.chats);
+        return false;
+
+      case 'chat-delta':
+        applyChatDelta(message);
+        return false;
+
+      case 'chat-nudge':
+        sendToBackground({ action: 'chat-ping' });
+        return false;
+
+      case 'open-chat':
+        openChat('ask');
+        sendResponse({ ok: true });
         return false;
 
       case 'extract-units': {

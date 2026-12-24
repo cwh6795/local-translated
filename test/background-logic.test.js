@@ -845,8 +845,9 @@ test('배선: LLM 서버로 나가는 모든 fetch가 buildApiHeaders를 씀', (
   assert.strictEqual(literal, 0, '헤더 리터럴이 남아있으면 그 요청만 인증 없이 나감');
   assert.strictEqual((src.match(/headers: buildApiHeaders\(settings\)/g) || []).length, 1,
     'postChat 한 곳 — 번역·필터·브리프가 전부 이걸 거친다 (누락 시 그 단계만 401)');
-  assert.strictEqual(src.split('await postChat(').length - 1, 3);
-  assert.strictEqual((src.match(/(=>|await|return) fetch\(/g) || []).length, 1, 'postChat을 거치지 않는 요청이 있으면 안 됨');
+  assert.strictEqual(src.split('await postChat(').length - 1, 4);
+  assert.strictEqual((src.match(/(=>|await|return) fetch\(/g) || []).length, 2, 'postChat과 모델 정보 조회 말고 다른 요청이 있으면 안 됨');
+  assert.ok(extract('modelContextLength').includes('headers: buildApiHeaders(config)'));
 });
 
 // ── in-flight 추적 / keepalive 기반 취소 (iOS 이식 1단계) ──────────────
@@ -1310,6 +1311,101 @@ test('saveLocal: 저장이 실패하면 잠시 뒤 다시 쓰고, 끝내 안 되
   assert.strictEqual(run(0), 'set,true');
   assert.strictEqual(run(1), 'set,500,set,true');
   assert.strictEqual(run(9), 'set,500,set,2000,set,기록,false');
+});
+
+// ── 질문하기 (챗봇) ──────────────────────────────────────
+
+test('질문하기: 세마포어는 질문을 줄 선 번역보다 먼저 보낸다', () => {
+  const { createLlmSemaphore } = load(['createLlmSemaphore']);
+  const sem = createLlmSemaphore(1);
+  const order = [];
+  let release;
+  sem.acquire((r) => { release = r; });
+  sem.acquire((r) => { order.push('번역'); r(); });
+  sem.acquire((r) => { order.push('질문'); r(); }, true);
+  release();
+  assert.strictEqual(order.join(), '질문,번역');
+});
+
+test('질문하기: 스트림이 줄 중간에서 끊겨도 이어 붙여 읽는다', () => {
+  const { parseStream } = load(['parseStream']);
+  const a = parseStream('data: {"n":1}\n\ndata: {"n"');
+  assert.strictEqual(JSON.stringify(a.events), '[{"n":1}]');
+  const b = parseStream(a.rest + ':2}\r\nevent: x\ndata: [DONE]\n');
+  assert.strictEqual(JSON.stringify(b.events), '[{"n":2}]');
+  assert.strictEqual(b.rest, '');
+});
+
+test('질문하기: 답에 섞인 <think>는 닫히기 전에도 보이지 않는다', () => {
+  const { visibleAnswer } = load(['visibleAnswer']);
+  assert.strictEqual(visibleAnswer('<think>음'), '');
+  assert.strictEqual(visibleAnswer('<think>음</think>\n답'), '답');
+});
+
+const chatFns = () => load(['buildChatRequest', 'fitTokens', 'estimateTokens', 'tokenCost'], { CHAT_PAGE_MAX_TOKENS: 60000, CHAT_REPLY_TOKENS: 4096 });
+const chatTurn = (over) => ({ question: 'Q', quote: '', around: '', answer: '', state: 'done', ...over });
+
+test('질문하기: 긴 글은 들어가는 만큼만 보내고 몇 %를 읽었는지 알려준다', () => {
+  const { buildChatRequest, estimateTokens } = chatFns();
+  const chat = { title: 'T', url: 'u', turns: [chatTurn()] };
+  const short = buildChatRequest(chat, chat.turns[0], 'a'.repeat(1000), 10000, 0);
+  assert.strictEqual(short.percent, 100);
+  const long = buildChatRequest(chat, chat.turns[0], 'a'.repeat(100000), 10000, 0);
+  assert.ok(long.percent >= 19 && long.percent <= 20, String(long.percent));
+  assert.ok(estimateTokens(long.messages[0].content) + long.maxTokens < 10000, '한도 안');
+  assert.ok(long.messages[0].content.includes('beginning only'));
+});
+
+test('질문하기: 이전 문답을 함께 보내고, 같은 인용은 한 번만 붙인다', () => {
+  const { buildChatRequest } = chatFns();
+  const chat = { title: 'T', url: 'u', turns: [
+    chatTurn({ question: '하나', quote: 'PASSAGE', answer: '답1' }),
+    chatTurn({ question: '실패', state: 'error' }),
+    chatTurn({ question: '둘', quote: 'PASSAGE' }),
+  ] };
+  const { messages } = buildChatRequest(chat, chat.turns[2], '', 10000, 0);
+  assert.strictEqual(messages.map((m) => m.role).join(), 'system,user,assistant,user', '답이 없는 질문은 뺀다');
+  assert.ok(messages[1].content.includes('PASSAGE'));
+  assert.strictEqual(messages[3].content, '둘');
+  const tight = buildChatRequest({ ...chat, turns: [chatTurn({ answer: 'x'.repeat(9000) }), chatTurn()] }, chat.turns[2], '', 10000, 0);
+  assert.strictEqual(tight.messages.length, 2, '너무 긴 이전 답은 보내지 않는다');
+});
+
+test('질문하기: 다른 탭의 대화는 보이지 않고, 주변 글은 페이지로 보내지 않는다', () => {
+  const chats = {
+    a: { id: 'a', tabId: 1, updatedAt: 1, turns: [chatTurn({ around: '재료' })] },
+    b: { id: 'b', tabId: 1, updatedAt: 2, turns: [] },
+    c: { id: 'c', tabId: 2, updatedAt: 3, turns: [] },
+  };
+  const { tabChats } = load(['tabChats'], { chats });
+  assert.strictEqual(tabChats(1).map((c) => c.id).join(), 'b,a');
+  assert.ok(!JSON.stringify(tabChats(1)).includes('재료'));
+});
+
+test('질문하기: Safari를 껐다 켜면 같은 주소를 연 탭이 대화를 돌려받는다', () => {
+  let saves = 0;
+  const stored = {
+    old: { id: 'old', tabId: 5, run: 'r1', at: 'https://a/' },
+    now: { id: 'now', tabId: 5, run: 'r2', at: 'https://b/' },
+  };
+  const { releaseOldTabs } = load(['releaseOldTabs']);
+  const chats = releaseOldTabs(stored, 'r2');
+  assert.strictEqual(chats.old.tabId, null, '옛 탭 번호를 믿으면 번호가 겹친 남의 탭에 붙는다');
+  assert.strictEqual(chats.now.tabId, 5);
+  const { claimChats } = load(['claimChats'], { chats, chatRun: 'r2', saveChats: () => { saves++; } });
+  claimChats(9, 'https://other/');
+  assert.strictEqual(chats.old.tabId, null);
+  claimChats(9, 'https://a/');
+  assert.strictEqual([chats.old.tabId, chats.old.run, chats.now.tabId].join(), '9,r2,5');
+  claimChats(9, 'https://a/next');
+  assert.strictEqual(chats.old.at, 'https://a/next', '옮겨 간 주소를 따라간다');
+  claimChats(9, 'https://a/next');
+  assert.strictEqual(saves, 2, '바뀐 게 없으면 쓰지 않는다');
+});
+
+test('질문하기: 페이지 이동은 대화를 지우지 않고, 탭을 닫을 때만 지운다', () => {
+  assert.ok(!extract('cleanupTab').includes('Chat'));
+  assert.ok(/onRemoved[^\n]*removeTabChats/.test(src));
 });
 
 // ── 실행 ─────────────────────────────────────────────────

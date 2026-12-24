@@ -276,13 +276,13 @@ test('원문 ↔ 번역: 번역하지 못한 노드는 건드리지 않는다', 
 
 function pressKey(over, settings = { shortcutTranslate: 'Alt+KeyA', shortcutToggle: 'Alt+KeyZ' }) {
   const box = { sent: [], toggled: 0, prevented: false };
-  const fns = load(['shortcutFromEvent', 'isTypingTarget', 'onShortcutKey'], {
-    settings,
+  const fns = load(['shortcutFromEvent', 'isTypingTarget', 'onShortcutKey', 'isChatHost'], {
+    settings, CHAT_HOST_ID: 'lm-chat',
     toggleView: () => { box.toggled++; },
     chrome: { runtime: { sendMessage: (m) => box.sent.push(m.action) } },
   });
   fns.onShortcutKey({ isTrusted: true, altKey: true, code: 'KeyA', target: 'BODY',
-    composedPath: () => [{ tagName: over.target || 'BODY', isContentEditable: !!over.editable }],
+    composedPath: () => [{ tagName: typeof over.target === 'string' ? over.target : 'BODY', isContentEditable: !!over.editable }],
     preventDefault: () => { box.prevented = true; }, stopImmediatePropagation() {}, ...over });
   return box;
 }
@@ -292,6 +292,7 @@ test('단축키: 설정한 키만 받고, 받은 키는 페이지로 넘기지 �
   assert.strictEqual(a.sent.join(), 'toggle-translate', '한글 입력 상태에서도 키 위치로 인식');
   assert.ok(a.prevented);
   assert.strictEqual(pressKey({ code: 'KeyZ' }).toggled, 1);
+  assert.strictEqual(pressKey({ target: { id: 'lm-chat' } }).sent.length, 0, '질문을 쓰는 중에는 번역하지 않는다');
   const other = pressKey({ shiftKey: true });
   assert.ok(other.sent.length === 0 && !other.prevented, '조합이 다르면 무시');
   assert.strictEqual(pressKey({}, { shortcutTranslate: '', shortcutToggle: '' }).sent.length, 0, '끈 단축키');
@@ -924,6 +925,38 @@ test('선택 번역: 알림 문구', () => {
   assert.strictEqual(toastText([bad]), '번역 실패 · 보기');
   assert.strictEqual(toastText([ok, ok]), '번역 2개 완료 · 보기');
   assert.strictEqual(toastText([ok, bad]), '번역 2개 끝남 (실패 1) · 보기');
+});
+
+// ── 질문하기 (챗봇) ──────────────────────────────────────
+
+test('질문하기: 묻기는 지금 페이지의 대화를, 다시 보기는 진행 중인 대화를 연다', () => {
+  const { pickChat } = load(['pickChat']);
+  const turn = (state, seen) => [{ state, seen }];
+  const list = [
+    { id: 'old', url: 'x', turns: turn('done', true) },
+    { id: 'here', url: 'p', turns: turn('done', true) },
+    { id: 'busy', url: 'y', turns: turn('waiting', false) },
+  ];
+  assert.strictEqual(pickChat(list, 'ask', 'p'), 'here');
+  assert.strictEqual(pickChat(list, 'ask', 'new'), null, '새 페이지에서는 새 대화');
+  assert.strictEqual(pickChat(list, 'resume', 'p'), 'busy');
+  assert.strictEqual(pickChat(list.slice(0, 1), 'resume', 'p'), 'old');
+});
+
+test('질문하기: 버튼 글자', () => {
+  const { chatLauncherLabel } = load(['chatLauncherLabel', 'isChatBusy']);
+  const chat = (state, seen) => ({ turns: [{ state, seen }] });
+  assert.strictEqual(chatLauncherLabel([chat('done', false), chat('waiting', false)], false), '답변 중…');
+  assert.strictEqual(chatLauncherLabel([chat('done', false)], false), '답변 완료');
+  assert.strictEqual(chatLauncherLabel([chat('done', true)], false), '대화');
+  assert.strictEqual(chatLauncherLabel([], true), '질문');
+  assert.strictEqual(chatLauncherLabel([], false), '');
+});
+
+test('질문하기: 답의 마크다운은 굵은 글씨와 목록만 남긴다', () => {
+  const { answerParts } = load(['answerParts']);
+  const parts = answerParts('## 제목\n- **달**은 `x`\n* 둘');
+  assert.strictEqual(parts.map((p) => (p.bold ? `[${p.text}]` : p.text)).join(''), '제목\n• [달]은 x\n• 둘');
 });
 
 // ── 실행 ─────────────────────────────────────────────────

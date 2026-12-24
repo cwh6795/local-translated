@@ -221,7 +221,8 @@
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
 }
 
-#lm-selection-button {
+#lm-selection-button,
+#lm-ask-button {
   height: 30px;
   padding: 0 12px;
   border-radius: 15px;
@@ -236,8 +237,13 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+#lm-ask-button {
+  background: #1c1c22;
+}
+
 @media (pointer: coarse) {
-  #lm-selection-button {
+  #lm-selection-button,
+  #lm-ask-button {
     position: fixed;
     right: 16px;
     bottom: calc(72px + env(safe-area-inset-bottom, 0px)); /* 페이지 버튼 바로 위 */
@@ -246,6 +252,10 @@
     border-radius: 22px;
     font-size: 15px;
     line-height: 44px;
+  }
+
+  #lm-ask-button {
+    bottom: calc(124px + env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -266,6 +276,19 @@
   cursor: auto;
   user-select: text;
   -webkit-user-select: text;
+}
+
+#lm-translate-bubble > .lm-bubble-ask {
+  position: static;
+  display: block;
+  margin-top: 8px;
+  box-shadow: none;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.6;
+  color: #b9b4ff;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 
 #lm-translate-bubble.lm-error {
@@ -301,6 +324,12 @@
   background: #1c1c22;
 }
 
+/* 왼쪽 아래의 '대화' 버튼 위로 */
+#lm-chat ~ #lm-selection-toast,
+#lm-selection-toast:has(~ #lm-chat) {
+  bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+}
+
 #lm-selection-toast > button {
   position: static;
   height: 44px;
@@ -325,6 +354,7 @@
 
 @media print {
   .lm-selection-ui,
+  #lm-chat,
   #lm-translate-button {
     display: none;
   }

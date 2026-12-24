@@ -34,6 +34,7 @@ const DEFAULT_SETTINGS = {
   autoTranslate: false,      // 새로 나타난 글 자동 번역 (options에서 편집, content가 소비)
   shortcutTranslate: 'Alt+KeyA', // 번역/취소. 빈 문자열이면 끔
   shortcutToggle: 'Alt+KeyZ',    // 원문 ↔ 번역
+  shortcutChat: 'Alt+KeyX',      // 질문하기
   pageButton: 'auto',           // 'auto'(터치 기기만) | 'on' | 'off'
   selectionTranslate: true,  // 글을 선택하면 번역 버튼을 띄운다 (content가 소비)
   servers: [],               // 등록 서버 [{id, name, serverUrl, apiToken, model}] — serverList() 참고
@@ -59,10 +60,20 @@ const btnSettings = $('#btnSettings');
 const autoRow = $('#autoRow');
 const autoText = $('#autoText');
 const btnAutoStop = $('#btnAutoStop');
+const btnChat = $('#btnChat');
 const errorMsg = $('#errorMsg');
 
 let settings = { ...DEFAULT_SETTINGS };
 let modelIds = null; // 지금 서버의 모델 목록. null = 아직 모름(확인 중이거나 연결 실패)
+
+// ── 질문하기 ────────────────────────────────────────────
+
+btnChat.addEventListener('click', async () => {
+  if (currentTabId === null) currentTabId = await resolveActiveTabId();
+  const reply = await Promise.resolve(chrome.tabs.sendMessage(currentTabId, { action: 'open-chat' })).catch(() => null);
+  if (reply && reply.ok) window.close();
+  else showError('이 페이지에서는 질문할 수 없습니다. 페이지를 새로 고친 뒤 다시 시도해 주세요.');
+});
 
 // ── 초기화 ──────────────────────────────────────────────
 

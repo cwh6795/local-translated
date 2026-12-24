@@ -29,6 +29,7 @@ const DEFAULT_SETTINGS = {
   autoTranslate: false,
   shortcutTranslate: 'Alt+KeyA', // 번역/취소. 빈 문자열이면 끔
   shortcutToggle: 'Alt+KeyZ',    // 원문 ↔ 번역
+  shortcutChat: 'Alt+KeyX',      // 질문하기
   pageButton: 'auto',           // 'auto'(터치 기기만) | 'on' | 'off'
   selectionTranslate: true,  // 글을 선택하면 번역 버튼을 띄운다 (content가 소비)
   servers: [],               // 등록 서버 [{id, name, serverUrl, apiToken, model}] — serverList() 참고
@@ -51,6 +52,7 @@ const FIELDS = [
   { id: 'selectionTranslate', kind: 'bool' },
   { id: 'shortcutTranslate', kind: 'shortcut' },
   { id: 'shortcutToggle', kind: 'shortcut' },
+  { id: 'shortcutChat', kind: 'shortcut' },
   { id: 'nodeFallback', kind: 'bool' },
   { id: 'filterEnabled', kind: 'bool' },
   { id: 'contextEnabled', kind: 'bool' },
