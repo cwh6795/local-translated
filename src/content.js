@@ -1199,37 +1199,86 @@ function showPageNotice(text) {
   }), 4000);
 }
 
-// ── 선택 번역 (말풍선) ───────────────────────────────────
-// 글을 선택하면 그 아래에 버튼이 뜨고, 누르면 번역을 말풍선으로 보여준다. 페이지 원문은 건드리지 않는다.
+// ── 선택 번역 ────────────────────────────────────────────
+//
+// 글을 선택하고 버튼을 누르면 그 자리에 밑줄과 '번역 중' 표시만 남는다. 기다리지 않고 계속 읽다가
+// 다 되면 말풍선(화면에 보일 때)이나 알림(지나쳤을 때)으로 확인한다. 여러 개를 동시에 맡길 수 있다.
+// 페이지 원문은 건드리지 않는다 — 밑줄도 DOM이 아니라 CSS Highlight로 그린다.
 
 const SELECTION_BUTTON_ID = 'lm-selection-button';
 const BUBBLE_ID = 'lm-translate-bubble';
+const JOB_TOAST_ID = 'lm-selection-toast';
 const SELECTION_DELAY_MS = 350; // 드래그하는 동안 버튼이 따라다니지 않도록
 const SELECTION_MAX_CHARS = 3000;
 const SELECTION_CONTEXT_CHARS = 500;
+const SELECTION_MAX_RETRIES = 3;
 let selectionTimer = null;
-let selectionTarget = null;  // 버튼이 가리키는 { text, context, box }
-let selectionRequest = null; // 응답을 기다리는 { id, keepalive }
-let bubbleText = null;       // 지금 말풍선이 보여주는 원문
+let selectionTarget = null; // 버튼이 가리키는 { text, context, range, box }
+// 맡긴 번역 { id, text, context, range, box, state: 'waiting'|'done'|'error', result, seen, retries, keepalive, chip }
+let selectionJobs = [];
+let selectionPage = '';     // 번역을 맡긴 페이지의 주소
+let openJob = null;         // 말풍선에 보이는 것
+let bubbleOffset = null;    // 말풍선과 글 사이의 거리 — 글이 움직이면 따라간다
 let pressStart = null;
+let refreshQueued = false;
 
 function setupSelectionTranslate() {
   document.addEventListener('selectionchange', () => {
     clearTimeout(selectionTimer);
     selectionTimer = setTimeout(updateSelectionButton, SELECTION_DELAY_MS);
   });
-  // 바깥을 누르면 닫는다. 누른 채 움직이면(스크롤) 닫지 않는다
   window.addEventListener('pointerdown', (e) => { pressStart = { x: e.clientX, y: e.clientY }; }, true);
-  window.addEventListener('pointerup', (e) => {
-    if (!bubbleText || !pressStart || isOwnSelectionUi(e.target)) return;
-    if (Math.hypot(e.clientX - pressStart.x, e.clientY - pressStart.y) < 10) closeBubble();
+  window.addEventListener('pointerup', onPagePress, true);
+  window.addEventListener('keydown', (e) => { // 말풍선만 닫는다. 맡긴 번역은 계속된다
+    if (e.key === 'Escape') { removeSelectionButton(); closeBubble(); }
   }, true);
-  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSelectionTranslate(); }, true);
+  // 글이 움직이면 표시도 따라간다 (안쪽 스크롤 영역, 뒤늦게 뜨는 이미지 등)
+  window.addEventListener('scroll', queueJobRefresh, true);
+  window.addEventListener('resize', queueJobRefresh);
+  if (typeof ResizeObserver === 'function' && document.body) new ResizeObserver(queueJobRefresh).observe(document.body);
+  // 가려진 탭은 타이머가 느려져 background가 요청을 잊을 수 있다. 돌아오면 바로 확인한다
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) selectionJobs.forEach((job) => { if (job.ping) job.ping(); });
+  });
+}
+
+// 바깥을 누르면 말풍선을 닫고, 번역해 둔 밑줄을 누르면 다시 연다. 누른 채 움직이면(스크롤) 무시한다
+function onPagePress(e) {
+  if (!pressStart || isOwnSelectionUi(e.target)) return;
+  if (Math.hypot(e.clientX - pressStart.x, e.clientY - pressStart.y) >= 10) return;
+  const wasOpen = openJob;
+  closeBubble();
+  const sel = window.getSelection();
+  if (sel && !sel.isCollapsed) return;
+  if (e.target && e.target.closest && e.target.closest('a, button, input, textarea, select, label')) return;
+  const job = selectionJobs.find((j) => j.state !== 'waiting' && isPointInRects(e.clientX, e.clientY, rangeRects(j.range)));
+  if (job && job !== wasOpen) openBubble(job);
+}
+
+function isPointInRects(x, y, rects) {
+  return rects.some((r) => x >= r.left && x <= r.right && y >= r.top - 3 && y <= r.bottom + 5);
+}
+
+function rangeRects(range) {
+  if (!range || range.collapsed) return [];
+  return Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+}
+
+// 문서 기준 좌표. 글이 사라졌으면 null
+function rangeBox(range) {
+  const rects = rangeRects(range);
+  if (rects.length === 0) return null;
+  const first = rects[0];
+  const last = rects[rects.length - 1];
+  return {
+    left: Math.min(first.left, last.left) + window.scrollX, right: last.right + window.scrollX,
+    top: first.top + window.scrollY, bottom: last.bottom + window.scrollY,
+  };
 }
 
 function isOwnSelectionUi(node) {
   const el = node && (node.nodeType === 1 ? node : node.parentElement);
-  return !!(el && el.closest && el.closest(`#${SELECTION_BUTTON_ID}, #${BUBBLE_ID}`));
+  return !!(el && el.closest && el.closest('.lm-selection-ui'));
 }
 
 // 번역할 게 없으면 빈 문자열
@@ -1251,25 +1300,14 @@ function updateSelectionButton() {
   const sel = window.getSelection();
   if (settings.selectionTranslate === false || !sel || sel.isCollapsed || sel.rangeCount === 0) return removeSelectionButton();
   if (isOwnSelectionUi(sel.anchorNode)) return; // 말풍선 글을 복사하려고 선택한 것
-  const range = sel.getRangeAt(0);
+  const range = sel.getRangeAt(0).cloneRange();
   const holder = range.commonAncestorContainer;
   const el = holder.nodeType === 1 ? holder : holder.parentElement;
   const text = selectionText(sel.toString());
   if (!text || isTypingTarget(document.activeElement) || (el && el.isContentEditable)) return removeSelectionButton();
-  if (text === bubbleText) return;
-  const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
-  if (rects.length === 0) return removeSelectionButton();
-  const first = rects[0];
-  const last = rects[rects.length - 1];
-  selectionTarget = {
-    text,
-    context: el ? selectionContext(text, el.textContent.slice(0, 20000)) : '',
-    // 문서 기준 좌표 — 스크롤해도 글을 따라간다
-    box: {
-      left: Math.min(first.left, last.left) + window.scrollX, right: last.right + window.scrollX,
-      top: first.top + window.scrollY, bottom: last.bottom + window.scrollY,
-    },
-  };
+  const box = rangeBox(range);
+  if (!box) return removeSelectionButton();
+  selectionTarget = { text, context: el ? selectionContext(text, el.textContent.slice(0, 20000)) : '', range, box };
   showSelectionButton();
 }
 
@@ -1279,44 +1317,54 @@ function isTouchDevice() {
   return window.matchMedia('(pointer: coarse)').matches;
 }
 
+// 페이지에 얹는 우리 요소. 누르는 순간 페이지의 선택이 풀리지 않게 하고, 터치는 touchend로 바로 받는다
+// (touchstart를 막으면 click이 오지 않는다)
+function makeSelectionUi(tag, className, onPress) {
+  const el = document.createElement(tag);
+  el.className = `lm-selection-ui ${className}`;
+  el.setAttribute('translate', 'no');
+  if (!onPress) return el;
+  el.type = 'button';
+  for (const type of ['mousedown', 'touchstart']) el.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+  const press = (e) => {
+    e.stopPropagation();
+    if (e.isTrusted) onPress();
+  };
+  el.addEventListener('click', press);
+  el.addEventListener('touchend', press);
+  return el;
+}
+
 function showSelectionButton() {
   const touch = isTouchDevice();
   withoutObserving(() => {
     let el = document.getElementById(SELECTION_BUTTON_ID);
     if (!el) {
-      el = document.createElement('button');
+      el = makeSelectionUi('button', '', () => { if (selectionTarget) translateSelection(selectionTarget); });
       el.id = SELECTION_BUTTON_ID;
-      el.type = 'button';
-      el.setAttribute('translate', 'no');
       el.textContent = touch ? '선택 번역' : '번역';
-      // 버튼을 누르는 순간 선택이 풀려 버튼이 사라지는 것 방지. touchstart를 막으면 click이 안 오므로 touchend로 받는다
-      for (const type of ['mousedown', 'touchstart']) el.addEventListener(type, (e) => e.preventDefault(), { passive: false });
-      el.addEventListener('click', onSelectionButton);
-      el.addEventListener('touchend', onSelectionButton);
       document.body.appendChild(el);
     }
     if (!touch) placeNear(el, selectionTarget.box, selectionTarget.box.right);
   });
 }
 
-function onSelectionButton(event) {
-  event.stopPropagation();
-  if (!event.isTrusted || !selectionTarget) return;
-  const target = selectionTarget;
-  if (isTouchDevice()) window.getSelection().removeAllRanges(); // iOS 메뉴가 말풍선을 가리지 않도록
-  translateSelection(target);
-}
-
-// 선택 아래에 두되, 자리가 없으면 위로. 페이지가 body를 어떻게 배치했든 맞도록 놓아보고 어긋난 만큼 옮긴다
+// 선택 아래에 두되, 자리가 없으면 위로
 function placeNear(el, box, wantLeft) {
-  el.style.left = '0px';
-  el.style.top = '0px';
   const at = el.getBoundingClientRect();
   const { left, top } = placeBox({
     top: box.top - window.scrollY, bottom: box.bottom - window.scrollY, left: wantLeft - window.scrollX,
   }, at, { width: document.documentElement.clientWidth, height: window.innerHeight }, 8);
-  el.style.left = `${left - at.left}px`;
-  el.style.top = `${top - at.top}px`;
+  moveTo(el, left, top);
+}
+
+// 화면 좌표로 옮긴다. 페이지가 body를 어떻게 배치했든 맞도록 지금 위치와의 차이만큼 움직인다
+function moveTo(el, left, top) {
+  if (!el.style.left) { el.style.left = '0px'; el.style.top = '0px'; }
+  const at = el.getBoundingClientRect();
+  if (Math.abs(left - at.left) < 0.5 && Math.abs(top - at.top) < 0.5) return;
+  el.style.left = `${parseFloat(el.style.left) + left - at.left}px`;
+  el.style.top = `${parseFloat(el.style.top) + top - at.top}px`;
 }
 
 function placeBox(box, size, view, gap) {
@@ -1329,42 +1377,59 @@ function placeBox(box, size, view, gap) {
   return { left, top: Math.max(12, view.height - size.height - 12) };
 }
 
-function translateSelection({ text, context, box }) {
-  closeSelectionTranslate();
-  bubbleText = text;
-  if (text.length > SELECTION_MAX_CHARS) {
-    renderBubble(`선택한 글이 너무 깁니다. ${SELECTION_MAX_CHARS.toLocaleString()}자까지 번역할 수 있습니다.`, box, 'lm-error');
+function translateSelection(target) {
+  removeSelectionButton();
+  closeBubble();
+  window.getSelection().removeAllRanges(); // 밑줄이 대신한다. iOS 메뉴도 함께 닫힌다
+  const same = selectionJobs.find((j) => j.text === target.text && isSameRange(j.range, target.range));
+  if (same && same.state === 'waiting') return;
+  if (same && same.state === 'done') { openBubble(same); return; }
+  if (same) removeJob(same); // 실패했던 글은 다시 시도
+
+  const job = { ...target, id: newRequestId(), state: 'waiting', result: '', seen: false, retries: 0 };
+  selectionJobs.push(job);
+  selectionPage = location.pathname + location.search;
+  if (job.text.length > SELECTION_MAX_CHARS) {
+    finishSelectionRequest(job.id, null, `선택한 글이 너무 깁니다. ${SELECTION_MAX_CHARS.toLocaleString()}자까지 번역할 수 있습니다.`);
     return;
   }
-  renderBubble('번역 중…', box, 'lm-waiting');
-  const id = newRequestId();
-  const send = (message) => {
-    try {
-      return Promise.resolve(chrome.runtime.sendMessage(message)).catch(() => undefined);
-    } catch (err) {
-      return Promise.resolve(undefined); // 확장이 업데이트되어 연결이 끊긴 페이지
-    }
-  };
-  const keepalive = createKeepalive(id, {
-    send: (message) => send(message).then((r) => onSelectionPing(id, r, request)),
+  const request = () => sendToBackground({
+    action: 'translate-text', requestId: job.id, text: job.text, context: job.context,
+  }).then((r) => {
+    if (!r) finishSelectionRequest(job.id, null, '확장 프로그램이 응답하지 않습니다. 페이지를 새로 고쳐 주세요.');
+  });
+  job.ping = () => sendToBackground({ action: 'keepalive', requestId: job.id }).then((r) => onSelectionPing(job.id, r, request));
+  job.keepalive = createKeepalive(job.id, {
+    send: () => job.ping(),
     setInterval: (fn, ms) => setInterval(fn, ms),
     clearInterval: (h) => clearInterval(h),
     intervalMs: KEEPALIVE_INTERVAL_MS,
   });
-  const request = () => send({ action: 'translate-text', requestId: id, text, context }).then((r) => {
-    if (!r) finishSelectionRequest(id, null, '확장 프로그램이 응답하지 않습니다. 페이지를 새로 고쳐 주세요.');
-  });
-  selectionRequest = { id, keepalive, box, retried: false };
-  keepalive.start();
+  job.keepalive.start();
   request();
+  renderJobs();
 }
 
-// 핑의 답: 전달되지 못한 결과가 있으면 받고, background가 요청을 잊었으면(종료 후 재기동) 한 번만 다시 보낸다
+function isSameRange(a, b) {
+  return a.startContainer === b.startContainer && a.startOffset === b.startOffset
+    && a.endContainer === b.endContainer && a.endOffset === b.endOffset;
+}
+
+function sendToBackground(message) {
+  try {
+    return Promise.resolve(chrome.runtime.sendMessage(message)).catch(() => undefined);
+  } catch (err) {
+    return Promise.resolve(undefined); // 확장이 업데이트되어 연결이 끊긴 페이지
+  }
+}
+
+// 핑의 답: 전달되지 못한 결과가 있으면 받고, background가 요청을 잊었으면(종료 후 재기동) 다시 보낸다
 function onSelectionPing(id, reply, request) {
-  if (!reply || !selectionRequest || selectionRequest.id !== id) return;
+  const job = selectionJobs.find((j) => j.id === id);
+  if (!reply || !job || job.state !== 'waiting') return;
   if (reply.result) finishSelectionRequest(id, reply.result.text, reply.result.error);
-  else if (reply.known === false && !selectionRequest.retried) {
-    selectionRequest.retried = true;
+  else if (reply.known === false && job.retries < SELECTION_MAX_RETRIES) {
+    job.retries += 1;
     request();
   } else if (reply.known === false) {
     finishSelectionRequest(id, null, '번역 도중 Safari가 확장 프로그램을 멈췄습니다. 다시 시도해 주세요.');
@@ -1372,27 +1437,182 @@ function onSelectionPing(id, reply, request) {
 }
 
 function finishSelectionRequest(id, text, error) {
-  if (!selectionRequest || selectionRequest.id !== id) return; // 이미 닫았거나 다른 글을 번역 중
-  const { box, keepalive } = selectionRequest;
-  keepalive.stop();
-  selectionRequest = null;
-  renderBubble(error || text, box, error ? 'lm-error' : '');
+  const job = selectionJobs.find((j) => j.id === id);
+  if (!job || job.state !== 'waiting') return; // 이미 취소했거나 두 번 온 답
+  stopJobPing(job);
+  job.state = error ? 'error' : 'done';
+  job.result = error || text;
+  // 보고 있던 글이면 바로 펼친다. 다른 말풍선을 읽거나 글을 선택하는 중이거나 지나친 글이면 알림으로
+  if (!openJob && !selectionTarget && !document.hidden && isJobInView(job)) openBubble(job);
+  else renderJobs();
 }
 
-function renderBubble(text, box, state) {
+function stopJobPing(job) {
+  if (job.keepalive) job.keepalive.stop();
+  job.keepalive = null;
+  job.ping = null;
+}
+
+function isJobInView(job) {
+  const box = rangeBox(job.range);
+  return !!box && box.bottom - window.scrollY > 0 && box.top - window.scrollY < window.innerHeight;
+}
+
+function removeJob(job) {
+  if (job.state === 'waiting') sendToBackground({ action: 'cancel-text', requestId: job.id });
+  stopJobPing(job);
+  selectionJobs = selectionJobs.filter((j) => j !== job);
+  if (openJob === job) closeBubble();
+  renderJobs();
+}
+
+// ── 표시: 밑줄 · 글 끝의 작은 표시 · 말풍선 · 알림 ──
+
+function renderJobs() {
   withoutObserving(() => {
-    let el = document.getElementById(BUBBLE_ID);
-    if (!el) {
-      el = document.createElement('div');
-      el.id = BUBBLE_ID;
-      el.setAttribute('translate', 'no');
-      el.setAttribute('role', 'status');
-      document.body.appendChild(el);
+    paintUnderlines();
+    for (const chip of document.querySelectorAll('.lm-selection-chip')) {
+      if (!selectionJobs.some((j) => j.chip === chip)) chip.remove();
     }
-    el.className = state;
-    el.textContent = text;
-    placeNear(el, box, box.left);
+    selectionJobs.forEach(renderChip);
+    renderToast();
   });
+}
+
+function canUnderline() {
+  return typeof Highlight === 'function' && typeof CSS !== 'undefined' && !!CSS.highlights;
+}
+
+function paintUnderlines() {
+  if (!canUnderline()) return;
+  const ranges = selectionJobs.filter((j) => j.state !== 'error').map((j) => j.range);
+  if (ranges.length > 0) CSS.highlights.set('lm-selection', new Highlight(...ranges));
+  else CSS.highlights.delete('lm-selection');
+}
+
+// 기다리는 동안은 '번역 중 ×'. 끝나면 밑줄을 누르면 되므로 없애되, 밑줄을 누를 수 없는 글에는 '번역'을 남긴다
+function renderChip(job) {
+  const mode = job.state === 'waiting' ? 'waiting' : (needsChip(job) ? 'done' : '');
+  if (job.chip && job.chipMode !== mode) { job.chip.remove(); job.chip = null; }
+  job.chipMode = mode;
+  if (!mode) return;
+  if (!job.chip) {
+    job.chip = mode === 'waiting'
+      ? makeSelectionUi('button', 'lm-selection-chip', () => removeJob(job))
+      : makeSelectionUi('button', 'lm-selection-chip', () => (openJob === job ? closeBubble() : openBubble(job)));
+    job.chip.textContent = mode === 'waiting' ? '번역 중… ×' : '번역';
+    if (mode === 'waiting') job.chip.setAttribute('aria-label', '번역 취소');
+    document.body.appendChild(job.chip);
+  }
+  placeChip(job);
+}
+
+function needsChip(job) {
+  if (job.state === 'error') return false;
+  const node = job.range.commonAncestorContainer;
+  const el = node.nodeType === 1 ? node : node.parentElement;
+  return !canUnderline() || !!(el && el.closest('a, button, label'));
+}
+
+function placeChip(job) {
+  const width = job.chip.getBoundingClientRect().width;
+  const left = Math.max(4, Math.min(job.box.right - window.scrollX, document.documentElement.clientWidth - width - 4));
+  moveTo(job.chip, left, job.box.bottom - window.scrollY);
+}
+
+function queueJobRefresh() {
+  if (refreshQueued || selectionJobs.length === 0) return;
+  refreshQueued = true;
+  requestAnimationFrame(() => {
+    refreshQueued = false;
+    withoutObserving(refreshJobPositions);
+  });
+}
+
+function refreshJobPositions() {
+  for (const job of selectionJobs) {
+    job.box = rangeBox(job.range) || job.box; // 글이 사라졌으면 마지막 자리에 둔다
+    if (job.chip) placeChip(job);
+  }
+  const el = document.getElementById(BUBBLE_ID);
+  if (el && openJob && bubbleOffset) {
+    moveTo(el, openJob.box.left - window.scrollX + bubbleOffset.x, openJob.box.top - window.scrollY + bubbleOffset.y);
+  }
+}
+
+function openBubble(job) {
+  closeBubble();
+  openJob = job;
+  job.seen = true;
+  job.box = rangeBox(job.range) || job.box;
+  withoutObserving(() => {
+    const el = makeSelectionUi('div', job.state === 'error' ? 'lm-error' : '');
+    el.id = BUBBLE_ID;
+    el.setAttribute('role', 'status');
+    el.textContent = job.result;
+    document.body.appendChild(el);
+    placeNear(el, job.box, job.box.left);
+    const at = el.getBoundingClientRect();
+    bubbleOffset = { x: at.left - (job.box.left - window.scrollX), y: at.top - (job.box.top - window.scrollY) };
+  });
+  renderJobs();
+}
+
+function closeBubble() {
+  const job = openJob;
+  openJob = null;
+  bubbleOffset = null;
+  const el = document.getElementById(BUBBLE_ID);
+  if (el) withoutObserving(() => el.remove());
+  // 다시 볼 게 없는 것은 잊는다: 실패했거나, 페이지가 그 글을 바꿔 밑줄이 사라진 것
+  if (job && selectionJobs.includes(job) && (job.state === 'error' || job.range.collapsed)) removeJob(job);
+}
+
+function unseenJobs() {
+  return selectionJobs.filter((j) => j.state !== 'waiting' && !j.seen);
+}
+
+function toastText(jobs) {
+  const failed = jobs.filter((j) => j.state === 'error').length;
+  if (jobs.length === 1) return failed ? '번역 실패 · 보기' : '번역 완료 · 보기';
+  return failed ? `번역 ${jobs.length}개 끝남 (실패 ${failed}) · 보기` : `번역 ${jobs.length}개 완료 · 보기`;
+}
+
+function renderToast() {
+  const jobs = unseenJobs();
+  let el = document.getElementById(JOB_TOAST_ID);
+  if (jobs.length === 0) { if (el) el.remove(); return; }
+  if (!el) {
+    el = makeSelectionUi('div', '');
+    el.id = JOB_TOAST_ID;
+    el.setAttribute('role', 'status');
+    const close = makeSelectionUi('button', 'lm-toast-close', () => {
+      unseenJobs().forEach((j) => { j.seen = true; });
+      renderJobs();
+    });
+    close.textContent = '×';
+    close.setAttribute('aria-label', '알림 닫기');
+    el.append(makeSelectionUi('button', 'lm-toast-open', () => showJob(unseenJobs()[0])), close);
+    document.body.appendChild(el);
+  }
+  const label = toastText(jobs);
+  if (el.firstChild.textContent !== label) el.firstChild.textContent = label;
+}
+
+// 그 글로 돌아가 말풍선을 연다
+function showJob(job) {
+  if (!job) return;
+  if (!isJobInView(job)) {
+    const node = job.range.startContainer;
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    if (el && el.isConnected) el.scrollIntoView({ block: 'center', behavior: 'instant' }); // 안쪽 스크롤 영역까지
+    const box = rangeBox(job.range);
+    if (box && !isJobInView(job)) window.scrollTo({ top: box.top - window.innerHeight / 2, behavior: 'instant' });
+  }
+  if (!rangeBox(job.range)) { // 페이지가 그 글을 바꿨다 — 지금 화면에 보여준다
+    job.box = { left: window.scrollX + 12, right: window.scrollX + 12, top: window.scrollY + window.innerHeight / 3, bottom: window.scrollY + window.innerHeight / 3 };
+  }
+  openBubble(job);
 }
 
 function removeSelectionButton() {
@@ -1401,20 +1621,11 @@ function removeSelectionButton() {
   if (el) withoutObserving(() => el.remove());
 }
 
-function closeBubble() {
-  bubbleText = null;
-  if (selectionRequest) {
-    selectionRequest.keepalive.stop();
-    try { chrome.runtime.sendMessage({ action: 'cancel-text', requestId: selectionRequest.id }); } catch (err) { /* 연결 끊김 */ }
-    selectionRequest = null;
-  }
-  const el = document.getElementById(BUBBLE_ID);
-  if (el) withoutObserving(() => el.remove());
-}
-
+// 페이지 이동·설정 끔 — 맡긴 번역까지 모두 그만둔다
 function closeSelectionTranslate() {
   removeSelectionButton();
   closeBubble();
+  selectionJobs.slice().forEach(removeJob);
 }
 
 // ── SPA 라우트 변경 ──────────────────────────────────────
@@ -1428,7 +1639,7 @@ function setupRouteReset() {
     unitMap.clear();
     unitUndoRecords = [];
     showingOriginal = false;
-    closeSelectionTranslate();
+    if (selectionPage !== location.pathname + location.search) closeSelectionTranslate(); // 페이지 안 이동(#)은 제외
     chrome.storage.local.remove('originalMap');
     renderPageButton();
   });

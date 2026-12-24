@@ -117,7 +117,7 @@ test-page.html           # 수동 테스트 픽스처 (http로 서빙해서 열 
 | B→C | `show-notice` | `{message}` | 단축키·페이지 버튼으로 실행한 번역의 에러·취소 안내 |
 | C→B | `toggle-translate` | `{}` | 단축키·페이지 버튼 — 진행 중이면 취소, 아니면 시작 |
 | C→B | `translate-text` | `{requestId, text, context}` | 선택 번역 요청. 즉시 응답하고 결과는 아래 메시지로 보냄 |
-| C→B | `cancel-text` | `{requestId}` | 말풍선을 닫음 — 요청 중단 |
+| C→B | `cancel-text` | `{requestId}` | 선택 번역 취소(`×`·페이지 이동) |
 | B→C | `text-translated` | `{requestId, text}` 또는 `{requestId, error}` | 선택 번역 결과 |
 
 ### Storage Keys
@@ -605,7 +605,7 @@ iOS에서는 팝업이 시트로 뜨면서 시트 헤더에도 확장 이름이 
 | `shortcutTranslate` | `Alt+KeyA` | 번역/취소 단축키 (빈 문자열 = 끔) |
 | `shortcutToggle` | `Alt+KeyZ` | 원문 ↔ 번역 전환 단축키 |
 | `pageButton` | `auto` | 페이지 버튼 — `auto`(터치 기기만) / `on` / `off` |
-| `selectionTranslate` | `true` | 글을 선택하면 번역 버튼을 띄우고 결과를 말풍선으로 표시 |
+| `selectionTranslate` | `true` | 글을 선택하면 번역 버튼을 띄우고, 맡긴 번역이 끝나면 말풍선이나 알림으로 표시 |
 
 ### 읽기/쓰기 규약 (writer가 둘)
 

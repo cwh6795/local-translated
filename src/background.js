@@ -164,7 +164,9 @@ const llmSemaphore = createLlmSemaphore(1);
 // 사라지지만 in-flight fetch도 함께 죽으므로 끊을 대상이 이미 없다 — 즉 소실이
 // 무해하다. 유휴 구간을 건너 살아남아야 하는 상태(옛 sessions Map)와는 다르다.
 
-const PING_STALE_MS = 30000; // 핑 간격 10초의 3배 — 일시적 메시지 유실에 과민반응 방지
+// 가려진 탭은 타이머가 1분에 한 번까지 느려진다 — 다른 탭을 보는 사이 끊지 않도록 넉넉히.
+// 탭을 닫거나 이동한 경우는 cleanupTab이 바로 끊는다
+const PING_STALE_MS = 150000;
 const inFlight = new Map();  // requestId → { controller, lastPingAt }
 
 function registerInFlight(requestId, controller, now) {
@@ -191,7 +193,7 @@ function startInFlightSweeper() {
     if (aborted.length) {
       console.log(`[LM Translate Background] 핑 끊긴 요청 ${aborted.length}건 중단: ${aborted.join(', ')}`);
     }
-  }, PING_STALE_MS / 3);
+  }, 10000);
 }
 
 // 핑이 끊긴 요청을 끊는다. 반환값은 실제로 끊은 requestId 목록(로깅·테스트용)
@@ -285,6 +287,7 @@ function cleanupTab(tabId) {
   // 아래에서 지운 엔트리를 done으로 되살리지 못하게 표시해 둔다
   const session = sessions.get(tabId);
   if (session) session.discarded = true;
+  inFlight.forEach((entry) => { if (entry.controller.tabId === tabId) entry.controller.abort(); }); // 선택 번역
   cancelSession(tabId); // 진행 중이면 abort(cancelled=true) — handleStartTranslate의 finally가 sessions.delete
   updateContextCache((cache) => { delete cache[tabId]; return cache; });
   updateTranslationState((state) => { delete state[tabId]; return state; });
@@ -1372,6 +1375,7 @@ const textResults = new Map(); // requestId → 페이지가 받았다고 답하
 async function handleTranslateText(tabId, { requestId, text, context }) {
   const session = { abortController: new AbortController(), cancelled: false };
   registerInFlight(requestId, {
+    tabId,
     abort() {
       session.cancelled = true; // 타임아웃과 구분 — 재시도하지 않는다
       session.abortController.abort();

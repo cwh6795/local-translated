@@ -211,8 +211,7 @@
 
 /* ── 선택 번역 ────────────────────────────────────────── */
 
-#lm-selection-button,
-#lm-translate-bubble {
+.lm-selection-ui {
   all: initial;
   position: absolute;
   z-index: 2147483647;
@@ -269,18 +268,74 @@
   -webkit-user-select: text;
 }
 
-#lm-translate-bubble.lm-waiting {
-  color: #b9b9c6;
-}
-
 #lm-translate-bubble.lm-error {
   color: #ffb4ab;
 }
 
+/* 번역을 맡긴 글. 페이지 DOM은 그대로 두고 칠만 한다 */
+::highlight(lm-selection) {
+  background-color: rgba(99, 88, 238, 0.12);
+  text-decoration: underline 2px rgba(99, 88, 238, 0.75);
+}
+
+.lm-selection-chip {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 10px;
+  background: #4338ca;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 20px;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#lm-selection-toast {
+  position: fixed;
+  left: calc(16px + env(safe-area-inset-left, 0px));
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  height: 44px;
+  border-radius: 22px;
+  background: #1c1c22;
+}
+
+#lm-selection-toast > button {
+  position: static;
+  height: 44px;
+  box-shadow: none;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 44px;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#lm-selection-toast > .lm-toast-open {
+  padding: 0 4px 0 18px;
+}
+
+#lm-selection-toast > .lm-toast-close {
+  width: 40px;
+  text-align: center;
+  color: #b9b9c6;
+}
+
 @media print {
-  #lm-selection-button,
-  #lm-translate-bubble,
+  .lm-selection-ui,
   #lm-translate-button {
     display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .lm-selection-chip {
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 15px;
+    font-size: 13px;
+    line-height: 30px;
   }
 }

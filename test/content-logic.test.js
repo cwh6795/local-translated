@@ -843,43 +843,75 @@ test('선택 번역: 말풍선은 아래 → 위 → 화면 안쪽 순으로 자
   assert.strictEqual(at(0, 800, 0), '12,688');
 });
 
-test('선택 번역: 닫으면 요청을 취소하고, 늦게 온 답은 무시한다', () => {
+const loadJobs = (jobs, inView) => {
   const log = [];
-  const api = new Function('log', `
-    const BUBBLE_ID = 'b', document = { getElementById: () => null };
-    const chrome = { runtime: { sendMessage: (m) => log.push(m.action) } };
-    const renderBubble = (t) => log.push(t), keepalive = { stop: () => log.push('stop') };
-    let bubbleText = 'x', selectionRequest = { id: 1, box: {}, keepalive };
-    ${extract('closeBubble')}
-    ${extract('finishSelectionRequest')}
-    return { closeBubble, finishSelectionRequest, again() { selectionRequest = { id: 2, box: {}, keepalive }; } };`)(log);
-  api.closeBubble();
-  api.finishSelectionRequest(1, '늦은 답');
-  assert.strictEqual(log.join(), 'stop,cancel-text');
-  api.again();
-  api.finishSelectionRequest(1, '이전 답');
-  api.finishSelectionRequest(2, '번역');
-  assert.strictEqual(log.join(), 'stop,cancel-text,stop,번역');
+  const api = new Function('log', 'selectionJobs', 'inView', `
+    const document = { hidden: false, getElementById: () => null }, SELECTION_MAX_RETRIES = 3, BUBBLE_ID = 'b';
+    let openJob = null, bubbleOffset = null, selectionTarget = null;
+    const sendToBackground = (m) => log.push(m.action + m.requestId), renderJobs = () => {};
+    const isJobInView = () => inView, openBubble = (job) => { openJob = job; job.seen = true; log.push('열림' + job.id); };
+    ${['finishSelectionRequest', 'stopJobPing', 'removeJob', 'closeBubble', 'unseenJobs', 'onSelectionPing'].map(extract).join('\n')}
+    return { finishSelectionRequest, removeJob, closeBubble, unseenJobs, onSelectionPing, ids: () => selectionJobs.map((j) => j.id).join() };`)(log, jobs, inView);
+  return { ...api, log };
+};
+const waitingJob = (id) => ({ id, state: 'waiting', seen: false, retries: 0, range: { collapsed: false }, keepalive: { stop() {} } });
+
+test('선택 번역: 말풍선을 닫아도 번역은 남고, ×를 눌러야 취소된다', () => {
+  const [a, b] = [waitingJob(1), waitingJob(2)];
+  const f = loadJobs([a, b], true);
+  f.finishSelectionRequest(1, '번역');
+  f.closeBubble();
+  assert.strictEqual(f.ids(), '1,2');
+  f.removeJob(b);
+  f.finishSelectionRequest(2, '늦은 답');
+  assert.strictEqual(f.log.join(), '열림1,cancel-text2');
+  assert.strictEqual(f.ids(), '1');
 });
 
-test('선택 번역: 핑으로 결과를 받고, 요청이 사라졌으면 한 번만 다시 보낸다', () => {
-  const log = [];
-  const api = new Function('log', `
-    let selectionRequest = { id: 1, retried: false };
-    const finishSelectionRequest = (id, text, error) => { log.push(text || (error ? '에러' : '')); selectionRequest = null; };
-    ${extract('onSelectionPing')}
-    return { ping: (r) => onSelectionPing(1, r, () => log.push('재요청')), reset() { selectionRequest = { id: 1, retried: false }; } };`)(log);
-  api.ping(undefined);
-  api.ping({ known: true });
-  assert.strictEqual(log.join(), '');
-  api.ping({ known: false });
-  api.ping({ known: true });
-  api.ping({ known: false });
-  assert.strictEqual(log.join(), '재요청,에러');
-  api.reset();
-  api.ping({ known: false, result: { text: '번역' } });
-  api.ping({ known: false });
-  assert.strictEqual(log.join(), '재요청,에러,번역', '끝난 뒤의 핑은 무시');
+test('선택 번역: 지나쳤거나 다른 말풍선을 읽는 중이면 알림으로 알린다', () => {
+  const away = loadJobs([waitingJob(1)], false);
+  away.finishSelectionRequest(1, '번역');
+  assert.strictEqual(away.log.join() + away.unseenJobs().length, '1');
+  const busy = loadJobs([waitingJob(1), waitingJob(2)], true);
+  busy.finishSelectionRequest(1, '번역');
+  busy.finishSelectionRequest(2, '번역');
+  assert.strictEqual(busy.log.join(), '열림1');
+  assert.strictEqual(busy.unseenJobs().map((j) => j.id).join(), '2');
+});
+
+test('선택 번역: 실패한 것은 말풍선을 닫으면 잊는다', () => {
+  const f = loadJobs([waitingJob(1)], true);
+  f.finishSelectionRequest(1, null, '실패');
+  f.closeBubble();
+  assert.strictEqual(f.ids(), '');
+});
+
+test('선택 번역: 핑으로 결과를 받고, 요청이 사라졌으면 세 번까지 다시 보낸다', () => {
+  const job = waitingJob(1);
+  const f = loadJobs([job], true);
+  let sent = 0;
+  const ping = (r) => f.onSelectionPing(1, r, () => { sent += 1; });
+  ping(undefined);
+  ping({ known: true });
+  assert.strictEqual(sent, 0);
+  for (let i = 0; i < 3; i++) ping({ known: false });
+  assert.strictEqual(`${sent} ${job.state}`, '3 waiting');
+  ping({ known: false, result: { text: '번역' } });
+  ping({ known: false });
+  assert.strictEqual(`${sent} ${job.state} ${job.result}`, '3 done 번역', '끝난 뒤의 핑은 무시');
+  const lost = waitingJob(2);
+  const g = loadJobs([lost], true);
+  for (let i = 0; i < 4; i++) g.onSelectionPing(2, { known: false }, () => {});
+  assert.strictEqual(lost.state, 'error');
+});
+
+test('선택 번역: 알림 문구', () => {
+  const { toastText } = load(['toastText']);
+  const [ok, bad] = [{ state: 'done' }, { state: 'error' }];
+  assert.strictEqual(toastText([ok]), '번역 완료 · 보기');
+  assert.strictEqual(toastText([bad]), '번역 실패 · 보기');
+  assert.strictEqual(toastText([ok, ok]), '번역 2개 완료 · 보기');
+  assert.strictEqual(toastText([ok, bad]), '번역 2개 끝남 (실패 1) · 보기');
 });
 
 // ── 실행 ─────────────────────────────────────────────────
