@@ -1168,13 +1168,14 @@ test('자동 번역 진행률: 적용된 만큼 차고, 끝나면 내리되 수�
     const withoutObserving = (fn) => fn();
     const updateProgressBar = (percent) => { progressState.visible = true; env.log.push(percent); };
     const hideProgressBar = () => { progressState.visible = false; env.log.push('hide'); };
+    const showAdded = (n) => env.log.push('+' + n);
     ${extract('renderAutoProgress').replace(/\bauto\b/g, 'env.auto').replace(/\bmanualRunning\b/g, 'env.manualRunning')}
     return renderAutoProgress;`)(env);
   const fire = () => { const fn = env.timer; env.timer = null; if (fn) fn(); };
   render(); fire();
   assert.strictEqual(env.log.join(), '', '할 일이 없으면 띄우지 않는다');
   const batch = { ids: ['a', 'b', 'c', 'd'], done: new Set() };
-  env.auto = { inFlight: batch };
+  env.auto = { inFlight: batch, queue: new Set(), finished: 0, shownTotal: 0 };
   render();
   assert.strictEqual(env.log.join(), '', '금방 끝날 수 있으니 잠시 기다린다');
   batch.done.add('a');
@@ -1190,6 +1191,57 @@ test('자동 번역 진행률: 적용된 만큼 차고, 끝나면 내리되 수�
   env.manualRunning = false;
   render(); fire();
   assert.strictEqual(env.log.join(), '25,50,hide');
+});
+
+test('자동 번역 진행률: 글이 추가되면 배지를 띄우고 되감기며, 묶음이 이어져도 0부터 다시 돌지 않는다', () => {
+  const env = { log: [], timer: null };
+  const render = new Function('env', `
+    let autoProgressTimer = null, manualRunning = false; const progressState = { visible: false };
+    const setTimeout = (fn) => { env.timer = fn; return 1; }, clearTimeout = () => { env.timer = null; };
+    const withoutObserving = (fn) => fn();
+    const updateProgressBar = (percent) => { progressState.visible = true; env.log.push(Math.round(percent)); };
+    const hideProgressBar = () => { progressState.visible = false; };
+    const showAdded = (n) => env.log.push('+' + n);
+    ${extract('renderAutoProgress').replace(/\bauto\b/g, 'env.auto')}
+    return renderAutoProgress;`)(env);
+  const first = { ids: ['a', 'b'], done: new Set(['a']) };
+  env.auto = { inFlight: first, queue: new Set(), finished: 0, shownTotal: 0 };
+  render(); env.timer();
+  env.auto.queue = new Set(['c', 'd']);
+  render();
+  assert.strictEqual(env.log.join(), '50,25,+2', '처음 뜰 때는 배지가 없다');
+  env.auto.finished = 2;
+  env.auto.queue.clear();
+  env.auto.inFlight = { ids: ['c', 'd'], done: new Set() };
+  render();
+  assert.strictEqual(env.log.join(), '50,25,+2,50', '다음 묶음은 이어서 — 같은 글을 또 추가됐다고 하지 않는다');
+  env.auto.inFlight = null;
+  render(); env.timer();
+  assert.strictEqual(env.auto.finished, 0, '표시기를 내리면 새로 센다');
+});
+
+test('배선: 묶음을 보낼 때 대기열에서 뺀 뒤 진행률을 그린다 (같은 글을 두 번 세지 않게)', () => {
+  const fn = extract('sendAutoBatch');
+  assert.ok(fn.indexOf('a.queue.delete(id)') < fn.indexOf('renderAutoProgress()'));
+});
+
+test('수동 번역 도중 나타난 글: 끼워 넣기를 요청하고, 거절되면 되돌려 두었다가 다시 시도한다', () => {
+  const run = (response) => {
+    const unit = { spot: {}, text: 'New' };
+    const env = { log: [], auto: { queue: new Set(['u']), churned: new WeakSet(), spotCount: new Map(), pendingSince: new Map() } };
+    new Function('env', 'unit', `
+      const auto = env.auto, unitMap = new Map([['u', unit]]), AUTO = { RETRY_MS: 3000 };
+      const chrome = { runtime: { sendMessage: (m, cb) => { env.sent = m; env.joining = auto.joining; cb(env.response); } } };
+      const withoutObserving = (fn) => fn(), showAdded = (n) => env.log.push('+' + n), scheduleAutoFlush = (ms) => env.log.push(ms);
+      env.response = ${JSON.stringify(response)};
+      ${extract('countSpots')}
+      ${extract('joinManualTranslation')}
+      joinManualTranslation(['u']);`)(env, unit);
+    assert.ok(env.sent.join && env.joining && !env.auto.joining);
+    return [env.log.join(), env.auto.queue.has('u')].join('|');
+  };
+  assert.strictEqual(run({ accepted: true }), '+1,|false');
+  assert.strictEqual(run({ accepted: false }), '3000|true');
 });
 
 test('사진 버튼의 유리: 사진이 실제로 그려진 자리를 찾고, 가운데는 휘지 않는다', () => {

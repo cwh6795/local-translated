@@ -208,6 +208,52 @@
   pointer-events: none;
 }
 
+/* 번역할 글이 추가됐을 때 잠깐 뜨는 '+6' */
+#lm-translate-progress .lm-added {
+  position: absolute;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: 10px;
+  background: #8b7cf6;
+  font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  font-style: normal;
+  line-height: 14px;
+  letter-spacing: 0;
+  text-transform: none;
+  text-shadow: none;
+  white-space: nowrap;
+  color: #17132e;
+  opacity: 0;
+  transform: scale(0.3);
+  transition: opacity 0.2s ease, transform 0.3s cubic-bezier(0.34, 1.8, 0.64, 1);
+}
+
+#lm-translate-progress .lm-added.lm-on {
+  opacity: 1;
+  transform: none;
+}
+
+#lm-translate-progress.lm-style-circle .lm-added {
+  top: -7px;
+  right: -11px;
+}
+
+#lm-translate-progress.lm-style-bar .lm-added {
+  right: 12px;
+  bottom: 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #lm-translate-progress .lm-added {
+    transition: opacity 0.2s ease;
+    transform: none;
+  }
+}
+
 /* 도넛이 떠 있는 동안에는 맨 아래를 도넛에 내주고 버튼들이 그 위로 올라간다 */
 body:has(> #lm-translate-progress.lm-style-circle.lm-visible)
   > :is(#lm-translate-button, #lm-chat, #lm-selection-button, #lm-ask-button, #lm-translate-notice) {

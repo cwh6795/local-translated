@@ -427,6 +427,13 @@ function setupMessageListener() {
       return true;
     }
     if (message.action === 'auto-translate' && sender.tab) {
+      const running = sessions.get(sender.tab.id);
+      if (message.join) { // 수동 번역 도중에 나타난 글 — 그 번역에 끼워 넣는다
+        const joined = !!(running && running.addItems && !running.cancelled);
+        if (joined) running.addItems(message.units);
+        sendResponse({ accepted: joined });
+        return false;
+      }
       // start-translate와 같은 이유로 즉시 응답한다. 결과는 auto-result로 따로 보냄
       const accepted = !sessions.has(sender.tab.id);
       if (accepted) handleAutoTranslate(sender.tab.id, message.units);
@@ -554,6 +561,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
 
     // 4. run 내 dedup — 직렬화 문자열이 완전히 같은 유닛은 대표 1회만 번역
     const { reps, groups } = dedupeUnits(translateUnits);
+    const repCount = reps.length; // 번역 도중에 추가된 글은 reps의 이 뒤에 붙는다
     if (reps.length < translateUnits.length) {
       console.log(`[LM Translate Background] Dedup: ${translateUnits.length} units → ${reps.length} representatives`);
     }
@@ -622,7 +630,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
 
     // 8. 완료 — done 기록 (소요시간까지 storage에 남겨 팝업 재오픈 시에도 복원)
     const elapsedSec = Math.max(1, Math.round((Date.now() - session.startedAt) / 1000));
-    const missed = translateUnits.filter((u) => !translations.has(u.id)).length;
+    const missed = [...translateUnits, ...reps.slice(repCount)].filter((u) => !translations.has(u.id)).length;
     await updateTranslationState((state) => {
       state[tabId] = { status: 'done', segments: results.length, elapsedSec, missed };
       return state;
@@ -663,8 +671,9 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
     // finally에 둔다 — try 안의 조기 return(추출 실패, 필터 후 0건)에서도 반드시 나가야 한다.
     // content script는 이 신호로 세션 keepalive를 멈추므로, 누락되면 핑이 영원히 돈다.
     // (덤으로 조기 return 시 진행률 바가 안 사라지던 기존 버그도 해소)
-    chrome.tabs.sendMessage(tabId, { action: 'hideProgress' }).catch(() => {});
-    if (armAuto && !session.discarded) {
+    const keepAuto = armAuto && !session.discarded;
+    chrome.tabs.sendMessage(tabId, { action: 'hideProgress', keepAuto }).catch(() => {});
+    if (keepAuto) {
       chrome.tabs.sendMessage(tabId, { action: 'auto-arm' }).catch(() => {});
     }
   }
@@ -904,7 +913,7 @@ function parseFilterDecisions(rawResponse, groupSize) {
   return decisions;
 }
 
-async function filterUnits(units, settings, session, tabId) {
+async function filterUnits(units, settings, session, tabId, quiet) {
   if (units.length === 0) return { filtered: [], skipped: [] };
 
   const limit = effectiveMaxSegmentChars(settings);
@@ -916,7 +925,7 @@ async function filterUnits(units, settings, session, tabId) {
   const allDecisions = new Map();
   let doneGroups = 0;
 
-  reportProgress(tabId, session, 0, '번역 전 전처리 중…');
+  if (!quiet) reportProgress(tabId, session, 0, '번역 전 전처리 중…');
 
   // 그룹 인덱스 g 기반 병합이라 완료 순서와 무관하게 정확.
   // 그룹 실패는 fail-open(전원 YES)으로 태스크가 자체 처리 — 던지는 건 사용자 취소뿐
@@ -1007,7 +1016,7 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
 
     // 필터 단계 진행 표시 — 완료 순서 기준 카운트 (메인 번역이 0%부터 시작하므로 percent는 0 고정)
     doneGroups++;
-    reportProgress(tabId, session, 0, `번역 전 전처리 중… (${doneGroups}/${groups.length})`, doneGroups, groups.length);
+    if (!quiet) reportProgress(tabId, session, 0, `번역 전 전처리 중… (${doneGroups}/${groups.length})`, doneGroups, groups.length);
   }
 
   // allSettled: 취소 시 여러 태스크가 동시에 던져도 unhandled rejection 없이 첫 이유만 전파
@@ -1373,6 +1382,7 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
     }
 
     async function runGroup(group) {
+      if (group.length === 0) { doneGroups++; reportMain(); return; } // 전처리에서 전부 빠졌다
       let rawResponse;
       const applying = [];
       // 같은 번호가 다시 와도(모델의 반복, 재시도) 이미 적용한 것이 이긴다
@@ -1413,14 +1423,55 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
     // 워커가 aborted를 확인하고 다음 그룹을 안 집는 것이 "미발사 중단"의 구현.
     // runGroup은 던지지 않으므로(에러는 변수에 기록) Promise.all이 unhandled rejection 없이 안전
     const waiting = groups.slice();
+    const unchecked = new Set(); // 도중에 추가돼 아직 전처리를 안 거친 그룹
+    const workers = [];
+    let active = 0;
+
+    async function dropUntranslatable(group) {
+      try {
+        const { filtered, skipped } = await filterUnits(group, settings, session, tabId, true);
+        for (const u of skipped) items.splice(items.indexOf(u), 1);
+        return filtered;
+      } catch (err) { // 던지는 건 사용자 취소뿐
+        lastError = err;
+        aborted = true;
+        return [];
+      }
+    }
+
     async function worker() {
       while (!aborted && waiting.length > 0) {
         const at = nextGroup && waiting.length > 1 ? await nextGroup(waiting.slice()) : 0;
         const [group] = waiting.splice(Math.min(at, waiting.length - 1), 1);
-        if (group && !aborted) await runGroup(group); // 순서를 묻는 사이 다른 워커가 다 가져갔을 수 있다
+        if (!group || aborted) continue; // 순서를 묻는 사이 다른 워커가 다 가져갔을 수 있다
+        await runGroup(unchecked.has(group) ? await dropUntranslatable(group) : group);
       }
+      active--;
     }
-    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    function hire() {
+      active++;
+      workers.push(worker());
+    }
+
+    // 번역하는 동안 페이지에 나타난 글을 받는다. 전체가 늘어나므로 percent는 되감긴다
+    if (phase === 'main' && !silent) {
+      session.addItems = (more) => {
+        const added = packUnits(more, limit);
+        items.push(...more);
+        groups.push(...added);
+        waiting.push(...added);
+        if (settings.filterEnabled !== false) added.forEach((g) => unchecked.add(g));
+        reportMain();
+        for (let i = 0; i < added.length && active < effectiveMaxConcurrent(settings); i++) hire();
+      };
+    }
+    for (let i = 0; i < workerCount; i++) hire();
+    for (let done = 0; done < workers.length;) { // 기다리는 사이 추가된 글이 워커를 더 부를 수 있다
+      const count = workers.length;
+      await Promise.all(workers.slice(done));
+      done = count;
+    }
+    session.addItems = null;
     if (session && session.cancelled && lastError) throw lastError;
     // 재요청·회복 패스의 실패는 원문을 남기는 것으로 충분하다 — 이미 번역된 것까지 실패로 만들지 않는다
     if (phase !== 'main' || silent) return;
@@ -1428,7 +1479,7 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
     if (lastError && translations.size === 0) throw lastError; // 하나도 못 건짐
   }
 
-  const groups = settings.translationMode === 'full' ? [items] : packUnits(items, limit);
+  const groups = settings.translationMode === 'full' ? [items.slice()] : packUnits(items, limit); // slice — items는 도중에 늘어난다
   await requestGroups(groups, 'main');
 
   // 단위별 회복 1단계: 응답 누락분만 재패킹해 재요청 (full이어도 batch식으로)

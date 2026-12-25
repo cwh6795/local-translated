@@ -1205,13 +1205,14 @@ test('서버 확인: 닿지 않으면 바로 실패, 늦으면 알리고 계속,
 // ── 그룹 실패 허용 ───────────────────────────────────────
 
 // translateItems를 동기로 실행. respond(texts, 호출순번)이 던지면 그 요청은 실패
-function runTranslateItems(count, respond, { silent = false, session = {}, perGroup = 1, onTranslated = null } = {}) {
-  const box = { calls: 0, error: null, map: null };
+function runTranslateItems(count, respond, { silent = false, session = {}, perGroup = 1, onTranslated = null, filter = null } = {}) {
+  const box = { calls: 0, error: null, map: null, percents: [] };
   const { translateItems } = (() => {
     const injected = {
       Promise: { all: (x) => x },
       console: { log() {}, error() {} },
-      reportProgress: () => {},
+      reportProgress: (tabId, sess, percent) => { box.percents.push(percent); },
+      filterUnits: (units) => filter(units),
       effectiveMaxSegmentChars: () => 1,
       effectiveMaxConcurrent: () => 1,
       packUnits: (items) => Array.from({ length: Math.ceil(items.length / perGroup) },
@@ -1226,7 +1227,7 @@ function runTranslateItems(count, respond, { silent = false, session = {}, perGr
   })();
   const items = Array.from({ length: count }, (_, i) => ({ id: `u${i}`, text: `t${i}` }));
   try {
-    box.map = translateItems(items, { translationMode: 'batch' }, 'en', session, 1, silent, null, onTranslated);
+    box.map = translateItems(items, { translationMode: 'batch', filterEnabled: !!filter }, 'en', session, 1, silent, null, onTranslated);
   } catch (err) {
     box.error = err;
   }
@@ -1289,6 +1290,22 @@ test('한 줄씩 적용: 끝난 줄은 바로, 나머지는 응답이 끝나면 
   }, { perGroup: 3, onTranslated: (list) => { list.forEach((x) => seen.push(`${x.id}=${x.translated}`)); } });
   assert.strictEqual(seen.join(), 'u0=하나,u1=둘,u2=셋');
   assert.strictEqual(r.map.size, 3);
+});
+
+test('번역 도중 추가된 글: 같은 번역에서 이어서 처리하고, 전체가 늘어 진행률이 되감긴다', () => {
+  const session = {};
+  const filter = (units) => ({ filtered: units.filter((u) => u.text !== 'code'), skipped: units.filter((u) => u.text === 'code') });
+  const r = runTranslateItems(4, (texts, n) => {
+    if (n === 2) session.addItems([{ id: 'n1', text: 'new' }, { id: 'n2', text: 'code' }]);
+    return ok(texts);
+  }, { session, filter });
+  assert.strictEqual(r.error, null);
+  assert.ok(r.map.has('n1') && !r.map.has('n2'), '추가분도 전처리를 거친다');
+  assert.strictEqual(r.map.size, 5);
+  assert.strictEqual(r.calls, 5, '빠진 글을 다시 요청하지 않는다');
+  assert.ok(r.percents.some((p, i) => p < r.percents[i - 1]), '되감김');
+  assert.strictEqual(r.percents[r.percents.length - 1], 100);
+  assert.strictEqual(session.addItems, null, '번역이 끝나면 더 받지 않는다');
 });
 
 test('줄 누락: 모델이 가운데 줄을 빠뜨려도 받은 줄은 쓰고 빠진 줄만 다시 요청한다', () => {

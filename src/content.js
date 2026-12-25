@@ -133,9 +133,9 @@ function progressMarkup(style) {
     return '<svg class="lm-ring" viewBox="0 0 48 48" aria-hidden="true">'
       + '<circle class="lm-ring-track" cx="24" cy="24" r="20"></circle>'
       + '<circle class="lm-ring-fill" cx="24" cy="24" r="20"></circle>'
-      + '</svg><span class="lm-ring-label">0%</span>';
+      + '</svg><span class="lm-ring-label">0%</span><span class="lm-added"></span>';
   }
-  return '<div class="lm-bar"></div>';
+  return '<div class="lm-bar"></div><span class="lm-added"></span>';
 }
 
 // 현재 스타일에 맞는 표시기 요소를 보장한다 ('none'이면 제거하고 null).
@@ -192,6 +192,23 @@ function updateProgressBar(percent, text) {
   progressState.percent = clampPercent(percent);
   if (text) progressState.text = text;
   renderProgress();
+}
+
+// 번역할 글이 늘어 진행률이 되감기는 이유를 '+6' 배지로 알린다. 떠 있는 동안 더 늘면 합쳐 보여준다
+let addedCount = 0;
+let addedTimer = null;
+function showAdded(count) {
+  const el = progressState.visible && ensureProgressIndicator();
+  if (!el) return;
+  const badge = el.querySelector('.lm-added');
+  addedCount += count;
+  badge.textContent = `+${addedCount}`;
+  badge.classList.add('lm-on');
+  clearTimeout(addedTimer);
+  addedTimer = setTimeout(() => {
+    addedCount = 0;
+    badge.classList.remove('lm-on');
+  }, 2000);
 }
 
 // ── 설정 ─────────────────────────────────────────────────
@@ -3033,7 +3050,10 @@ function startAuto() {
     queue: new Set(),         // 화면 근처에 온 unit id
     pendingSince: new WeakMap(), // 블록 → 번역을 기다리기 시작한 시각
     roots: new Set(),
-    inFlight: null,           // { ids, timer }
+    inFlight: null,           // { ids, done, timer }
+    joining: false,           // 수동 번역에 끼워 넣기를 요청하고 답을 기다리는 중
+    finished: 0,              // 표시기가 떠 있는 동안 끝낸 글 수
+    shownTotal: 0,            // 표시기에 마지막으로 반영한 전체 글 수
     failures: 0,
     scanTimer: null,
     scanDeadline: 0,
@@ -3083,7 +3103,7 @@ function stopAuto(reason) {
 }
 
 function autoState() {
-  return { action: 'auto-state', active: !!auto, reason: autoStopReason };
+  return { action: 'auto-state', active: !!auto && !manualRunning, reason: autoStopReason };
 }
 
 function reportAutoState() {
@@ -3241,6 +3261,7 @@ function onAutoVisible(entries) {
     auto.waiting.delete(entry.target);
     if (!auto.pendingSince.has(entry.target)) auto.pendingSince.set(entry.target, Date.now());
   }
+  if (auto.inFlight && progressState.visible) renderAutoProgress(); // 늘어난 만큼 되감는다
   scheduleAutoFlush();
 }
 
@@ -3267,7 +3288,7 @@ function lastTouchedAt(unit, touchedAt) {
 }
 
 function flushAuto() {
-  if (!auto || auto.inFlight || showingOriginal) return;
+  if (!auto || auto.inFlight || auto.joining || showingOriginal) return;
   const now = Date.now();
   if (isAutoPaused(document.hidden, now - auto.lastActivityAt)) return; // 돌아오면 이벤트가 다시 부른다
 
@@ -3314,8 +3335,38 @@ function flushAuto() {
   }
 
   const ids = pickAutoBatch(candidates, AUTO.MAX_UNITS, AUTO.MAX_CHARS);
-  if (ids.length > 0) sendAutoBatch(ids);
+  if (ids.length > 0) (manualRunning ? joinManualTranslation : sendAutoBatch)(ids);
   else if (settleIn !== Infinity) scheduleAutoFlush(settleIn);
+}
+
+// 글이 교체된 자리면 요청 횟수를 센다
+function countSpots(a, spots) {
+  spots.forEach((el) => {
+    if (a.churned.delete(el)) a.spotCount.set(el, (a.spotCount.get(el) || 0) + 1);
+  });
+}
+
+// 수동 번역 도중에 나타난 글은 그 번역에 끼워 넣는다. 적용·재시도·진행률은 그 번역이 맡는다
+function joinManualTranslation(ids) {
+  const a = auto;
+  const spots = new Set(ids.map((id) => unitMap.get(id).spot));
+  const units = ids.map((id) => ({ id, text: unitMap.get(id).text }));
+  ids.forEach((id) => a.queue.delete(id));
+  a.joining = true;
+  chrome.runtime.sendMessage({ action: 'auto-translate', join: true, units }, (response) => {
+    const accepted = !chrome.runtime.lastError && response && response.accepted;
+    if (auto !== a) return;
+    a.joining = false;
+    if (!accepted) { // 아직 번역 단계가 아니거나 막 끝났다
+      ids.forEach((id) => { if (unitMap.has(id)) a.queue.add(id); });
+      scheduleAutoFlush(AUTO.RETRY_MS);
+      return;
+    }
+    spots.forEach((el) => a.pendingSince.delete(el));
+    countSpots(a, spots);
+    withoutObserving(() => showAdded(ids.length));
+    scheduleAutoFlush();
+  });
 }
 
 function sendAutoBatch(ids) {
@@ -3323,17 +3374,15 @@ function sendAutoBatch(ids) {
   const spots = new Set(ids.map((id) => unitMap.get(id).spot));
   const batch = { ids, done: new Set(), timer: setTimeout(() => finishAutoBatch(batch, { ok: false }), AUTO.RESULT_TIMEOUT_MS) };
   a.inFlight = batch;
-  renderAutoProgress();
   ids.forEach((id) => a.queue.delete(id));
+  renderAutoProgress(); // 대기열에서 뺀 뒤에 — 먼저 그리면 같은 글을 두 번 센다
   spots.forEach((el) => a.pendingSince.delete(el));
   startSessionKeepalive();
   const units = ids.map((id) => ({ id, text: unitMap.get(id).text }));
   chrome.runtime.sendMessage({ action: 'auto-translate', units }, (response) => {
     if (auto !== a || a.inFlight !== batch) return;
     if (!chrome.runtime.lastError && response && response.accepted) {
-      spots.forEach((el) => {
-        if (a.churned.delete(el)) a.spotCount.set(el, (a.spotCount.get(el) || 0) + 1);
-      });
+      countSpots(a, spots);
       return;
     }
     // 수동 번역이 도는 중 — 큐에 되돌리고 나중에
@@ -3347,17 +3396,31 @@ function sendAutoBatch(ids) {
 }
 
 // 자동 번역도 수동 번역과 같은 진행률 표시기를 쓴다.
-// 금방 끝나면 띄우지 않고, 묶음이 이어지는 동안에는 깜빡이지 않게 늦게 내린다
+// 금방 끝나면 띄우지 않고, 묶음이 이어지는 동안에는 깜빡이지 않게 늦게 내린다.
+// 전체는 표시기가 뜬 뒤 끝낸 글 + 지금 묶음 + 화면 근처에서 기다리는 글이다
 let autoProgressTimer = null;
 function renderAutoProgress() {
   clearTimeout(autoProgressTimer);
-  const batch = auto && auto.inFlight;
+  if (manualRunning) return; // 수동 번역이 표시기를 쓰는 중
+  const a = auto;
+  const batch = a && a.inFlight;
   if (!batch) {
-    if (!progressState.visible) return;
-    autoProgressTimer = setTimeout(() => { if (!manualRunning) withoutObserving(hideProgressBar); }, 900);
+    const end = () => {
+      if (manualRunning) return;
+      if (a) a.finished = a.shownTotal = 0;
+      if (progressState.visible) withoutObserving(hideProgressBar);
+    };
+    if (!progressState.visible) end();
+    else autoProgressTimer = setTimeout(end, a && a.queue.size > 0 ? 3500 : 900);
     return;
   }
-  const show = () => withoutObserving(() => updateProgressBar((batch.done.size / batch.ids.length) * 100, '새 글 번역 중'));
+  const show = () => withoutObserving(() => {
+    const total = a.finished + batch.ids.length + a.queue.size;
+    const added = progressState.visible ? total - a.shownTotal : 0;
+    a.shownTotal = total;
+    updateProgressBar(((a.finished + batch.done.size) / total) * 100, '새 글 번역 중');
+    if (added > 0) showAdded(added);
+  });
   if (progressState.visible) show();
   else autoProgressTimer = setTimeout(show, 500);
 }
@@ -3367,6 +3430,7 @@ function finishAutoBatch(batch, result) {
   clearTimeout(batch.timer);
   if (result.ok) batch.ids.forEach((id) => batch.done.add(id)); // 번역할 필요가 없어 빠진 글까지 — 100%로 끝난다
   if (progressState.visible) renderAutoProgress();
+  if (result.ok) auto.finished += batch.ids.length;
   auto.inFlight = null;
   renderAutoProgress();
   stopSessionKeepalive();
@@ -3426,6 +3490,7 @@ function setupMessageHandler() {
       case 'extract-units': {
         console.log('[LM Translate] extract-units requested');
         const units = extractUnits();
+        startAuto(); // 번역하는 동안 나타나는 글도 끼워 넣는다 (설정이 켜져 있을 때만)
         console.log(`[LM Translate] extracted ${units.length} units`);
         const byId = new Map(units.map((u) => [u.id, u]));
         sendResponse(inReadingOrder(Array.from(byId.keys())).map((id) => byId.get(id)));
@@ -3502,7 +3567,7 @@ function setupMessageHandler() {
 
       case 'setProgress':
         // background가 배치 진행률을 보냄 → 페이지 progress bar 업데이트
-        updateProgressBar(message.percent, message.text);
+        withoutObserving(() => updateProgressBar(message.percent, message.text));
         sendResponse({ ok: true });
         return false;
 
@@ -3519,13 +3584,17 @@ function setupMessageHandler() {
       case 'hideProgress':
         manualRunning = false;
         settlePageButton();
-        hideProgressBar();
+        if (!message.keepAuto) stopAuto('restart'); // 취소·실패한 번역 — 도중에 켜 둔 자동 번역도 끈다
+        withoutObserving(hideProgressBar);
         stopSessionKeepalive(); // background가 finally에서 반드시 보내므로 모든 종료 경로가 여기로 온다
         sendResponse({ ok: true });
         return false;
 
       case 'auto-arm': // 수동 번역이 끝남
-        startAuto();
+        if (auto) { // 번역 도중에 이미 켜 두었다
+          reportAutoState();
+          scheduleAutoFlush();
+        } else startAuto();
         sendResponse({ ok: true });
         return false;
 
