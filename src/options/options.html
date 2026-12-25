@@ -211,10 +211,10 @@
           <label for="progressStyle">진행률 표시</label>
           <select id="progressStyle">
             <option value="bar">하단 막대 — 페이지 맨 아래 가로 진행 바</option>
-            <option value="circle">우하단 원형 — 도넛형 원 + 퍼센트 숫자</option>
+            <option value="circle">우하단 원형 — 도넛형 원 + 퍼센트와 지금 단계</option>
             <option value="none">표시 안 함</option>
           </select>
-          <span class="hint">표시를 꺼도 번역 진행 상황은 팝업에서 그대로 볼 수 있고, 번역 속도·동작은 달라지지 않습니다.</span>
+          <span class="hint">단계는 <b>대기 중</b>(서버가 다른 요청을 처리하는 중), <b>처리 중</b>(번역할 글 고르기·문서 분석 등), <b>생각 중</b>(모델이 읽고 생각하는 중), <b>번역 중</b>으로 나뉩니다. 도넛과 팝업에 나타나고, 하단 막대에는 글자가 없습니다. 표시를 꺼도 번역 진행 상황은 팝업에서 그대로 볼 수 있고, 번역 속도·동작은 달라지지 않습니다.</span>
         </div>
 
         <div class="field">
@@ -246,7 +246,7 @@
             <input type="checkbox" id="chatButton">
             <span>질문 버튼 표시</span>
           </label>
-          <span class="hint">모든 페이지의 오른쪽 아래에 말풍선 아이콘으로 나타나고, 페이지 버튼과 함께 숨습니다. 꺼도 진행 중이거나 남아 있는 대화가 있으면 보입니다.</span>
+          <span class="hint">모든 페이지의 오른쪽 아래에 말풍선 아이콘으로 나타나고, 페이지 버튼과 함께 숨습니다. 질문하면 <b>생각 중</b> → <b>답변 중</b> → <b>답변 완료</b>로 바뀌고, 답이 시작되거나 끝나면 숨어 있다가도 잠깐 나타납니다. 꺼도 진행 중이거나 남아 있는 대화가 있으면 보입니다.</span>
         </div>
 
         <div class="field">

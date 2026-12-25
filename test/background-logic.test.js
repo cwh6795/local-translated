@@ -344,9 +344,9 @@ test('reportProgress: 팝업/페이지 하단 바/session.progress 3채널 동�
   assert.ok(/action: 'progress',[\s\S]*?tabId,[\s\S]*?percent,/.test(fn), '팝업에 action:progress + tabId + percent');
   assert.ok(fn.includes("action: 'setProgress', percent, text"), '페이지 하단 바에 동일 percent/text 전달');
 
-  assert.ok(src.includes('reportProgress(tabId, session, 0, `번역 전 전처리 중… (${doneGroups}/${groups.length})`, doneGroups, groups.length)'),
+  assert.ok(src.includes('reportProgress(tabId, session, 0, `처리 중 · 번역할 글 고르기 ${doneGroups}/${groups.length}`, doneGroups, groups.length)'),
     'filterUnits도 reportProgress를 거쳐 팝업/session.progress까지 갱신 (이전엔 페이지 하단 바만 갱신해 팝업이 "번역 중..."에 머물렀음)');
-  assert.ok(src.includes("reportProgress(tabId, session, 0, '문서 분석 중…')"),
+  assert.ok(src.includes('reportProgress(tabId, session, 0, analyzing)'),
     'buildContextBlock도 reportProgress를 거쳐야 팝업 재오픈 시 문구가 복원됨');
 
   const tiStart = src.indexOf('async function translateItems(');
@@ -361,23 +361,23 @@ test('reportProgress: 팝업/페이지 하단 바/session.progress 3채널 동�
 test('단계 시작 보고: 추출/전처리/번역/재요청/주입/서식복구 진입 시점마다 문구 갱신', () => {
   const hsStart = src.indexOf('async function handleStartTranslate(');
   const hsFn = src.slice(hsStart, src.indexOf('\n}', hsStart));
-  assert.ok(hsFn.includes("reportProgress(tabId, session, 0, '페이지 텍스트 추출 중…')"),
+  assert.ok(hsFn.includes("reportProgress(tabId, session, 0, '처리 중 · 글 모으기')"),
     'extract-units 이전 — 세션 시작 직후 문구');
-  assert.ok(hsFn.includes("reportProgress(tabId, session, 100, '번역 결과 적용 중…')"),
+  assert.ok(hsFn.includes("reportProgress(tabId, session, 100, '처리 중 · 번역 적용')"),
     'inject-units 직전 문구');
-  assert.ok(hsFn.includes("reportProgress(tabId, session, 100, '서식 복구 중…')"),
+  assert.ok(hsFn.includes("reportProgress(tabId, session, 100, '처리 중 · 서식 복구')"),
     'invalid 단위 회복 패스는 silent라 여기서만 문구를 씀');
 
   const fuStart = src.indexOf('async function filterUnits(');
   const fuFn = src.slice(fuStart, src.indexOf('\n}', fuStart));
-  assert.ok(fuFn.includes("reportProgress(tabId, session, 0, '번역 전 전처리 중…')"),
+  assert.ok(fuFn.includes("reportProgress(tabId, session, 0, '처리 중 · 번역할 글 고르기')"),
     '필터 진입 즉시 — 첫 그룹 완료를 기다리지 않음');
 
   const tiStart = src.indexOf('async function translateItems(');
   const tiFn = src.slice(tiStart, src.indexOf('\n}', tiStart));
-  assert.ok(tiFn.includes('reportProgress(tabId, session, 0, `번역 중… (0/${groups.length})`, 0, items.length)'),
+  assert.ok(tiFn.includes('reportProgress(tabId, session, 0, `${stage} · 0/${groups.length}`, 0, items.length)'),
     'main 진입 즉시 — 여기서 문구가 바뀌어야 "문서 분석 중…"이 안 걸림');
-  assert.ok(tiFn.includes("reportProgress(tabId, session, pct, '누락분 재요청 중…')"),
+  assert.ok(tiFn.includes("reportProgress(tabId, session, pct, '처리 중 · 빠진 글 다시 번역')"),
     'retry 패스도 진입 시 문구 (직전 percent 유지)');
   assert.ok(/if \(!silent\) \{/.test(tiFn),
     '회복 패스(silent)는 단계 시작 보고도 생략 — 문구는 handleStartTranslate가 씀');
@@ -550,7 +550,7 @@ test('buildSystemPrompt: 컨텍스트는 스타일 단락 뒤·포맷 규칙 앞
 });
 
 test('배선: callChatCompletions가 contextBlock을 받아 buildSystemPrompt로 조립', () => {
-  assert.ok(src.includes('function callChatCompletions(texts, sourceLang, settings, session, contextBlock, onLines)'),
+  assert.ok(src.includes('function callChatCompletions(texts, sourceLang, settings, session, contextBlock, onLines, onStage'),
     'callChatCompletions 시그니처에 contextBlock');
   assert.ok(src.includes('buildSystemPrompt(sourceLangLabel, contextBlock, texts.length)'),
     '시스템 프롬프트가 buildSystemPrompt 호출로 조립');
@@ -559,7 +559,7 @@ test('배선: callChatCompletions가 contextBlock을 받아 buildSystemPrompt로
 test('배선: translateItems가 contextBlock을 받아 callChatCompletions에 전달', () => {
   assert.ok(src.includes('function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock, onGroupTranslated, nextGroup)'),
     'translateItems 시그니처에 contextBlock');
-  assert.ok(src.includes('callChatCompletions(group.map((u) => u.text), effectiveLang, settings, session, contextBlock, take)'),
+  assert.ok(src.includes('callChatCompletions(group.map((u) => u.text), effectiveLang, settings, session, contextBlock, take,'),
     '그룹 요청에 contextBlock 전달');
 });
 
@@ -582,7 +582,7 @@ test('배선: buildContextBlock — off 가드, 세션 신호 결합, 취소 전
   assert.ok(fn.includes('settings.contextEnabled === false'), 'contextEnabled off 가드');
   assert.ok(fn.includes('session.abortController.signal'), '사용자 취소 신호 결합');
   assert.ok(fn.includes("err.name === 'AbortError' && session.cancelled"), '사용자 취소는 fail-open 대상이 아님 — 전파');
-  assert.ok(fn.includes('문서 분석 중…'), '브리프 생성 중 페이지 바 표시');
+  assert.ok(fn.includes('처리 중 · 문서 분석'), '브리프 생성 중 페이지 바 표시');
   assert.ok(fn.includes("(tab.title || '').slice(0, 200)"), '제목 200자 캡 — 무제한 프롬프트 주입 방지');
   assert.ok(fn.includes('Keep every value short — no explanations, no parentheses.'),
     '브리프 값 간결 지시 — 영어 해설이 글로서리 값에 붙어 토큰 낭비·800자 캡 조기 도달하는 것 방지');
@@ -690,13 +690,13 @@ test('전처리·문서 분석 제한 시간: 생각을 켜면 늘리고, 사용
 test('배선: 슬롯이 fetch를 감싸고 finally에서 반납, 타이머는 슬롯 확보 후 시작', () => {
   const count = (s, sub) => s.split(sub).length - 1;
   assert.ok(src.includes('const llmSemaphore = createLlmSemaphore(1)'), '전역 세마포어 인스턴스');
-  assert.strictEqual(count(src, 'const releaseSlot = await acquireLlmSlot()'), 3,
+  assert.strictEqual(count(src, 'const releaseSlot = await acquireLlmSlot('), 3,
     'callChatCompletions·filterUnits·buildContextBlock 세 곳');
   assert.strictEqual(count(src, 'releaseSlot();'), 3, '반납 호출 수 일치 — 전부 finally 안');
   for (const fnName of ['async function callChatCompletions', 'async function filterUnits', 'async function buildContextBlock']) {
     const start = src.indexOf(fnName);
     const fn = src.slice(start, src.indexOf('\n}', start));
-    const iAcq = fn.indexOf('await acquireLlmSlot()');
+    const iAcq = fn.indexOf('await acquireLlmSlot(');
     const iTimer = fn.indexOf('setTimeout(() => controller.abort(), timeout)');
     assert.ok(iAcq !== -1 && iTimer !== -1 && iAcq < iTimer,
       `${fnName}: 타이머가 슬롯 확보 뒤 — 세마포어 대기가 타임아웃에 포함되면 안 됨`);
@@ -709,7 +709,7 @@ test('배선: translateItems 워커 풀 — aborted 중단, 완료 순서 진행
   assert.ok(fn.includes('let aborted = false'), '취소·연속 실패 시 새 착수 중단 플래그');
   assert.ok(fn.includes('while (!aborted && waiting.length > 0)'), '워커가 aborted 확인 후 다음 그룹 착수');
   assert.ok(fn.includes('Math.min(effectiveMaxConcurrent(settings), groups.length)'), '워커 수 = 동시성 한도');
-  assert.ok(fn.includes('번역 중… (${doneGroups}/${groups.length})'), '진행률 텍스트가 완료 순서 기준');
+  assert.ok(fn.includes('${stage} · ${doneGroups}/${groups.length}'), '진행률 텍스트가 완료 순서 기준');
   assert.ok(!fn.includes('for (let i = 0; i < groups.length; i++)'), '순차 for 루프 제거');
 });
 
@@ -1206,19 +1206,20 @@ test('서버 확인: 닿지 않으면 바로 실패, 늦으면 알리고 계속,
 
 // translateItems를 동기로 실행. respond(texts, 호출순번)이 던지면 그 요청은 실패
 function runTranslateItems(count, respond, { silent = false, session = {}, perGroup = 1, onTranslated = null, filter = null } = {}) {
-  const box = { calls: 0, error: null, map: null, percents: [] };
+  const box = { calls: 0, error: null, map: null, percents: [], texts: [] };
   const { translateItems } = (() => {
     const injected = {
       Promise: { all: (x) => x },
       console: { log() {}, error() {} },
-      reportProgress: (tabId, sess, percent) => { box.percents.push(percent); },
+      reportProgress: (tabId, sess, percent, text) => { box.percents.push(percent); box.texts.push(text); },
+      WAITING_TEXT: '대기 중 · 다른 요청',
       filterUnits: (units) => filter(units),
       effectiveMaxSegmentChars: () => 1,
       effectiveMaxConcurrent: () => 1,
       packUnits: (items) => Array.from({ length: Math.ceil(items.length / perGroup) },
         (_, g) => items.slice(g * perGroup, (g + 1) * perGroup)),
       parseLineTranslations: (raw) => ({ results: raw }),
-      callChatCompletions: (texts, lang, s, sess, ctx, onLines) => respond(texts, box.calls++, onLines),
+      callChatCompletions: (texts, lang, s, sess, ctx, onLines, onStage) => respond(texts, box.calls++, onLines, onStage),
     };
     const body = ['shouldStopAfterFailure', 'presentLines', 'translateItems'].map(extract).join('\n')
       .replace(/\bawait /g, '').replace(/\basync /g, '') + '\nreturn { translateItems };';
@@ -1235,6 +1236,28 @@ function runTranslateItems(count, respond, { silent = false, session = {}, perGr
 }
 
 const ok = (texts) => texts.map((t) => `번역 ${t}`);
+
+test('번역 단계: 서버를 기다리면 대기 중, 첫 글자 전에는 생각 중, 쓰기 시작하면 번역 중', () => {
+  const r = runTranslateItems(2, (texts, n, onLines, onStage) => {
+    if (n === 0) onStage('대기 중');
+    onStage('생각 중');
+    onStage('번역 중');
+    return ok(texts);
+  });
+  assert.strictEqual(r.texts.filter((t, i) => t !== r.texts[i - 1]).join(' / '),
+    '생각 중 · 0/2 / 대기 중 · 다른 요청 / 생각 중 · 0/2 / 번역 중 · 0/2 / 번역 중 · 1/2 / 생각 중 · 1/2 / 번역 중 · 1/2 / 번역 중 · 2/2');
+});
+
+test('슬롯: 바로 얻으면 조용하고, 다른 요청이 쓰는 중이면 기다린다고 알린다', () => {
+  const run = (busy) => {
+    let waits = 0;
+    const llmSemaphore = { acquire: (cb) => { if (!busy) cb(() => {}); } };
+    load(['acquireLlmSlot'], { llmSemaphore }).acquireLlmSlot(() => { waits++; });
+    return waits;
+  };
+  assert.strictEqual(run(false), 0);
+  assert.strictEqual(run(true), 1);
+});
 
 test('그룹 실패: 하나가 실패해도 나머지를 번역하고 실패분은 재요청으로 회복', () => {
   const r = runTranslateItems(4, (texts, n) => { if (n === 1) throw new Error('일시 오류'); return ok(texts); });

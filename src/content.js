@@ -118,6 +118,11 @@ function progressDashOffset(percent) {
   return PROGRESS_RING_CIRCUMFERENCE * (1 - clampPercent(percent) / 100);
 }
 
+// '생각 중 · 2/11' → '생각 중'. 도넛에는 자리가 없어 단계만 적는다
+function progressStage(text) {
+  return String(text || '').split(' · ')[0];
+}
+
 function clampPercent(percent) {
   const n = Number(percent);
   if (!isFinite(n)) return 0;
@@ -133,7 +138,7 @@ function progressMarkup(style) {
     return '<svg class="lm-ring" viewBox="0 0 48 48" aria-hidden="true">'
       + '<circle class="lm-ring-track" cx="24" cy="24" r="20"></circle>'
       + '<circle class="lm-ring-fill" cx="24" cy="24" r="20"></circle>'
-      + '</svg><span class="lm-ring-label">0%</span><span class="lm-added"></span>';
+      + '</svg><span class="lm-ring-label">0%</span><span class="lm-ring-stage"></span><span class="lm-added"></span>';
   }
   return '<div class="lm-bar"></div><span class="lm-added"></span>';
 }
@@ -175,6 +180,8 @@ function renderProgress() {
   }
   const label = el.querySelector('.lm-ring-label');
   if (label) label.textContent = `${Math.round(percent)}%`;
+  const stage = el.querySelector('.lm-ring-stage');
+  if (stage) stage.textContent = progressStage(progressState.text);
 }
 
 function hideProgressBar() {
@@ -3452,7 +3459,7 @@ function renderAutoProgress() {
     const total = a.finished + batch.ids.length + a.queue.size;
     const added = progressState.visible ? total - a.shownTotal : 0;
     a.shownTotal = total;
-    updateProgressBar(((a.finished + batch.done.size) / total) * 100, '새 글 번역 중');
+    updateProgressBar(((a.finished + batch.done.size) / total) * 100, `${batch.done.size > 0 ? '번역 중' : '생각 중'} · 새 글`);
     if (added > 0) showAdded(added);
   });
   if (progressState.visible) show();

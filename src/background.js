@@ -229,8 +229,13 @@ function sweepStaleInFlight(now, staleMs) {
 }
 
 // 호출부 편의 래퍼 — acquireLlmSlot()로 슬롯 확보 후 finally에서 releaseSlot() 호출
-function acquireLlmSlot() {
-  return new Promise((resolve) => llmSemaphore.acquire(resolve));
+// 바로 얻지 못하면(다른 탭의 번역이나 질문이 서버를 쓰는 중) onWait을 부른다
+function acquireLlmSlot(onWait) {
+  return new Promise((resolve) => {
+    let got = false;
+    llmSemaphore.acquire((release) => { got = true; resolve(release); });
+    if (!got && onWait) onWait();
+  });
 }
 
 function createSession(tabId) {
@@ -500,7 +505,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
 
   // 페이지 progress bar 표시
   chrome.tabs.sendMessage(tabId, { action: 'showProgress' }).catch(() => {});
-  reportProgress(tabId, session, 0, '페이지 텍스트 추출 중…');
+  reportProgress(tabId, session, 0, '처리 중 · 글 모으기');
 
   // 부분 적용 집계 — catch에서도 읽어야 하므로 try 바깥에 둔다.
   // 취소·실패로 중단돼도 실제로 적용된 게 있으면 done 엔트리를 남겨 Undo를 살린다.
@@ -610,7 +615,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
     const leftover = results.filter((r) => !injectedIds.has(r.id));
     if (leftover.length > 0) {
       console.log(`[LM Translate Background] Injecting ${leftover.length} leftover units`);
-      reportProgress(tabId, session, 100, '번역 결과 적용 중…');
+      reportProgress(tabId, session, 100, '처리 중 · 번역 적용');
       await injectBatch(leftover);
     }
     await injectChain; // 마지막 배치까지 반영된 뒤에야 invalid 집계가 완전해짐
@@ -620,7 +625,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
     if (invalidIds.length > 0) {
       console.log(`[LM Translate Background] ${invalidIds.length} units failed marker validation`);
       // 회복 패스는 translateItems를 silent로 부르므로(메인 바 재주행 방지) 단계 문구는 여기서만 씀
-      reportProgress(tabId, session, 100, '서식 복구 중…');
+      reportProgress(tabId, session, 100, '처리 중 · 서식 복구');
       await recoverInvalidUnits(invalidIds, translations, mergedSettings, effectiveLang, session, tabId, contextBlock);
     }
 
@@ -873,6 +878,9 @@ function resolveSessionState(session, storageValue) {
 // - **단계 내 진척 보고**: 한 단계가 N개 요청으로 쪼개질 때만, 요청 완료마다 (g/N)을 갱신
 // 예전엔 '문서 분석 중…'만 시작 시점 보고였고 나머지가 전부 완료 시점 보고라, 브리프 응답이
 // 온 뒤에도 다음 갱신자(첫 번역 그룹 완료)까지 문구가 그대로 멈춰 "분석이 안 끝난 것처럼" 보였음
+// 문구는 '<단계> 중 · 자세한 내용' 꼴로 쓴다 — 도넛은 앞부분만 보여준다 (content.js#progressStage)
+const WAITING_TEXT = '대기 중 · 서버가 다른 요청을 처리하고 있어요';
+
 function reportProgress(tabId, session, percent, text, current, total) {
   session.progress = { percent, text };
   if (session.auto) return; // 자동 번역은 읽는 흐름을 방해하지 않게 조용히
@@ -926,7 +934,8 @@ async function filterUnits(units, settings, session, tabId, quiet) {
   const allDecisions = new Map();
   let doneGroups = 0;
 
-  if (!quiet) reportProgress(tabId, session, 0, '번역 전 전처리 중…');
+  const reportStart = () => { if (!quiet) reportProgress(tabId, session, 0, '처리 중 · 번역할 글 고르기'); };
+  reportStart();
 
   // 그룹 인덱스 g 기반 병합이라 완료 순서와 무관하게 정확.
   // 그룹 실패는 fail-open(전원 YES)으로 태스크가 자체 처리 — 던지는 건 사용자 취소뿐
@@ -959,7 +968,14 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
       reasoning_effort: settings.reasoningEffort || 'none',
     };
 
-    const releaseSlot = await acquireLlmSlot();
+    // 뒤쪽 그룹은 앞 그룹을 기다리는 것이므로, 첫 그룹이 기다릴 때만 대기 중이다
+    let waited = false;
+    const releaseSlot = await acquireLlmSlot(() => {
+      if (g > 0 || quiet) return;
+      waited = true;
+      reportProgress(tabId, session, 0, WAITING_TEXT);
+    });
+    if (waited) reportStart();
     const controller = new AbortController();
     const timeout = prepTimeout(settings);
     // 타이머는 슬롯 확보 후 시작 — 세마포어 대기 시간이 타임아웃에 포함되지 않도록
@@ -1017,7 +1033,7 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
 
     // 필터 단계 진행 표시 — 완료 순서 기준 카운트 (메인 번역이 0%부터 시작하므로 percent는 0 고정)
     doneGroups++;
-    if (!quiet) reportProgress(tabId, session, 0, `번역 전 전처리 중… (${doneGroups}/${groups.length})`, doneGroups, groups.length);
+    if (!quiet) reportProgress(tabId, session, 0, `처리 중 · 번역할 글 고르기 ${doneGroups}/${groups.length}`, doneGroups, groups.length);
   }
 
   // allSettled: 취소 시 여러 태스크가 동시에 던져도 unhandled rejection 없이 첫 이유만 전파
@@ -1209,7 +1225,8 @@ async function buildContextBlock(units, settings, session, tabId) {
   let brief = null;
   const sample = buildBriefSample(units);
   if (sample) {
-    reportProgress(tabId, session, 0, '문서 분석 중…');
+    const analyzing = '처리 중 · 문서 분석';
+    reportProgress(tabId, session, 0, analyzing);
 
     const prompt = `You are a translation planning assistant. Based on the document sample below, produce a translation brief for translating this document to Korean.
 
@@ -1235,7 +1252,8 @@ List up to 15 key terms in the Glossary that must be translated consistently acr
       reasoning_effort: settings.reasoningEffort || 'none',
     };
 
-    const releaseSlot = await acquireLlmSlot();
+    const releaseSlot = await acquireLlmSlot(() => reportProgress(tabId, session, 0, WAITING_TEXT));
+    reportProgress(tabId, session, 0, analyzing);
     const controller = new AbortController();
     const timeout = prepTimeout(settings);
     // 타이머는 슬롯 확보 후 시작 — 세마포어 대기 시간이 타임아웃에 포함되지 않도록
@@ -1351,15 +1369,17 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
     let fatalError = null; // aborted를 세운 에러
     let lastError = null;
     let failStreak = 0;
+    let stage = '생각 중';     // 첫 글자가 나오기 전까지. 그룹마다 다시 돌아온다
+    const stages = new Map(); // 보낸 그룹 → 단계
     const workerCount = Math.min(effectiveMaxConcurrent(settings), groups.length);
 
     // 단계 시작 보고 — retry는 자기 진척을 따로 못 세므로(items 기준 percent가 아님) 직전 percent 유지
     if (!silent) {
       if (phase === 'main') {
-        reportProgress(tabId, session, 0, `번역 중… (0/${groups.length})`, 0, items.length);
+        reportProgress(tabId, session, 0, `${stage} · 0/${groups.length}`, 0, items.length);
       } else {
         const pct = session.progress ? session.progress.percent : 0;
-        reportProgress(tabId, session, pct, '누락분 재요청 중…');
+        reportProgress(tabId, session, pct, '처리 중 · 빠진 글 다시 번역');
       }
     }
 
@@ -1367,9 +1387,19 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
       if (phase === 'main' && !silent) {
         const done = translations.size;
         const pct = Math.round((done / items.length) * 100);
-        const text = `번역 중… (${doneGroups}/${groups.length})`;
+        const text = stage === '대기 중' ? WAITING_TEXT : `${stage} · ${doneGroups}/${groups.length}`;
         reportProgress(tabId, session, pct, text, done, items.length);
       }
+    }
+
+    // 여러 그룹이 함께 돌면 가장 앞선 단계를 보여준다
+    function setStage(group, value) {
+      stages.set(group, value);
+      const now = Array.from(stages.values());
+      const next = ['번역 중', '생각 중', '대기 중'].find((s) => now.indexOf(s) >= 0);
+      if (next === stage) return;
+      stage = next;
+      reportMain();
     }
 
     // 부분 적용 훅 — 주입 실패로 번역 세션을 죽일 이유가 없으므로 삼킨다
@@ -1400,8 +1430,9 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
         reportMain();
       };
       try {
-        rawResponse = await callChatCompletions(group.map((u) => u.text), effectiveLang, settings, session, contextBlock, take);
+        rawResponse = await callChatCompletions(group.map((u) => u.text), effectiveLang, settings, session, contextBlock, take, (value) => setStage(group, value));
       } catch (err) {
+        stages.delete(group);
         await Promise.all(applying); // 취소 시점까지 적용된 수가 확정돼야 되돌리기를 남길지 정할 수 있다
         lastError = err;
         failStreak++;
@@ -1412,6 +1443,7 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
         }
         return; // 이 그룹의 항목은 누락으로 남아 아래 재요청 패스가 한 번 더 시도한다
       }
+      stages.delete(group);
       failStreak = 0;
       const { results } = parseLineTranslations(rawResponse, group.length);
       take(presentLines(results)); // 마지막 줄, 또는 스트리밍이 아닌 응답 전체
@@ -2070,7 +2102,7 @@ function prepReasoningTokens(settings) {
 }
 
 // onLines를 넘기면 스트리밍으로 받아 한 줄이 끝날 때마다 [{index, text}]로 부른다. 반환값은 언제나 전체 응답
-async function callChatCompletions(texts, sourceLang, settings, session, contextBlock, onLines) {
+async function callChatCompletions(texts, sourceLang, settings, session, contextBlock, onLines, onStage = () => {}) {
   const url = settings.serverUrl.replace(/\/$/, '');
   const apiUrl = `${url}/v1/chat/completions`;
 
@@ -2118,7 +2150,8 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
       console.log(`[LM Translate Background] retry attempt ${attempt}`);
     }
     try {
-      const releaseSlot = await acquireLlmSlot();
+      const releaseSlot = await acquireLlmSlot(() => onStage('대기 중'));
+      onStage('생각 중');
       const controller = new AbortController();
       // 타이머는 슬롯 확보 후 시작 — 세마포어 대기가 타임아웃에 포함되면
       // N=1에서 뒤쪽 그룹이 자기 차례가 오기 전에 타임아웃으로 죽는 오판이 생김
@@ -2137,7 +2170,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
         }
 
         if (onLines && /event-stream/i.test(response.headers.get('content-type') || '')) {
-          const streamed = await readTranslationStream(response, onLines);
+          const streamed = await readTranslationStream(response, onLines, () => onStage('번역 중'));
           console.log(`[LM Translate Background] ── RESPONSE TEXT (${streamed.length} chars) ──`);
           console.log(streamed);
           return streamed;
@@ -2184,12 +2217,13 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
   throw lastError;
 }
 
-async function readTranslationStream(response, onLines) {
+async function readTranslationStream(response, onLines, onStart = () => {}) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   let raw = '';
   let from = 0;
+  let started = false;
   for (;;) {
     const { done, value } = await reader.read();
     buffer += done ? '\n' : decoder.decode(value, { stream: true });
@@ -2201,6 +2235,7 @@ async function readTranslationStream(response, onLines) {
       const delta = choice.delta || {};
       if (delta.content) raw += delta.content;
     }
+    if (!started && visibleAnswer(raw)) { started = true; onStart(); }
     const finished = finishedLines(raw, from);
     from = finished.next;
     if (finished.lines.length > 0) onLines(finished.lines);

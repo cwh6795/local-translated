@@ -134,7 +134,7 @@ function restoreSessionState() {
       btnCancel.style.display = '';
       progressContainer.classList.add('visible');
       progressFill.style.width = `${state.percent || 0}%`;
-      progressText.textContent = state.text ? `${state.percent || 0}% — ${state.text}` : '번역 중...';
+      progressText.textContent = state.text ? `${state.percent || 0}% — ${state.text}` : '처리 중';
     } else if (state.status === 'done') {
       // Translate는 숨기지 않음 — 번역 후 동적 추가 콘텐츠의 추가 번역 허용
       btnView.style.display = '';
