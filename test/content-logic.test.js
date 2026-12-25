@@ -903,7 +903,7 @@ test('페이지 버튼: 가만히 있으면 숨고, 구석에 마우스를 대�
     const document = { getElementById: () => ({ matches: () => env.hover }) }, isTouchDevice = () => false, renderPageButton = () => {};
     const clearTimeout = () => { idle = null; };
     const setTimeout = (fn, ms) => { if (ms === 4000) idle = fn; else fn(); return 1; };
-    ${['wakePageButton', 'isPointingAtButtons', 'onPagePointer'].map(extract).join('\n').replace(/pageButtonPending/g, 'env.pending')}
+    ${['pageButtonIdleSec', 'wakePageButton', 'isPointingAtButtons', 'onPagePointer'].map(extract).join('\n').replace(/pageButtonPending/g, 'env.pending')}
     return { pointer: (e) => { onPagePointer(e); return pageButtonHidden; }, wait: () => { if (idle) idle(); return pageButtonHidden; } };`)(env);
   assert.strictEqual(ui.pointer({ type: 'pointermove', pointerType: 'mouse', clientX: 300, clientY: 700 }), true, '본문 위에서는 그대로');
   assert.strictEqual(ui.pointer({ type: 'pointermove', pointerType: 'mouse', clientX: 950, clientY: 700 }), false);
@@ -1092,7 +1092,7 @@ test('질문 버튼: 어디서나 아이콘이고 번역 버튼과 함께 숨으
     const { renderChatLauncher } = load(['renderChatLauncher', 'shortcutText', 'chatLauncherLabel', 'isChatBusy'], {
       settings: { chatButton, shortcutChat: 'Alt+KeyX' }, PAGE_BUTTON_ID: 'b',
       document: { getElementById: () => (hasPageButton ? {} : null) }, chatList: state ? [{ turns: [{ state }] }] : [], chatOpen: false, chatUi: ui,
-      pageButtonHidden: true, showChatPanel: () => {}, withoutObserving: (fn) => fn(), chatIcon: () => ({}), buildChatUi: () => ui,
+      pageButtonHidden: true, chatLauncherCalled: false, lastLauncherLabel: '', showChatPanel: () => {}, withoutObserving: (fn) => fn(), chatIcon: () => ({}), buildChatUi: () => ui,
     });
     renderChatLauncher();
     return { ...on, text: launcher.textContent, title: launcher.title };
@@ -1104,8 +1104,34 @@ test('질문 버튼: 어디서나 아이콘이고 번역 버튼과 함께 숨으
   const alone = run(false, true);
   assert.ok(alone.text === 'ICON' && !alone.raised, '한국어 페이지처럼 번역 버튼이 없어도 뜬다');
   const busy = run(true, true, 'waiting');
-  assert.ok(busy.text === '답변 중…' && !busy.away && !busy.icon, '답을 기다리는 동안에는 숨지 않는다');
+  assert.ok(busy.text === '답변 중…' && busy.away && !busy.icon, '답을 기다리는 동안에도 함께 숨는다');
   assert.ok(run(false, false).removed);
+});
+
+test('질문 버튼: 숨어 있어도 답이 오면 한 번 나왔다가 같은 시간 뒤에 숨는다', () => {
+  const env = { label: '답변 중…', hidden: false, open: false, on: {}, timer: null };
+  const render = new Function('env', `
+    const settings = { pageButtonIdleSec: 3 }, PAGE_BUTTON_ID = 'b', chatList = [], pageButtonHidden = true;
+    const document = { getElementById: () => ({}), get hidden() { return env.hidden; } };
+    const setTimeout = (fn, ms) => { env.timer = fn; env.ms = ms; return 1; }, clearTimeout = () => { env.timer = null; };
+    const chatLauncherLabel = () => env.label, isPointingAtButtons = () => false, withoutObserving = (fn) => fn(), showChatPanel = () => {};
+    const chatUi = { panel: {}, host: { isConnected: true }, launcher: { setAttribute() {}, classList: { toggle: (c, v) => { env.on[c] = v; } } } };
+    let chatLauncherCalled = false, chatLauncherTimer = null, lastLauncherLabel = '';
+    ${['pageButtonIdleSec', 'callChatLauncher', 'renderChatLauncher'].map(extract).join('\n').replace(/\bchatOpen\b/g, 'env.open')}
+    return renderChatLauncher;`)(env);
+  render();
+  assert.ok(env.on.away, '답변 중에도 숨어 있다');
+  env.label = '답변 완료';
+  render();
+  assert.ok(!env.on.away && env.ms === 3000);
+  env.timer();
+  assert.ok(env.on.away);
+  env.timer = null;
+  render();
+  assert.ok(env.on.away && !env.timer, '다시 그려도 또 나오지 않는다');
+  env.label = '답변 중…'; render();
+  env.label = '답변 완료'; env.hidden = true; render();
+  assert.ok(!env.on.away && !env.timer, '다른 탭을 보는 동안에는 시간을 세지 않는다');
 });
 
 test('질문 창: 내려가는 애니메이션이 끝난 뒤에 숨기고, 그 사이 다시 열면 숨기지 않는다', () => {

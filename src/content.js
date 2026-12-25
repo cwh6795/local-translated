@@ -1380,9 +1380,13 @@ function settlePageButton() {
 }
 
 // 버튼을 보여주고, 한동안 가만히 있으면 다시 숨긴다
+function pageButtonIdleSec() {
+  return settings.pageButtonIdleSec === undefined ? 2 : settings.pageButtonIdleSec;
+}
+
 function wakePageButton() {
   clearTimeout(pageButtonIdleTimer);
-  const idleSec = settings.pageButtonIdleSec === undefined ? 2 : settings.pageButtonIdleSec;
+  const idleSec = pageButtonIdleSec();
   if (idleSec > 0) pageButtonIdleTimer = setTimeout(() => {
     if (pageButtonPending !== null || isPointingAtButtons()) { wakePageButton(); return; }
     pageButtonHidden = true;
@@ -1940,7 +1944,11 @@ function setupChat() {
     });
   }
   window.addEventListener('pageshow', (e) => { if (e.persisted) refresh(); }); // 뒤로 가기로 되살아난 페이지
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && isChatBusy(chatList)) refresh(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (chatLauncherCalled) callChatLauncher();
+    if (isChatBusy(chatList)) refresh();
+  });
   // 답을 기다리는 동안 background가 잠들지 않게 하고, 놓친 소식도 여기서 받는다
   setInterval(() => { if (isChatBusy(chatList)) refresh(); }, KEEPALIVE_INTERVAL_MS);
   if (window.visualViewport) {
@@ -2016,6 +2024,7 @@ function closeChat() {
   clearTimeout(chatDeleteArmed);
   chatDeleteArmed = null;
   if (chatUi) chatUi.input.blur(); // 창이 내려가는 동안 키보드가 남지 않게
+  wakePageButton(); // 창이 어디로 갔는지 알 수 있게 버튼을 잠시 보여준다
   renderChat();
 }
 
@@ -2650,9 +2659,27 @@ function setupChatDrag(head, panel) {
   }, true);
 }
 
+// 답이 오면 숨어 있던 질문 버튼만 불러냈다가 다른 버튼과 같은 시간 뒤에 숨긴다.
+// 읽으며 내려가는 중에도 알아채도록 그동안은 스크롤해도 숨기지 않는다
+let chatLauncherCalled = false;
+let chatLauncherTimer = null;
+let lastLauncherLabel = '';
+function callChatLauncher() {
+  clearTimeout(chatLauncherTimer);
+  chatLauncherCalled = true;
+  if (document.hidden) return; // 다른 탭을 보는 중 — 돌아오면 다시 부른다
+  chatLauncherTimer = setTimeout(() => {
+    if (isPointingAtButtons()) { callChatLauncher(); return; }
+    chatLauncherCalled = false;
+    renderChatLauncher();
+  }, (pageButtonIdleSec() || 2) * 1000);
+}
+
 function renderChatLauncher() {
   const hasPageButton = !!document.getElementById(PAGE_BUTTON_ID);
   const label = chatLauncherLabel(chatList, settings.chatButton !== false);
+  if (label === '답변 완료' && lastLauncherLabel !== label && !chatOpen) callChatLauncher();
+  lastLauncherLabel = label;
   withoutObserving(() => {
     if (!label && !chatOpen && (!chatUi || chatUi.panel.hidden)) { if (chatUi) chatUi.host.remove(); return; }
     if (!chatUi) chatUi = buildChatUi();
@@ -2668,7 +2695,7 @@ function renderChatLauncher() {
     chatUi.launcher.classList.toggle('icon', idle);
     chatUi.launcher.classList.toggle('raised', hasPageButton); // 번역 버튼 위로
     chatUi.launcher.classList.toggle('ready', label === '답변 완료');
-    chatUi.launcher.classList.toggle('away', pageButtonHidden && idle);
+    chatUi.launcher.classList.toggle('away', pageButtonHidden && !chatLauncherCalled);
     showChatPanel();
   });
 }
