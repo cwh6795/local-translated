@@ -4,7 +4,7 @@
  * - 번역 버튼 클릭 → background script에 start-translate 메시지 전송
  * - progress / done / error 메시지 수신 (background script에서)
  * - LLM 서버 연결 상태 체크 (serverUrl은 읽기만 — 편집은 options 페이지)
- * - 실행용 설정(sourceLang/translationMode)과 사용할 서버·모델 선택만 편집·저장
+ * - 실행용 설정(sourceLang/translationMode/reasoningEffort)과 사용할 서버·모델 선택만 편집·저장
  * - 원문 ↔ 번역 전환 버튼 영속성 / 진행 중 표시 (get-session-state 질의)
  *
  * 서버·튜닝 설정 9개는 options/options.html로 분리됨 (2026-07-26).
@@ -58,6 +58,7 @@ const statusDot = $('#statusDot');
 const statusText = $('#statusText');
 const sourceLang = $('#sourceLang');
 const translationMode = $('#translationMode');
+const reasoningEffort = $('#reasoningEffort');
 const serverSelect = $('#serverSelect');
 const modelSelect = $('#modelSelect');
 const btnSettings = $('#btnSettings');
@@ -210,6 +211,7 @@ function buildApiHeaders(settings) {
 function applySettingsToForm(s) {
   sourceLang.value = s.sourceLang || 'auto';
   translationMode.value = s.translationMode || 'batch';
+  reasoningEffort.value = s.reasoningEffort || 'none';
   renderServerSelect(s);
   renderModelSelect();
 }
@@ -542,6 +544,10 @@ btnSettings.addEventListener('click', () => {
 
 sourceLang.addEventListener('change', () => {
   writeSettings({ sourceLang: sourceLang.value });
+});
+
+reasoningEffort.addEventListener('change', () => {
+  writeSettings({ reasoningEffort: reasoningEffort.value });
 });
 
 translationMode.addEventListener('change', () => {

@@ -278,12 +278,13 @@ test('팝업 HTML에 설정 입력 폼이 남아있지 않음', () => {
   const html = readFile('popup/popup.html');
   assert.ok(!html.includes('settingsPanel'), '설정 패널은 options 페이지로 이동함');
   for (const id of ['serverUrl', 'lmStudioUrl', 'model', 'maxTokens', 'apiTimeout',
-                    'reasoningEffort', 'nodeFallback', 'filterEnabled', 'contextEnabled',
+                    'nodeFallback', 'filterEnabled', 'contextEnabled',
                     'maxSegmentChars', 'maxConcurrentRequests']) {
     assert.ok(!html.includes(`id="${id}"`), `팝업에 ${id} 입력이 남아있음`);
   }
-  assert.ok(html.includes('id="sourceLang"') && html.includes('id="translationMode"'),
-    '실행용 2개는 팝업에 남아야 함');
+  for (const id of ['sourceLang', 'translationMode', 'reasoningEffort']) {
+    assert.ok(html.includes(`id="${id}"`), `실행용 ${id}는 팝업에 있어야 함`);
+  }
 });
 
 // ── 등록 서버 목록 ───────────────────────────────────────
@@ -409,6 +410,16 @@ test('popup 모델 선택: 목록에 없는 모델도 유지하고, 목록을 �
   assert.strictEqual(show(f(['a'], 'x')), 'x (서버 목록에 없음)|a false');
   assert.strictEqual(show(f(null, 'x')), 'x true');
   assert.strictEqual(show(f(['a'], '')), '모델을 선택하세요|a false');
+});
+
+test('popup Reasoning 선택: 고를 수 있는 값이 설정 페이지와 같다', () => {
+  const values = (path) => {
+    const html = readFile(path);
+    const from = html.indexOf('<select id="reasoningEffort">');
+    return (html.slice(from, html.indexOf('</select>', from)).match(/value="[^"]*"/g) || []).join();
+  };
+  assert.strictEqual(values('popup/popup.html'), values('options/options.html'));
+  assert.ok(values('popup/popup.html').includes('"none"'));
 });
 
 test('popup 모델 선택: 저장·목록 해석이 options와 같다', () => {
