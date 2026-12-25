@@ -1489,6 +1489,12 @@ test('배선: 짧은 글도 2분은 기다리고, 시간 초과를 알아볼 수
   assert.ok(fn.includes('lastError = isTimeout ?'));
 });
 
+test('배선: 번역을 쓰는 중에는 조각이 올 때마다 제한 시간을 다시 센다', () => {
+  const fn = extract('callChatCompletions');
+  assert.ok(/writing = true;\s*clearTimeout\(timer\);\s*timer = setTimeout\(\(\) => controller\.abort\(\), idleMs\);/.test(fn));
+  assert.ok(extract('readTranslationStream').includes('if (started && !done) onChunk();'), '생각만 하는 동안에는 다시 세지 않는다');
+});
+
 test('saveLocal: 저장이 실패하면 잠시 뒤 다시 쓰고, 끝내 안 되면 실패를 알린다', () => {
   const run = (failures) => {
     const log = [];

@@ -2341,6 +2341,8 @@ function prepReasoningTokens(settings) {
   return (settings.reasoningEffort || 'none') === 'none' ? 0 : 4096;
 }
 
+const WRITE_IDLE_MS = 120000; // 번역을 쓰다가 이만큼 조용하면 멈춘 것으로 본다
+
 // onLines를 넘기면 스트리밍으로 받아 한 줄이 끝날 때마다 [{index, text}]로 부른다. 반환값은 언제나 전체 응답
 async function callChatCompletions(texts, sourceLang, settings, session, contextBlock, onLines, onStage = () => {}) {
   const url = settings.serverUrl.replace(/\/$/, '');
@@ -2385,7 +2387,11 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
 
   let lastError;
 
+  // 쓰는 중에는 전체 시간이 아니라 마지막 조각 뒤로 잰다 — 느려도 쓰고 있으면 끊지 않는다
+  const idleMs = settings.apiTimeout > 0 ? settings.apiTimeout : WRITE_IDLE_MS;
+
   for (let attempt = 0; attempt <= CONFIG.API_RETRIES; attempt++) {
+    let writing = false;
     if (attempt > 0) {
       console.log(`[LM Translate Background] retry attempt ${attempt}`);
     }
@@ -2395,7 +2401,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
       const controller = new AbortController();
       // 타이머는 슬롯 확보 후 시작 — 세마포어 대기가 타임아웃에 포함되면
       // N=1에서 뒤쪽 그룹이 자기 차례가 오기 전에 타임아웃으로 죽는 오판이 생김
-      const timer = setTimeout(() => controller.abort(), timeout);
+      let timer = setTimeout(() => controller.abort(), timeout);
       try {
         // 타임아웃 + 사용자 취소 신호 결합 (Safari 구버전 fallback 포함)
         const combinedSignal = session
@@ -2410,7 +2416,11 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
         }
 
         if (onLines && /event-stream/i.test(response.headers.get('content-type') || '')) {
-          const streamed = await readTranslationStream(response, onLines, () => onStage('번역 중'));
+          const streamed = await readTranslationStream(response, onLines, () => onStage('번역 중'), () => {
+            writing = true;
+            clearTimeout(timer);
+            timer = setTimeout(() => controller.abort(), idleMs);
+          });
           console.log(`[LM Translate Background] ── RESPONSE TEXT (${streamed.length} chars) ──`);
           console.log(streamed);
           return streamed;
@@ -2447,7 +2457,9 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
       const hint = isTimeout ? ' (타임아웃 — LLM 서버 응답이 너무 느림)' :
                    isCORS ? ' (CORS — LLM 서버에서 교차 출처 요청 허용 필요. LM Studio는 "Allow all origins")' : '';
       console.error(`[LM Translate Background] attempt ${attempt} FAILED:${hint}`, err.name, err.message);
-      lastError = isTimeout ? new Error(`모델이 ${Math.round(timeout / 1000)}초 안에 답하지 않았습니다`) : err;
+      lastError = isTimeout ? new Error(writing
+        ? `모델이 답을 쓰다가 ${Math.round(idleMs / 1000)}초 동안 멈췄습니다`
+        : `모델이 ${Math.round(timeout / 1000)}초 안에 답하지 않았습니다`) : err;
       if (attempt < CONFIG.API_RETRIES) {
         await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
       }
@@ -2457,7 +2469,8 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
   throw lastError;
 }
 
-async function readTranslationStream(response, onLines, onStart = () => {}) {
+// onChunk는 답을 쓰기 시작한 뒤 조각이 올 때마다 — 생각만 하는 동안에는 부르지 않는다
+async function readTranslationStream(response, onLines, onStart = () => {}, onChunk = () => {}) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -2476,6 +2489,7 @@ async function readTranslationStream(response, onLines, onStart = () => {}) {
       if (delta.content) raw += delta.content;
     }
     if (!started && visibleAnswer(raw)) { started = true; onStart(); }
+    if (started && !done) onChunk();
     const finished = finishedLines(raw, from);
     from = finished.next;
     if (finished.lines.length > 0) onLines(finished.lines);
