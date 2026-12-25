@@ -28,6 +28,7 @@ llama-server \
   --load-mode mmap --lazy-mode on \
   -ot per_layer_token_embd=CPU \
   --cache-ram 0 --ctx-checkpoints 2 \
+  --spec-type draft-mtp --spec-draft-n-max 6 --spec-draft-p-min 0.9 \
   -c 32768 -np 1 \
   --alias qwen4-35b-local --host 0.0.0.0 --port 8089
 ```
@@ -37,6 +38,7 @@ llama-server \
 | `--load-mode mmap --lazy-mode on -ot …=CPU` | n-gram 표를 메모리에 올리지 않고 SSD에서 읽기 |
 | `--cache-ram 0` | 지난 질문 저장 끄기 (기본값에서는 스왑이 7 → 22GB로 늘었음) |
 | `--ctx-checkpoints 2` | 대화 중간 저장 지점을 2개로 제한 |
+| `--spec-type draft-mtp …` | 다음 토큰을 미리 짐작해 쓰기 속도를 올린다 (아래 "MTP로 쓰기 속도 올리기") |
 | `-c 32768 -np 1` | 문맥 32K, 한 번에 요청 하나. 확장의 `maxConcurrentRequests`도 1로 둔다 |
 | `--host 0.0.0.0` | 다른 기기(iPhone)에서도 접속. **API 키가 없으므로 같은 공유기의 누구나 쓸 수 있다** |
 
@@ -108,5 +110,6 @@ llama-server \
 - **효과는 글마다 다르다.** `<span0>` 같은 서식 표시가 많으면 짐작하기 쉬워 크게 빨라지고, 표시 없는 일반 문장은 이득이 작거나 느려진다
 - 멈춤 기준이 없으면 어려운 글에서 많이 느려진다(6개일 때 41 → 24)
 - 6 + 80%와 6 + 90%의 차이는 측정 오차 안이다. 칸마다 한 번씩 쟀고, 같은 설정을 다시 재면 0~3 tok/s 달랐다. Reddit 2는 답이 186토큰으로 짧다
+- 실제로 쓴 번역 요청 11개에서는 평균 49.3(+20%), 가장 느린 요청이 41.0이었다
 - 읽기 속도는 약 3~5% 느려진다. 스왑은 MTP를 켜고 끌 때 차이가 없었다
 - 번역 품질은 따로 비교하지 않았다. 짐작이 틀리면 버리는 방식이라 원리상 결과는 달라지지 않는다
