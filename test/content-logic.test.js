@@ -749,7 +749,7 @@ test('자동 번역: 번역해 둔 페이지에서 설정을 켜면 바로 시�
     const { setupSettingsSync } = load(['setupSettingsSync'], {
       chrome: { storage: { onChanged: { addListener: (f) => { onChanged = f; } } } },
       settings: { autoTranslate: before }, normalizeSettings: (s) => s, manualRunning, hasTranslation: () => translated,
-      renderProgress: noop, renderPageButton: noop, renderChatPresets: noop, hideImageButton: noop, renderAutoNote: noop,
+      renderProgress: noop, renderPageButton: noop, renderChatPresets: noop, hideImageButton: noop, renderAutoProgress: noop,
       closeSelectionTranslate: noop, startAuto: () => did.push('start'), stopAuto: () => did.push('stop'),
     });
     setupSettingsSync();
@@ -768,10 +768,10 @@ test('자동 번역: 서버 실패가 연속 2번이면 끄고, 성공하면 다
     const env = { stopped: null, unitMap: new Map([['u', {}]]), auto: { failures: 0, queue: new Set(), inFlight: null } };
     const { finish } = new Function('AUTO', 'env', `
       let auto = env.auto; const unitMap = env.unitMap;
-      const clearTimeout = () => {}, stopSessionKeepalive = () => {}, renderAutoNote = () => {}, showPageNotice = (text) => { env.notice = text; }, pruneUndoRecords = () => {}, scheduleAutoFlush = () => {};
+      const clearTimeout = () => {}, stopSessionKeepalive = () => {}, renderAutoProgress = () => {}, progressState = { visible: false }, showPageNotice = (text) => { env.notice = text; }, pruneUndoRecords = () => {}, scheduleAutoFlush = () => {};
       const stopAuto = (r) => { env.stopped = r; };
       ${extract('finishAutoBatch')}
-      return { finish: (ok) => { const b = { ids: ['u'] }; auto.inFlight = b; finishAutoBatch(b, { ok }); } };`)({ MAX_FAILURES: 2 }, env);
+      return { finish: (ok) => { const b = { ids: ['u'], done: new Set() }; auto.inFlight = b; finishAutoBatch(b, { ok }); } };`)({ MAX_FAILURES: 2 }, env);
     return { env, finish };
   };
   const a = mk();
@@ -1112,22 +1112,36 @@ test('질문 창: 내려가는 애니메이션이 끝난 뒤에 숨기고, 그 �
   assert.ok(on.has('still'), '키보드가 떠 있으면 미끄러지지 않고 흐려진다');
 });
 
-test('자동 번역 표시: 요청 중에만, 진행률 표시를 껐으면 띄우지 않는다', () => {
-  const run = (auto, progressStyle, existing) => {
-    const seen = [];
-    const el = { setAttribute() {}, classList: { toggle: (c, value) => seen.push(value) } };
-    const { renderAutoNote } = load(['renderAutoNote'], {
-      auto, settings: { progressStyle }, AUTO_NOTE_ID: 'n', autoNoteTimer: null, clearTimeout() {}, setTimeout: (fn) => fn(),
-      withoutObserving: (fn) => fn(), document: { getElementById: () => (existing ? el : null), createElement: () => el, body: { appendChild() {} } },
-    });
-    renderAutoNote();
-    return seen.join();
-  };
-  assert.strictEqual(run({ inFlight: {} }, 'bar', false), 'true');
-  assert.strictEqual(run({ inFlight: null }, 'bar', false), '', '할 일이 없으면 만들지도 않는다');
-  assert.strictEqual(run({ inFlight: null }, 'bar', true), 'false');
-  assert.strictEqual(run(null, 'bar', true), 'false', '자동 번역이 꺼짐');
-  assert.strictEqual(run({ inFlight: {} }, 'none', false), '');
+test('자동 번역 진행률: 적용된 만큼 차고, 끝나면 내리되 수동 번역의 표시는 건드리지 않는다', () => {
+  const env = { auto: null, manualRunning: false, log: [], timer: null };
+  const render = new Function('env', `
+    let autoProgressTimer = null; const progressState = { visible: false };
+    const setTimeout = (fn, ms) => { env.timer = fn; return 1; }, clearTimeout = () => { env.timer = null; };
+    const withoutObserving = (fn) => fn();
+    const updateProgressBar = (percent) => { progressState.visible = true; env.log.push(percent); };
+    const hideProgressBar = () => { progressState.visible = false; env.log.push('hide'); };
+    ${extract('renderAutoProgress').replace(/\bauto\b/g, 'env.auto').replace(/\bmanualRunning\b/g, 'env.manualRunning')}
+    return renderAutoProgress;`)(env);
+  const fire = () => { const fn = env.timer; env.timer = null; if (fn) fn(); };
+  render(); fire();
+  assert.strictEqual(env.log.join(), '', '할 일이 없으면 띄우지 않는다');
+  const batch = { ids: ['a', 'b', 'c', 'd'], done: new Set() };
+  env.auto = { inFlight: batch };
+  render();
+  assert.strictEqual(env.log.join(), '', '금방 끝날 수 있으니 잠시 기다린다');
+  batch.done.add('a');
+  fire();
+  batch.done.add('b');
+  render();
+  assert.strictEqual(env.log.join(), '25,50');
+  env.auto.inFlight = null;
+  render();
+  env.manualRunning = true;
+  fire();
+  assert.strictEqual(env.log.join(), '25,50', '그 사이 시작한 수동 번역의 표시를 내리지 않는다');
+  env.manualRunning = false;
+  render(); fire();
+  assert.strictEqual(env.log.join(), '25,50,hide');
 });
 
 test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는 숨기고, 누르면 그 질문을 보낸다', () => {

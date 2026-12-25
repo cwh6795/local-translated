@@ -219,7 +219,7 @@ function setupSettingsSync() {
     renderPageButton();
     renderChatPresets();
     if (settings.imageButton === false) hideImageButton();
-    renderAutoNote();
+    renderAutoProgress();
     if (settings.selectionTranslate === false) closeSelectionTranslate();
     if (settings.autoTranslate !== true) stopAuto('setting');
     else if (!wasAuto && !manualRunning && hasTranslation()) startAuto(); // 이미 번역해 둔 페이지에서 켰다
@@ -2889,7 +2889,7 @@ function stopAuto(reason) {
   const a = auto;
   auto = null;
   autoStopReason = reason;
-  renderAutoNote();
+  renderAutoProgress();
   a.mutations.disconnect();
   a.visibility.disconnect();
   clearTimeout(a.scanTimer);
@@ -3146,9 +3146,9 @@ function flushAuto() {
 function sendAutoBatch(ids) {
   const a = auto;
   const spots = new Set(ids.map((id) => unitMap.get(id).spot));
-  const batch = { ids, timer: setTimeout(() => finishAutoBatch(batch, { ok: false }), AUTO.RESULT_TIMEOUT_MS) };
+  const batch = { ids, done: new Set(), timer: setTimeout(() => finishAutoBatch(batch, { ok: false }), AUTO.RESULT_TIMEOUT_MS) };
   a.inFlight = batch;
-  renderAutoNote();
+  renderAutoProgress();
   ids.forEach((id) => a.queue.delete(id));
   spots.forEach((el) => a.pendingSince.delete(el));
   startSessionKeepalive();
@@ -3164,40 +3164,36 @@ function sendAutoBatch(ids) {
     // 수동 번역이 도는 중 — 큐에 되돌리고 나중에
     clearTimeout(batch.timer);
     a.inFlight = null;
-    renderAutoNote();
+    renderAutoProgress();
     stopSessionKeepalive();
     ids.forEach((id) => a.queue.add(id));
     scheduleAutoFlush(AUTO.RETRY_MS);
   });
 }
 
-// 자동 번역 중이라는 작은 표시. 금방 끝나면 띄우지 않고, 묶음이 이어지는 동안에는 깜빡이지 않게 늦게 내린다
-const AUTO_NOTE_ID = 'lm-auto-note';
-let autoNoteTimer = null;
-function renderAutoNote() {
-  const busy = !!(auto && auto.inFlight) && settings.progressStyle !== 'none';
-  clearTimeout(autoNoteTimer);
-  if (!busy && !document.getElementById(AUTO_NOTE_ID)) return;
-  autoNoteTimer = setTimeout(() => withoutObserving(() => {
-    let el = document.getElementById(AUTO_NOTE_ID);
-    if (!el) {
-      if (!busy) return;
-      el = document.createElement('div');
-      el.id = AUTO_NOTE_ID;
-      el.setAttribute('translate', 'no');
-      el.textContent = '새 글 번역 중';
-      document.body.appendChild(el);
-      void el.offsetWidth; // 처음에도 서서히 나타나도록 숨은 상태를 먼저 그린다
-    }
-    el.classList.toggle('lm-visible', busy);
-  }), busy ? 500 : 900);
+// 자동 번역도 수동 번역과 같은 진행률 표시기를 쓴다.
+// 금방 끝나면 띄우지 않고, 묶음이 이어지는 동안에는 깜빡이지 않게 늦게 내린다
+let autoProgressTimer = null;
+function renderAutoProgress() {
+  clearTimeout(autoProgressTimer);
+  const batch = auto && auto.inFlight;
+  if (!batch) {
+    if (!progressState.visible) return;
+    autoProgressTimer = setTimeout(() => { if (!manualRunning) withoutObserving(hideProgressBar); }, 900);
+    return;
+  }
+  const show = () => withoutObserving(() => updateProgressBar((batch.done.size / batch.ids.length) * 100, '새 글 번역 중'));
+  if (progressState.visible) show();
+  else autoProgressTimer = setTimeout(show, 500);
 }
 
 function finishAutoBatch(batch, result) {
   if (!auto || !batch || auto.inFlight !== batch) return;
   clearTimeout(batch.timer);
+  if (result.ok) batch.ids.forEach((id) => batch.done.add(id)); // 번역할 필요가 없어 빠진 글까지 — 100%로 끝난다
+  if (progressState.visible) renderAutoProgress();
   auto.inFlight = null;
-  renderAutoNote();
+  renderAutoProgress();
   stopSessionKeepalive();
   if (result.ok) {
     auto.failures = 0;
@@ -3291,6 +3287,10 @@ function setupMessageHandler() {
           }
           return { id, status };
         })); });
+        if (auto && auto.inFlight) {
+          message.results.forEach(({ id }) => auto.inFlight.done.add(id));
+          if (progressState.visible) renderAutoProgress();
+        }
         console.log(`[LM Translate] inject-units: ${JSON.stringify(statuses.map((s) => s.status))}`);
         // 표시기를 여기서 내리지 말 것 — 부분 적용으로 이 메시지가 세션 중 여러 번 오므로
         // 첫 그룹이 적용되는 순간 진행률이 사라진다. 표시기는 hideProgress가 확실히 내린다

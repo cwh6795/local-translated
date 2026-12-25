@@ -167,7 +167,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - 수동 번역이 우선: 자동 세션(`session.auto`)이 도는 중이면 취소하고 끝나길 기다린 뒤 시작. 자동 세션은 진행률·완료 상태·에러를 팝업에 보내지 않는다
 - 낭비 방지: 글이 바뀌는 중이면 1.5초 잠잠해질 때까지(최대 10초) 대기 / 같은 원문은 `translationCache`로 LLM 없이 적용 / 같은 자리의 글이 **교체**되는 경우 요청 5번까지(추가만 되는 피드는 제한 없음) / 요청 뒤 원문이 바뀌었으면 낡은 번역을 버림
 - 편집 영역(`isContentEditable`)은 제외
-- 요청이 도는 동안 화면 아래에 `새 글 번역 중`(`#lm-auto-note`)을 작게 띄운다. 0.5초 안에 끝나면 띄우지 않고, `progressStyle: 'none'`이면 숨긴다
+- 진행률은 수동 번역과 **같은 표시기**로 보여준다(`renderAutoProgress`, 2026-12-25 — 별도 알림 `새 글 번역 중`은 폐지). 묶음마다 적용된 글의 비율이고 content가 직접 센다. 0.5초 안에 끝나면 띄우지 않는다
 
 메시지: background → content `auto-arm`, `auto-result {ok}` / popup → content `get-auto-state`, `auto-stop` / content → background `auto-translate {units}`(즉시 `{accepted}` 응답), `auto-cancel` / content → popup `auto-state {active, reason}`
 
