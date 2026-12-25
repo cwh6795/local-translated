@@ -755,6 +755,17 @@ test('extractFallbackNodes: 단위 서브트리의 텍스트 노드를 legacy �
   assert.strictEqual(fns.extractFallbackNodes('없는id').length, 0);
 });
 
+test('readingRank: 보이는 본문 먼저, 메뉴와 접힌 글은 나중에', () => {
+  const { readingRank } = load(['readingRank']);
+  const view = { width: 1000, height: 800 };
+  const box = (top, left = 0) => ({ top, bottom: top + 20, left, right: left + 100, width: 100, height: 20 });
+  const rank = (b, aside) => readingRank(b, view, !!aside);
+  const order = [rank(box(100)), rank(box(100), true), rank(box(900)), rank(box(-50)), rank(box(900), true), rank(null)];
+  assert.strictEqual(order.join(), '0,1,2,3,4,5');
+  assert.strictEqual(rank(box(100, 1200)), 2, '옆으로 밀려나 안 보이는 글');
+  assert.strictEqual(rank({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }), 5);
+});
+
 test('getMaxSegmentChars: 0=기본 1500, 하한 300 클램프', () => {
   const mk = (v) => load(['getMaxSegmentChars'], { settings: { maxSegmentChars: v } }).getMaxSegmentChars();
   assert.strictEqual(mk(0), 1500);

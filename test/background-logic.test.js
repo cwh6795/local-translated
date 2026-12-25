@@ -297,7 +297,7 @@ test('resolveSessionState: done은 percent 100 + 완료 문구, 레거시 문자
 });
 
 test('배치 폴백 + silent 회복 배선 (문자열 수준)', () => {
-  assert.ok(src.includes('function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock, onGroupTranslated)'),
+  assert.ok(src.includes('function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock, onGroupTranslated, nextGroup)'),
     'translateItems가 signal 대신 session을 받아야 함 (contextBlock 추가)');
   assert.ok(src.includes("phase === 'main' && !silent"),
     'silent일 때 진행률 보고를 생략해야 함 (회복 라운드 진행률 역행 방지)');
@@ -557,7 +557,7 @@ test('배선: callChatCompletions가 contextBlock을 받아 buildSystemPrompt로
 });
 
 test('배선: translateItems가 contextBlock을 받아 callChatCompletions에 전달', () => {
-  assert.ok(src.includes('function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock, onGroupTranslated)'),
+  assert.ok(src.includes('function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock, onGroupTranslated, nextGroup)'),
     'translateItems 시그니처에 contextBlock');
   assert.ok(src.includes('callChatCompletions(group.map((u) => u.text), effectiveLang, settings, session, contextBlock, take)'),
     '그룹 요청에 contextBlock 전달');
@@ -569,7 +569,7 @@ test('배선: handleStartTranslate가 필터 뒤에 buildContextBlock 호출, �
   const iCtx = src.indexOf('await buildContextBlock(translateUnits');
   const iDetect = src.indexOf('const detectedLang = detectLanguage(');
   assert.ok(iCtx !== -1 && iDetect !== -1 && iCtx < iDetect, '컨텍스트 조립은 언어 감지 앞');
-  assert.ok(src.includes('translateItems(reps, mergedSettings, effectiveLang, session, tabId, false, contextBlock, injectBatch)'),
+  assert.ok(src.includes('translateItems(reps, mergedSettings, effectiveLang, session, tabId, false, contextBlock, injectBatch, nextGroup)'),
     '메인 패스에 contextBlock 전달 (+ 부분 적용 훅)');
   assert.ok(src.includes('translateItems(allSegs, segSettings, effectiveLang, session, tabId, true, contextBlock)'),
     '폴백 회복 라운드에도 같은 contextBlock 전달');
@@ -707,7 +707,7 @@ test('배선: translateItems 워커 풀 — aborted 중단, 완료 순서 진행
   const start = src.indexOf('async function translateItems(');
   const fn = src.slice(start, src.indexOf('\n}', start));
   assert.ok(fn.includes('let aborted = false'), '취소·연속 실패 시 새 착수 중단 플래그');
-  assert.ok(fn.includes('while (!aborted && next < groups.length)'), '워커가 aborted 확인 후 다음 그룹 착수');
+  assert.ok(fn.includes('while (!aborted && waiting.length > 0)'), '워커가 aborted 확인 후 다음 그룹 착수');
   assert.ok(fn.includes('Math.min(effectiveMaxConcurrent(settings), groups.length)'), '워커 수 = 동시성 한도');
   assert.ok(fn.includes('번역 중… (${doneGroups}/${groups.length})'), '진행률 텍스트가 완료 순서 기준');
   assert.ok(!fn.includes('for (let i = 0; i < groups.length; i++)'), '순차 for 루프 제거');
@@ -1301,6 +1301,14 @@ test('한 줄씩 적용: 중간에 끊기면 받은 줄은 두고 나머지만 �
   assert.strictEqual(asked.join(' / '), 't0,t1,t2 / t1,t2');
   assert.strictEqual(r.map.size, 3);
   assert.strictEqual(r.error, null);
+});
+
+test('groupToTranslateNext: 지금 읽는 곳의 그룹부터, 모르면 순서대로', () => {
+  const { groupToTranslateNext: f } = load(['groupToTranslateNext']);
+  const waiting = [[{ id: 'a' }, { id: 'b' }], [{ id: 'c' }], [{ id: 'd' }]];
+  assert.strictEqual(f(waiting, ['끝난것', 'd', 'a']), 2);
+  assert.strictEqual(f(waiting, ['b', 'd']), 0);
+  assert.strictEqual(f(waiting, []), 0);
 });
 
 test('finishedLines: 줄바꿈까지 온 줄만 내주고 생각 과정은 건너뛴다', () => {

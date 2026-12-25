@@ -587,7 +587,12 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
       return injectChain;
     }
 
-    const translations = await translateItems(reps, mergedSettings, effectiveLang, session, tabId, false, contextBlock, injectBatch);
+    // 번역하는 동안 스크롤했으면 지금 읽는 곳의 그룹부터
+    const nextGroup = async (waiting) => {
+      const order = await chrome.tabs.sendMessage(tabId, { action: 'reading-order' }).catch(() => null);
+      return groupToTranslateNext(waiting, order || []);
+    };
+    const translations = await translateItems(reps, mergedSettings, effectiveLang, session, tabId, false, contextBlock, injectBatch, nextGroup);
     fanOutTranslations(translations, groups); // 완료 세그먼트 수·평문 폴백 경로가 이 맵을 씀
 
     // 6. 최종 스윕 — 부분 주입에서 빠진 것만 (정상 흐름에선 보통 비어 있는 안전망)
@@ -1309,6 +1314,7 @@ function packUnits(units, limit) {
 //   호출부가 부분 결과를 즉시 페이지에 적용하는 지점(main/retry 두 phase 모두).
 //   서버가 스트리밍을 지원하지 않으면 그룹이 끝날 때 한 번에 부른다.
 //   말미 인자라 넘기지 않는 호출부(§8 회복 패스)는 기존 동작 그대로
+// nextGroup: 남은 그룹들을 받아 다음에 보낼 그룹의 위치를 돌려준다. 없으면 순서대로
 
 // 그룹 하나가 실패해도 나머지는 계속한다. 단 연속으로 실패하면 서버가 죽은 것으로 보고 멈춘다 —
 // 안 그러면 남은 그룹마다 타임아웃(최대 10분)을 기다린다. 병렬일 땐 한 번의 순간 장애로
@@ -1317,7 +1323,15 @@ function shouldStopAfterFailure(cancelled, failStreak, workerCount) {
   return cancelled || failStreak > workerCount;
 }
 
-async function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock, onGroupTranslated) {
+// order(지금 읽기 좋은 순서의 단위 id)에서 가장 앞선 단위가 든 그룹의 위치
+function groupToTranslateNext(waiting, order) {
+  const groupOf = new Map();
+  waiting.forEach((group, i) => group.forEach((u) => groupOf.set(u.id, i)));
+  const first = order.find((id) => groupOf.has(id));
+  return first === undefined ? 0 : groupOf.get(first);
+}
+
+async function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock, onGroupTranslated, nextGroup) {
   const limit = effectiveMaxSegmentChars(settings);
   const translations = new Map();
 
@@ -1398,11 +1412,12 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
     // 워커 풀: 동시 착수 수를 한도로 제한 (서버 동시 요청 총량은 전역 세마포어가 최종 보장).
     // 워커가 aborted를 확인하고 다음 그룹을 안 집는 것이 "미발사 중단"의 구현.
     // runGroup은 던지지 않으므로(에러는 변수에 기록) Promise.all이 unhandled rejection 없이 안전
-    let next = 0;
+    const waiting = groups.slice();
     async function worker() {
-      while (!aborted && next < groups.length) {
-        const group = groups[next++];
-        await runGroup(group);
+      while (!aborted && waiting.length > 0) {
+        const at = nextGroup && waiting.length > 1 ? await nextGroup(waiting.slice()) : 0;
+        const [group] = waiting.splice(Math.min(at, waiting.length - 1), 1);
+        if (group && !aborted) await runGroup(group); // 순서를 묻는 사이 다른 워커가 다 가져갔을 수 있다
       }
     }
     await Promise.all(Array.from({ length: workerCount }, () => worker()));

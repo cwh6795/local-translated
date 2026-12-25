@@ -643,6 +643,39 @@ function extractUnits(root = document.body, options = {}) {
   return units;
 }
 
+// ── 읽는 순서 ────────────────────────────────────────────
+
+const ASIDE_SELECTOR = 'nav, aside, footer, [role="navigation"], [role="complementary"], [role="contentinfo"]';
+
+// 보이는 본문 → 보이는 메뉴 → 아래 본문 → 위 본문 → 안 보이는 메뉴 → 접혀 있는 글
+function readingRank(box, view, isAside) {
+  if (!box || (box.width === 0 && box.height === 0)) return 5;
+  const visible = box.bottom > 0 && box.top < view.height && box.right > 0 && box.left < view.width;
+  if (visible) return isAside ? 1 : 0;
+  if (isAside) return 4;
+  return box.bottom <= 0 ? 3 : 2;
+}
+
+function unitBox(unit) {
+  const first = unit.nodes[0];
+  const last = unit.nodes[unit.nodes.length - 1];
+  if (!first.isConnected || first.parentNode !== last.parentNode) return null;
+  const range = document.createRange();
+  range.setStartBefore(first);
+  range.setEndAfter(last);
+  return range.getBoundingClientRect();
+}
+
+function inReadingOrder(ids) {
+  const view = { width: window.innerWidth, height: window.innerHeight };
+  const ranked = ids.map((id, index) => {
+    const unit = unitMap.get(id);
+    const parent = unit.nodes[0].parentElement;
+    return { id, index, rank: readingRank(unitBox(unit), view, !!(parent && parent.closest(ASIDE_SELECTOR))) };
+  });
+  return ranked.sort((a, b) => a.rank - b.rank || a.index - b.index).map((r) => r.id);
+}
+
 // 마커 검증에 실패한 단위의 노드별 폴백용 — 단위 서브트리 텍스트 노드를
 // legacy originalMap에 등록해 기존 inject-translations/undo 경로를 그대로 탄다
 function extractFallbackNodes(unitId) {
@@ -1103,6 +1136,7 @@ function onShortcutKey(event) {
 const PAGE_BUTTON_ID = 'lm-translate-button';
 let pageButtonHidden = false; // 아래로 스크롤하는 동안 숨김
 let lastScrollY = 0;
+let lastUserScrollAt = 0;
 let lastTapAt = 0;
 let pageButtonPending = null; // 눌렀지만 아직 응답이 없는 동안의 타이머 — 쉬던 background가 깨어나는 데 몇 초 걸린다
 
@@ -1225,6 +1259,7 @@ function onPageScroll() {
   const moved = y - lastScrollY;
   if (Math.abs(moved) < 8 && y > 0) return;
   lastScrollY = y;
+  lastUserScrollAt = Date.now();
   const hidden = moved > 0 && y > 0;
   const missing = !document.getElementById(PAGE_BUTTON_ID); // 사이트가 body를 갈아끼운 경우
   if (hidden === pageButtonHidden && !missing) return;
@@ -3105,12 +3140,24 @@ function setupMessageHandler() {
         console.log('[LM Translate] extract-units requested');
         const units = extractUnits();
         console.log(`[LM Translate] extracted ${units.length} units`);
-        sendResponse(units);
+        const byId = new Map(units.map((u) => [u.id, u]));
+        sendResponse(inReadingOrder(Array.from(byId.keys())).map((id) => byId.get(id)));
         return false;
       }
 
+      case 'reading-order':
+        sendResponse(inReadingOrder(Array.from(unitMap.keys())));
+        return false;
+
       case 'inject-units': {
-        const statuses = withoutObserving(() => message.results.map(({ id, translated, plain }) => {
+        // 화면 위쪽 글의 길이가 바뀌어도 읽던 곳이 밀리지 않게 한다. 스크롤하는 중에 위치를 고치면 스크롤이 끊긴다
+        const above = message.results.some(({ id }) => {
+          const box = unitMap.has(id) && unitBox(unitMap.get(id));
+          return box && box.bottom <= 0;
+        });
+        const hold = above && Date.now() - lastUserScrollAt > 200 ? keepScrollPosition : (change) => change();
+        let statuses;
+        hold(() => { statuses = withoutObserving(() => message.results.map(({ id, translated, plain }) => {
           const unit = unitMap.get(id);
           if (!unit) return { id, status: 'gone' };
           // 자동 번역: 요청을 보낸 뒤 사이트가 내용을 바꿨으면 낡은 번역으로 덮지 않는다
@@ -3123,7 +3170,7 @@ function setupMessageHandler() {
           // 원문을 보는 중에 도착한 자동 번역 — 적용해 두되 화면은 원문으로 유지
           if (status === 'ok' && showingOriginal) hideUnitRecord(unitUndoRecords[unitUndoRecords.length - 1]);
           return { id, status };
-        }));
+        })); });
         console.log(`[LM Translate] inject-units: ${JSON.stringify(statuses.map((s) => s.status))}`);
         // 표시기를 여기서 내리지 말 것 — 부분 적용으로 이 메시지가 세션 중 여러 번 오므로
         // 첫 그룹이 적용되는 순간 진행률이 사라진다. 표시기는 hideProgress가 확실히 내린다
