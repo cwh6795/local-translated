@@ -195,15 +195,15 @@
   -webkit-user-select: none;
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
-  transition: transform 0.2s ease, opacity 0.2s ease;
+  transition: transform 0.35s ease, opacity 0.35s ease;
 }
 
 #lm-translate-button:active {
   background: rgba(49, 40, 160, 0.98);
 }
 
-#lm-translate-button.lm-hidden {
-  transform: translateY(80px);
+#lm-translate-button.lm-hidden:not(:focus-visible) {
+  transform: translateX(28px);
   opacity: 0;
   pointer-events: none;
 }
@@ -355,25 +355,23 @@
   background: #1c1c22;
 }
 
-/* 질문 버튼 위로 — 터치 기기는 왼쪽 아래(알림과 겹침), 데스크톱은 오른쪽 아래(도넛과 겹침) */
-@media (pointer: coarse) {
-  #lm-chat ~ #lm-selection-toast,
-  #lm-selection-toast:has(~ #lm-chat) {
-    bottom: calc(72px + env(safe-area-inset-bottom, 0px));
-  }
+/* 도넛은 질문 버튼 위로 */
+#lm-chat ~ #lm-translate-progress.lm-style-circle,
+#lm-translate-progress.lm-style-circle:has(~ #lm-chat) {
+  bottom: calc(68px + env(safe-area-inset-bottom, 0px));
 }
 
-@media not all and (pointer: coarse) {
-  #lm-chat ~ #lm-translate-progress.lm-style-circle,
-  #lm-translate-progress.lm-style-circle:has(~ #lm-chat) {
-    bottom: 68px;
-  }
+#lm-translate-button ~ #lm-chat ~ #lm-translate-progress.lm-style-circle,
+#lm-translate-progress.lm-style-circle:has(~ #lm-translate-button):has(~ #lm-chat),
+#lm-translate-button ~ #lm-translate-progress.lm-style-circle:has(~ #lm-chat),
+#lm-chat ~ #lm-translate-progress.lm-style-circle:has(~ #lm-translate-button) {
+  bottom: calc(124px + env(safe-area-inset-bottom, 0px));
+}
 
-  #lm-translate-button ~ #lm-chat ~ #lm-translate-progress.lm-style-circle,
-  #lm-translate-progress.lm-style-circle:has(~ #lm-translate-button):has(~ #lm-chat),
-  #lm-translate-button ~ #lm-translate-progress.lm-style-circle:has(~ #lm-chat),
-  #lm-chat ~ #lm-translate-progress.lm-style-circle:has(~ #lm-translate-button) {
-    bottom: 124px;
+/* 터치 기기에서 글을 선택하면 같은 자리에 '선택 번역'·'질문하기'가 뜬다 */
+@media (pointer: coarse) {
+  body:has(> #lm-selection-button) > #lm-chat {
+    visibility: hidden;
   }
 }
 

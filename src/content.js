@@ -1241,7 +1241,9 @@ function onShortcutKey(event) {
 // 단축키가 없는 iPhone·iPad에서 팝업을 열지 않고 번역·취소·원문 전환을 하는 버튼
 
 const PAGE_BUTTON_ID = 'lm-translate-button';
-let pageButtonHidden = false; // 아래로 스크롤하는 동안 숨김
+const PAGE_BUTTON_IDLE_MS = 4000;
+let pageButtonHidden = false; // 아래로 스크롤하는 동안, 그리고 한동안 가만히 있으면 숨김. 질문 버튼도 함께 숨는다
+let pageButtonIdleTimer = null;
 let lastScrollY = 0;
 let lastUserScrollAt = 0;
 let lastTapAt = 0;
@@ -1359,6 +1361,32 @@ function settlePageButton() {
   renderPageButton();
 }
 
+// 버튼을 보여주고, 한동안 가만히 있으면 다시 숨긴다
+function wakePageButton() {
+  clearTimeout(pageButtonIdleTimer);
+  pageButtonIdleTimer = setTimeout(() => {
+    if (pageButtonPending !== null || isPointingAtButtons()) { wakePageButton(); return; }
+    pageButtonHidden = true;
+    renderPageButton();
+  }, PAGE_BUTTON_IDLE_MS);
+  if (!pageButtonHidden) return;
+  pageButtonHidden = false;
+  renderPageButton();
+}
+
+function isPointingAtButtons() {
+  if (isTouchDevice()) return false; // iOS는 누른 뒤에도 :hover가 남는다
+  return [document.getElementById(PAGE_BUTTON_ID), chatUi && chatUi.launcher].some((el) => el && el.matches(':hover'));
+}
+
+// 숨은 버튼을 다시 부르기 — 마우스는 구석으로 가져갈 때, 터치는 톡 칠 때(스크롤은 pointerup 대신 pointercancel이 온다)
+function onPagePointer(event) {
+  if (event.pointerType !== 'mouse') {
+    // 바로 띄우면 이어서 오는 click이 방금 나타난 버튼에 떨어질 수 있다
+    if (event.type === 'pointerup') setTimeout(wakePageButton, 300);
+  } else if (event.clientX > window.innerWidth - 160 && event.clientY > window.innerHeight - 200) wakePageButton();
+}
+
 // 아래로 읽어 내려가면 숨기고 위로 올리면 보인다. 범위를 자르는 건 iOS의 고무줄 스크롤 때문
 function onPageScroll() {
   const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
@@ -1368,6 +1396,7 @@ function onPageScroll() {
   lastScrollY = y;
   lastUserScrollAt = Date.now();
   const hidden = moved > 0 && y > 0;
+  if (!hidden) wakePageButton();
   const missing = !document.getElementById(PAGE_BUTTON_ID); // 사이트가 body를 갈아끼운 경우
   if (hidden === pageButtonHidden && !missing) return;
   pageButtonHidden = hidden;
@@ -1377,8 +1406,10 @@ function onPageScroll() {
 function setupPageButton() {
   lastScrollY = window.scrollY;
   window.addEventListener('scroll', onPageScroll, { passive: true });
+  for (const type of ['pointermove', 'pointerup']) window.addEventListener(type, onPagePointer, { capture: true, passive: true });
   renderPageButton();
-  setTimeout(renderPageButton, 3500); // 글을 나중에 채우는 사이트
+  wakePageButton();
+  setTimeout(() => { renderPageButton(); wakePageButton(); }, 3500); // 글을 나중에 채우는 사이트
 }
 
 // 단축키·페이지 버튼으로 시작·취소한 번역의 안내 — 팝업이 닫혀 있어 보여줄 곳이 페이지뿐이다
@@ -2458,7 +2489,6 @@ function showChatPanel() {
 }
 
 function renderChatLauncher() {
-  const isTouch = isTouchDevice();
   const hasPageButton = !!document.getElementById(PAGE_BUTTON_ID);
   const label = chatLauncherLabel(chatList, settings.chatButton !== false);
   withoutObserving(() => {
@@ -2466,17 +2496,17 @@ function renderChatLauncher() {
     if (!chatUi) chatUi = buildChatUi();
     if (!chatUi.host.isConnected) document.body.appendChild(chatUi.host);
     const idle = label === '질문' || label === '대화';
-    if (!isTouch && idle) {
+    if (idle) {
       if (!chatUi.launcher.querySelector('svg')) chatUi.launcher.replaceChildren(chatIcon());
     } else chatUi.launcher.textContent = label;
     const name = label === '질문' ? '이 페이지에 질문하기' : label;
     chatUi.launcher.setAttribute('aria-label', name);
     chatUi.launcher.title = settings.shortcutChat ? `${name} (${shortcutText(settings.shortcutChat)})` : name;
     chatUi.launcher.hidden = chatOpen || !label;
-    chatUi.launcher.classList.toggle('icon', !isTouch && idle);
-    chatUi.launcher.classList.toggle('raised', hasPageButton); // 번역 버튼과 같은 구석을 쓸 때 (CSS가 데스크톱에만 적용)
+    chatUi.launcher.classList.toggle('icon', idle);
+    chatUi.launcher.classList.toggle('raised', hasPageButton); // 번역 버튼 위로
     chatUi.launcher.classList.toggle('ready', label === '답변 완료');
-    chatUi.launcher.classList.toggle('away', isTouch && pageButtonHidden && idle);
+    chatUi.launcher.classList.toggle('away', pageButtonHidden && idle);
     showChatPanel();
   });
 }
@@ -2617,21 +2647,19 @@ button { border: 0; background: none; cursor: pointer; }
   font: 400 14px/1.55 -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
 }
 .launcher {
-  left: calc(16px + env(safe-area-inset-left, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   height: 36px; padding: 0 16px; border-radius: 18px; background: #1c1c22; color: #fff; font-weight: 600;
-  box-shadow: 0 2px 12px rgba(0,0,0,.28); transition: transform .2s ease, opacity .2s ease;
+  box-shadow: 0 2px 12px rgba(0,0,0,.28); transition: transform .35s ease, opacity .35s ease;
 }
 .launcher.icon { width: 40px; height: 40px; padding: 9px; border-radius: 50%; opacity: .8; }
 .launcher.icon:hover, .launcher.icon:focus-visible { opacity: 1; }
 .launcher svg { display: block; width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; pointer-events: none; }
-@media not all and (pointer: coarse) {
-  .launcher { left: auto; right: 16px; }
-  .launcher.raised { bottom: 72px; }
-}
+.launcher.raised { bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
 .launcher.ready { background: #4338ca; }
-.launcher.away { transform: translateY(80px); opacity: 0; pointer-events: none; }
+.launcher.away:not(:focus-visible) { transform: translateX(28px); opacity: 0; pointer-events: none; }
 .panel {
   --bg: #fff; --fg: #1c1c22; --soft: #f1f1f6; --line: #dcdce4; --dim: #666675; --accent: #4338ca; --bad: #b3261e;
+  visibility: visible; /* content.css가 선택 버튼과 겹칠 때 #lm-chat을 숨겨도 창은 남는다 */
   right: 16px; bottom: 16px; width: 400px; max-width: calc(100vw - 32px); height: min(600px, calc(100vh - 32px));
   display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: 14px;
   background: var(--bg); color: var(--fg); box-shadow: 0 8px 40px rgba(0,0,0,.28);
@@ -2712,6 +2740,7 @@ textarea:focus { outline: 2px solid var(--accent); }
 }
 @media (pointer: coarse) {
   .launcher { height: 44px; border-radius: 22px; font-size: 15px; }
+  .launcher.icon { width: 44px; height: 44px; padding: 11px; }
   .text { padding: 11px 10px; font-size: 15px; }
   .answer, .question { font-size: 16px; }
   .presets { max-height: 104px; }

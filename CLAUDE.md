@@ -181,7 +181,9 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 ### 페이지 버튼 (`pageButton`)
 
-2026-12-24 추가. 페이지 우하단에 뜨는 버튼(`#lm-translate-button`). 번역 전 `번역`, 번역 중 `취소`, 번역 후 `원문`/`번역` 전환. 값은 `'auto'`(외국어 페이지에만, 기본. 언어는 `lang`이 아니라 실제 글로 판단 — `looksKorean`) / `'on'` / `'off'`. 아래로 스크롤하면 숨고 위로 올리면 나타난다(번역 중의 `취소`도 같다).
+2026-12-24 추가. 페이지 우하단에 뜨는 버튼(`#lm-translate-button`). 번역 전 `번역`, 번역 중 `취소`, 번역 후 `원문`/`번역` 전환. 값은 `'auto'`(외국어 페이지에만, 기본. 언어는 `lang`이 아니라 실제 글로 판단 — `looksKorean`) / `'on'` / `'off'`. 번역 중의 `취소`도 똑같이 숨는다.
+
+- **숨김은 `pageButtonHidden` 하나이고 질문 버튼도 함께 따른다**: 아래로 스크롤하거나 4초간 가만히 있으면(`wakePageButton`의 타이머) 오른쪽으로 흐려진다. 위로 스크롤, 화면 톡 치기, 마우스를 오른쪽 아래로 가져가기(`onPagePointer`)로 다시 나온다
 
 - **터치는 `touchend`에서 직접 처리하고 `preventDefault`** — `click`만 쓰면 iOS가 두 번 톡 치기를 페이지 확대로 처리하고, 그 판정을 기다리느라 반응도 늦다. `touch-action: manipulation`으로는 안 막혔다(iOS 27.3 시뮬레이터)
 - 누른 직후 `시작 중`/`취소 중`(`pageButtonPending`) — 쉬던 background가 깨어나는 데 몇 초 걸려 눌렸는지 알 수 없었다. 응답이 없으면 10초 뒤 원래 글자로
@@ -205,7 +207,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 2026-12-24 추가. 페이지 전체나 선택한 글에 대해 묻는다. **대화는 페이지가 아니라 탭에 붙는다** — 질문을 맡기고 다른 링크로 가도 답을 계속 만들고, 옮겨 간 페이지에서 볼 수 있다. 창을 내리는 것은 취소가 아니며 취소는 `중지`뿐이다.
 
-- 여는 곳: 팝업 버튼, `⌥X`, 질문 버튼(`chatButton`: 모든 페이지에 뜬다. 데스크톱은 오른쪽 아래 아이콘, 터치 기기는 왼쪽 아래 `질문`이고 아래로 스크롤하면 숨는다), 글 선택 시 `질문하기`(`#lm-ask-button`), 선택 번역 말풍선. 창은 저절로 뜨지 않고 버튼 글자만 `답변 중…` → `답변 완료` → `대화`로 바뀐다
+- 여는 곳: 팝업 버튼, `⌥X`, 질문 버튼(`chatButton`: 모든 페이지의 오른쪽 아래, 번역 버튼 위에 뜨는 아이콘. 번역 버튼과 함께 숨지만 `답변 중…`·`답변 완료`일 때는 남는다. 터치 기기에서 글을 선택하면 그 자리에 선택 버튼이 뜨므로 숨긴다), 글 선택 시 `질문하기`(`#lm-ask-button`), 선택 번역 말풍선. 창은 저절로 뜨지 않고 버튼 글자만 `답변 중…` → `답변 완료` → `대화`로 바뀐다
 - 미리 둔 질문(`chatPresets`, 문자열 배열)은 입력칸 위의 버튼이고 누르면 바로 보낸다. 직접 쓰는 중, 답을 기다리는 중, 이전 페이지의 대화를 보는 중에는 숨긴다. 붙인 글·사진은 보내면 떼어 낸다(대화에 남아 있어 이어서 물을 수 있다). 빈 배열은 '버튼 없음'이므로 기본값으로 되돌리지 말 것
 - **사진 질문**: 데스크톱은 사진에 마우스를 올리면 뜨는 `질문`(`#lm-image-button`), 터치 기기는 창 안의 `사진 고르기`(`startImagePick` — 창을 내리고 다음에 누른 사진을 크기와 상관없이 받는다. 버튼은 페이지에 사진이 없어도 보인다). 인용과 같은 자리(`chatQuote.image`)를 쓰고 질문 버튼은 `imagePresets`로 바뀐다. 사진 설명과 주변 글(`textAroundImage`)을 함께 보낸다
   - 사진은 **background가 주소로 직접 받는다**(`loadPageImage`). 페이지의 canvas·fetch는 다른 서버의 사진에서 막히고, 확장의 fetch는 CORS 허용이 없어도 된다(macOS Safari 27.2 실측, iOS 미확인). `captureVisibleTab`도 되지만 쓰지 않는다. 받을 때 API 토큰을 보내지 말 것
@@ -416,7 +418,7 @@ translationState = {
 
 ## 알려진 이슈 / 미해결
 
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 54개, `test/content-logic.test.js` 67개, `test/background-logic.test.js` 127개, `test/options-logic.test.js` 34개, 총 282개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 54개, `test/content-logic.test.js` 68개, `test/background-logic.test.js` 127개, `test/options-logic.test.js` 34개, 총 283개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**

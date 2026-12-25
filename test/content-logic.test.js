@@ -883,7 +883,7 @@ test('페이지 버튼: 아래로 내리면 숨고 올리면 나타난다', () =
     let lastScrollY = 0, pageButtonHidden = false; const PAGE_BUTTON_ID = 'x';
     const document = { documentElement: { scrollHeight: 2000 }, getElementById: () => ({}) };
     const window = { innerHeight: 800, get scrollY() { return env.y; } };
-    const renderPageButton = () => {};
+    const renderPageButton = () => {}, wakePageButton = () => { pageButtonHidden = false; };
     ${extract('onPageScroll')}
     return (y) => { env.y = y; onPageScroll(); return pageButtonHidden; };`)(env);
   assert.strictEqual(step(100), true);
@@ -893,6 +893,29 @@ test('페이지 버튼: 아래로 내리면 숨고 올리면 나타난다', () =
   step(1260);
   assert.strictEqual(step(1200), true, '바닥에서 튕겨 돌아오는 건 위로 스크롤이 아님');
   assert.strictEqual(step(0), false);
+});
+
+test('페이지 버튼: 가만히 있으면 숨고, 구석에 마우스를 대거나 화면을 톡 치면 나타난다', () => {
+  const env = { pending: null, hover: false };
+  const ui = new Function('env', `
+    let pageButtonHidden = true, pageButtonIdleTimer = null, chatUi = null, idle = null;
+    const PAGE_BUTTON_IDLE_MS = 4000, PAGE_BUTTON_ID = 'x', window = { innerWidth: 1000, innerHeight: 800 };
+    const document = { getElementById: () => ({ matches: () => env.hover }) }, isTouchDevice = () => false, renderPageButton = () => {};
+    const clearTimeout = () => { idle = null; };
+    const setTimeout = (fn, ms) => { if (ms === 4000) idle = fn; else fn(); return 1; };
+    ${['wakePageButton', 'isPointingAtButtons', 'onPagePointer'].map(extract).join('\n').replace(/pageButtonPending/g, 'env.pending')}
+    return { pointer: (e) => { onPagePointer(e); return pageButtonHidden; }, wait: () => { idle(); return pageButtonHidden; } };`)(env);
+  assert.strictEqual(ui.pointer({ type: 'pointermove', pointerType: 'mouse', clientX: 300, clientY: 700 }), true, '본문 위에서는 그대로');
+  assert.strictEqual(ui.pointer({ type: 'pointermove', pointerType: 'mouse', clientX: 950, clientY: 700 }), false);
+  env.hover = true;
+  assert.strictEqual(ui.wait(), false, '버튼을 가리키는 중에는 숨지 않는다');
+  env.hover = false;
+  env.pending = 1;
+  assert.strictEqual(ui.wait(), false, '누르고 응답을 기다리는 중');
+  env.pending = null;
+  assert.strictEqual(ui.wait(), true);
+  assert.strictEqual(ui.pointer({ type: 'pointermove', pointerType: 'touch', clientX: 950, clientY: 700 }), true);
+  assert.strictEqual(ui.pointer({ type: 'pointerup', pointerType: 'touch', clientX: 100, clientY: 100 }), false);
 });
 
 // ── 선택 번역 ───────────────────────────────────────────
@@ -1055,8 +1078,8 @@ test('질문하기: 줄 안의 서식을 읽고, 주소와 사진은 글로만 �
   assert.strictEqual(show('[문서](https://a.b/c) ![그림](https://a.b/x.png?q=1)'), '문서 (https://a.b/c) 그림 (https://a.b/x.png?q=1)');
 });
 
-test('질문 버튼: 데스크톱은 늘 아이콘, 터치는 번역 버튼과 함께, 끄면 숨긴다', () => {
-  const run = (isTouch, hasPageButton, chatButton) => {
+test('질문 버튼: 어디서나 아이콘이고 번역 버튼과 함께 숨으며, 끄면 없앤다', () => {
+  const run = (hasPageButton, chatButton, state) => {
     const on = {};
     const launcher = {
       querySelector: () => null, replaceChildren: () => { launcher.textContent = 'ICON'; }, setAttribute() {},
@@ -1064,22 +1087,22 @@ test('질문 버튼: 데스크톱은 늘 아이콘, 터치는 번역 버튼과 �
     };
     const ui = { launcher, panel: { hidden: true }, host: { isConnected: true, remove: () => { on.removed = true; } } };
     const { renderChatLauncher } = load(['renderChatLauncher', 'shortcutText', 'chatLauncherLabel', 'isChatBusy'], {
-      settings: { chatButton, shortcutChat: 'Alt+KeyX' }, isTouchDevice: () => isTouch, PAGE_BUTTON_ID: 'b',
-      document: { getElementById: () => (hasPageButton ? {} : null) }, chatList: [], chatOpen: false, chatUi: ui,
+      settings: { chatButton, shortcutChat: 'Alt+KeyX' }, PAGE_BUTTON_ID: 'b',
+      document: { getElementById: () => (hasPageButton ? {} : null) }, chatList: state ? [{ turns: [{ state }] }] : [], chatOpen: false, chatUi: ui,
       pageButtonHidden: true, showChatPanel: () => {}, withoutObserving: (fn) => fn(), chatIcon: () => ({}), buildChatUi: () => ui,
     });
     renderChatLauncher();
     return { ...on, text: launcher.textContent, title: launcher.title };
   };
-  const mac = run(false, false, true);
-  assert.strictEqual(mac.text, 'ICON');
-  assert.strictEqual(mac.title, '이 페이지에 질문하기 (⌥X)');
-  assert.strictEqual(mac.away, false, '스크롤해도 숨지 않는다');
-  assert.strictEqual(run(true, true, true).text, '질문');
-  assert.strictEqual(run(true, false, true).text, '질문', '한국어 페이지처럼 번역 버튼이 없어도 뜬다');
-  assert.strictEqual(run(true, false, true).away, true, '아래로 스크롤하면 숨는다');
-  assert.ok(run(true, false, false).removed);
-  assert.ok(run(false, false, false).removed);
+  const idle = run(true, true);
+  assert.strictEqual(idle.text, 'ICON');
+  assert.strictEqual(idle.title, '이 페이지에 질문하기 (⌥X)');
+  assert.ok(idle.raised && idle.away);
+  const alone = run(false, true);
+  assert.ok(alone.text === 'ICON' && !alone.raised, '한국어 페이지처럼 번역 버튼이 없어도 뜬다');
+  const busy = run(true, true, 'waiting');
+  assert.ok(busy.text === '답변 중…' && !busy.away && !busy.icon, '답을 기다리는 동안에는 숨지 않는다');
+  assert.ok(run(false, false).removed);
 });
 
 test('질문 창: 내려가는 애니메이션이 끝난 뒤에 숨기고, 그 사이 다시 열면 숨기지 않는다', () => {
