@@ -609,7 +609,8 @@ function setupInfo() {
   dialog.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
   dialog.addEventListener('click', (e) => { if (e.target === dialog) close(); }); // 바깥(backdrop)
   document.getElementById('infoClose').addEventListener('click', close);
-  window.addEventListener('resize', close);
+  // 말풍선은 자리가 어긋나므로 닫는다. 아래 창은 그대로 둔다 — iOS는 키보드가 내려갈 때도 resize가 온다
+  window.addEventListener('resize', () => { if (dialog.style.left) close(); });
   window.addEventListener('hashchange', close);
 
   for (const btn of document.querySelectorAll('.info')) {
@@ -621,6 +622,7 @@ function setupInfo() {
       dialog.style.cssText = '';
       btn.setAttribute('aria-expanded', 'true');
       dialog.showModal();
+      dialog.focus(); // 그냥 두면 Safari가 '완료'에 테두리를 그린다
       if (!isNarrow()) placeInfo(dialog, btn.getBoundingClientRect());
     });
   }
