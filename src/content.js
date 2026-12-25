@@ -1982,6 +1982,7 @@ function applyChatDelta({ chatId, turnId, answer, phase }) {
   if (!turn || turn.state !== 'waiting') return;
   turn.answer = answer;
   turn.phase = phase;
+  if (chatLauncherLabel(chatList, settings.chatButton !== false) !== lastLauncherLabel) renderChatLauncher();
   if (chatOpen && chatCurrent === chatId) renderAnswer(turn);
 }
 
@@ -2312,7 +2313,9 @@ function sendQuestion(preset) {
 // ── 화면 ──
 
 function chatLauncherLabel(list, offerNew) {
-  if (isChatBusy(list)) return '답변 중…';
+  if (isChatBusy(list)) {
+    return list.some((c) => c.turns.some((t) => t.state === 'waiting' && t.phase === 'writing')) ? '답변 중…' : '생각 중…';
+  }
   if (list.some((c) => c.turns.some((t) => !t.seen))) return '답변 완료';
   if (list.length > 0) return '대화';
   return offerNew ? '질문' : '';
@@ -2659,7 +2662,7 @@ function setupChatDrag(head, panel) {
   }, true);
 }
 
-// 답이 오면 숨어 있던 질문 버튼만 불러냈다가 다른 버튼과 같은 시간 뒤에 숨긴다.
+// 답이 시작되거나 끝나면 숨어 있던 질문 버튼만 불러냈다가 다른 버튼과 같은 시간 뒤에 숨긴다.
 // 읽으며 내려가는 중에도 알아채도록 그동안은 스크롤해도 숨기지 않는다
 let chatLauncherCalled = false;
 let chatLauncherTimer = null;
@@ -2678,7 +2681,9 @@ function callChatLauncher() {
 function renderChatLauncher() {
   const hasPageButton = !!document.getElementById(PAGE_BUTTON_ID);
   const label = chatLauncherLabel(chatList, settings.chatButton !== false);
-  if (label === '답변 완료' && lastLauncherLabel !== label && !chatOpen) callChatLauncher();
+  const started = label === '답변 중…' && lastLauncherLabel === '생각 중…';
+  const finished = label === '답변 완료' && lastLauncherLabel !== label;
+  if ((started || finished) && !chatOpen) callChatLauncher();
   lastLauncherLabel = label;
   withoutObserving(() => {
     if (!label && !chatOpen && (!chatUi || chatUi.panel.hidden)) { if (chatUi) chatUi.host.remove(); return; }

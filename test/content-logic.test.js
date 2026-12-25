@@ -1037,8 +1037,9 @@ test('질문하기: 묻기는 지금 페이지의 대화를, 다시 보기는 �
 
 test('질문하기: 버튼 글자', () => {
   const { chatLauncherLabel } = load(['chatLauncherLabel', 'isChatBusy']);
-  const chat = (state, seen) => ({ turns: [{ state, seen }] });
-  assert.strictEqual(chatLauncherLabel([chat('done', false), chat('waiting', false)], false), '답변 중…');
+  const chat = (state, seen, phase) => ({ turns: [{ state, seen, phase }] });
+  assert.strictEqual(chatLauncherLabel([chat('done', false, 'writing'), chat('waiting', false, 'thinking')], false), '생각 중…');
+  assert.strictEqual(chatLauncherLabel([chat('waiting', false, ''), chat('waiting', false, 'writing')], false), '답변 중…');
   assert.strictEqual(chatLauncherLabel([chat('done', false)], false), '답변 완료');
   assert.strictEqual(chatLauncherLabel([chat('done', true)], false), '대화');
   assert.strictEqual(chatLauncherLabel([], true), '질문');
@@ -1104,12 +1105,12 @@ test('질문 버튼: 어디서나 아이콘이고 번역 버튼과 함께 숨으
   const alone = run(false, true);
   assert.ok(alone.text === 'ICON' && !alone.raised, '한국어 페이지처럼 번역 버튼이 없어도 뜬다');
   const busy = run(true, true, 'waiting');
-  assert.ok(busy.text === '답변 중…' && busy.away && !busy.icon, '답을 기다리는 동안에도 함께 숨는다');
+  assert.ok(busy.text === '생각 중…' && busy.away && !busy.icon, '답을 기다리는 동안에도 함께 숨는다');
   assert.ok(run(false, false).removed);
 });
 
 test('질문 버튼: 숨어 있어도 답이 오면 한 번 나왔다가 같은 시간 뒤에 숨는다', () => {
-  const env = { label: '답변 중…', hidden: false, open: false, on: {}, timer: null };
+  const env = { label: '생각 중…', hidden: false, open: false, on: {}, timer: null };
   const render = new Function('env', `
     const settings = { pageButtonIdleSec: 3 }, PAGE_BUTTON_ID = 'b', chatList = [], pageButtonHidden = true;
     const document = { getElementById: () => ({}), get hidden() { return env.hidden; } };
@@ -1120,7 +1121,12 @@ test('질문 버튼: 숨어 있어도 답이 오면 한 번 나왔다가 같은 
     ${['pageButtonIdleSec', 'callChatLauncher', 'renderChatLauncher'].map(extract).join('\n').replace(/\bchatOpen\b/g, 'env.open')}
     return renderChatLauncher;`)(env);
   render();
-  assert.ok(env.on.away, '답변 중에도 숨어 있다');
+  assert.ok(env.on.away, '생각 중에도 숨어 있다');
+  env.label = '답변 중…';
+  render();
+  assert.ok(!env.on.away, '답이 시작되면 나온다');
+  env.timer();
+  assert.ok(env.on.away);
   env.label = '답변 완료';
   render();
   assert.ok(!env.on.away && env.ms === 3000);
@@ -1129,7 +1135,7 @@ test('질문 버튼: 숨어 있어도 답이 오면 한 번 나왔다가 같은 
   env.timer = null;
   render();
   assert.ok(env.on.away && !env.timer, '다시 그려도 또 나오지 않는다');
-  env.label = '답변 중…'; render();
+  env.label = '생각 중…'; render();
   env.label = '답변 완료'; env.hidden = true; render();
   assert.ok(!env.on.away && !env.timer, '다른 탭을 보는 동안에는 시간을 세지 않는다');
 });
