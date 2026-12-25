@@ -1302,7 +1302,7 @@ test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는
   const sent = [];
   const run = (over) => {
     const presets = { dataset: {}, replaceChildren(...els) { this.els = els; } };
-    const { renderChatPresets } = load(['renderChatPresets', 'chatPresetList'], {
+    const { renderChatPresets } = load(['renderChatPresets', 'chatPresetList', 'attachedImages'], {
       chatUi: { presets, input: { value: over.typed || '' } }, chatOpen: true, chatView: over.view || 'talk',
       chatQuote: over.quote || null, startImagePick: () => sent.push('PICK'),
       chatList: [{ id: 'c', url: over.url || 'here', turns: over.turns || [] }], chatCurrent: 'c', chatPageUrl: () => 'here',
@@ -1319,13 +1319,13 @@ test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는
   assert.strictEqual(sent.join('|'), '요약해줘');
   assert.strictEqual(run({ typed: '근' }).hidden, true);
   assert.strictEqual(run({ turns: [{ state: 'waiting' }] }).hidden, true, '보낸 뒤에는 질문만 남긴다');
-  assert.strictEqual(run({ turns: [{ state: 'waiting' }], quote: { image: 'a.png' } }).hidden, false, '기다리는 중에 새 사진을 붙이면 보인다');
+  assert.strictEqual(run({ turns: [{ state: 'waiting' }], quote: { images: [{ image: 'a.png' }] } }).hidden, false, '기다리는 중에 새 사진을 붙이면 보인다');
   assert.strictEqual(run({ turns: [{ state: 'done' }] }).hidden, false);
   assert.strictEqual(run({ view: 'list' }).hidden, true);
   assert.strictEqual(run({ url: 'before' }).hidden, true);
   assert.strictEqual(run({ presets: [], imageButton: false }).hidden, true);
   assert.strictEqual(run({ presets: undefined, imageButton: false }).hidden, true);
-  assert.strictEqual(run({ quote: { image: 'a.png' } }).els.map((e) => e.text).join('|'), '사진 설명', '사진을 붙였으면 사진용 질문');
+  assert.strictEqual(run({ quote: { images: [{ image: 'a.png' }] } }).els.map((e) => e.text).join('|'), '사진 설명', '사진을 붙였으면 사진용 질문');
   const pickable = run({ presets: [] });
   assert.strictEqual(pickable.hidden, false, '고르기 버튼은 늘 남는다');
   pickable.els[0].onPress();
@@ -1348,20 +1348,41 @@ test('생각 다이얼: 위로 밀수록 깊은 단계, 목록 밖이면 끝 단
   assert.strictEqual(dialLevelAt(530, 500, 6), -1, '아직 다이얼 위');
 });
 
+test('사진 붙이기: 차례로 더하고, 같은 사진은 한 번, 정해진 수까지만', () => {
+  const img = (src) => ({ src, currentSrc: '', alt: src, closest: () => null });
+  const out = new Function(`
+    let chatQuote = { text: '선택한 글' };
+    const IMAGE_MAX = 2, imageAddress = (i) => i.src, textAroundImage = () => '';
+    ${['attachedImages', 'isAttached', 'detachImage', 'attachImage'].map(extract).join('\n')}
+    return { attachImage, detachImage, list: () => attachedImages(), quote: () => chatQuote };`)();
+  const a = img('a.png');
+  assert.strictEqual(out.attachImage(a), '');
+  assert.strictEqual(out.attachImage(a), '');
+  assert.strictEqual(out.attachImage(img('b.png')), '');
+  assert.ok(out.attachImage(img('c.png')).includes('2장까지'));
+  assert.strictEqual(out.list().map((i) => i.image).join(), 'a.png,b.png');
+  assert.ok(out.attachImage(img('')).includes('가져올 수 없'));
+  out.detachImage(out.list()[0]);
+  assert.strictEqual(out.list().map((i) => i.image).join(), 'b.png');
+  out.detachImage(out.list()[0]);
+  assert.strictEqual(out.quote(), null);
+});
+
 test('sendQuestion: 보내면 붙인 사진을 떼고, 실패하면 그대로 둔다', () => {
   let message;
   // 바깥 변수(chatQuote)가 바뀌는지 봐야 해서 load 대신 직접 평가한다
   const run = (reply) => new Function('sendToBackground', `
-    let chatSending = false, chatView = 'talk', chatCurrent = 'c', chatQuote = { text: '', around: '', image: 'a.png' };
+    let chatSending = false, chatView = 'talk', chatCurrent = 'c', chatQuote = { images: [{ el: 1, image: 'a.png', text: '', around: '' }, { el: 2, image: 'b.png', text: '', around: '' }] };
     const chatUi = { input: { value: '' }, hint: {}, body: {} };
     const growChatInput = () => {}, applyChats = () => {}, isTouchDevice = () => false;
+    ${extract('attachedImages')}
     ${extract('sendQuestion')}
     const currentChatEffort = () => 'high';
     sendQuestion('번역해줘');
     return chatQuote;`)((m) => { message = m; return { then: (done) => done(reply) }; });
   assert.strictEqual(run({ chatId: 'c', chats: [] }), null);
-  assert.strictEqual(message.image, 'a.png');
-  assert.strictEqual(run(undefined).image, 'a.png');
+  assert.strictEqual(JSON.stringify(message.images), '[{"image":"a.png","text":"","around":""},{"image":"b.png","text":"","around":""}]', '페이지 요소는 보내지 않는다');
+  assert.strictEqual(run(undefined).images.length, 2);
 });
 
 // ── 실행 ─────────────────────────────────────────────────

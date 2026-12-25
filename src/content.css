@@ -353,6 +353,21 @@ body:has(> #lm-translate-progress.lm-style-circle.lm-visible)
 
 /* 번역을 맡긴 글. 페이지 DOM은 그대로 두고 칠만 한다 */
 /* 사진을 가리지 않게 작은 유리 아이콘으로 둔다. 유리는 content.js의 paintGlass가 그리고, 못 그리면 배경만 흐린다 */
+#lm-image-marks > span {
+  all: initial;
+  position: fixed;
+  z-index: 2147483645;
+  box-sizing: border-box;
+  padding: 6px 9px;
+  border: 4px solid #6d5dfc;
+  border-radius: 6px;
+  background: rgba(67, 56, 202, 0.22);
+  color: #ffffff;
+  font: 700 18px/1.2 -apple-system, BlinkMacSystemFont, sans-serif;
+  text-shadow: 0 0 4px #000000, 0 0 2px #000000;
+  pointer-events: none;
+}
+
 #lm-image-button {
   position: fixed;
   width: 36px;

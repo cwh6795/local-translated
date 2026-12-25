@@ -1782,6 +1782,12 @@ let chatRun = '';          // Safari를 새로 켤 때마다 바뀌는 값
 let chatsLoading = null;
 let chatWriteChain = Promise.resolve();
 const chatPages = new Map(); // chatId → 본문
+// 사진 여러 장을 붙이기 전에 저장된 질문은 사진이 turn.image 하나다
+function turnImages(turn) {
+  if (turn.images) return turn.images;
+  return turn.image ? [{ image: turn.image, text: turn.quote, around: turn.around }] : [];
+}
+
 const chatImages = new Map(); // 사진 주소 → 모델에 보낼 data URL. 이어지는 질문에서 다시 받지 않게
 const chatJobs = new Map();  // chatId → { turnId, controller }
 
@@ -1845,7 +1851,7 @@ async function handleChatMessage(message, tab) {
     const target = mine || createChat(message.page, tab, message.at);
     target.turns.push({
       id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      question: message.question, quote: message.quote || '', around: message.around || '', image: message.image || '', effort: message.effort || '',
+      question: message.question, quote: message.quote || '', around: message.around || '', images: message.images || [], effort: message.effort || '',
       answer: '', state: 'waiting', phase: '', note: '', seen: false,
     });
     target.updatedAt = Date.now();
@@ -1884,7 +1890,10 @@ function tabChats(tabId) {
   return Object.values(chats).filter((c) => c.tabId === tabId).sort((a, b) => b.updatedAt - a.updatedAt)
     .map((c) => ({
       id: c.id, url: c.url, title: c.title,
-      turns: c.turns.map(({ id, question, quote, image, answer, state, phase, note, seen }) => ({ id, question, quote, image, answer, state, phase, note, seen })),
+      turns: c.turns.map((t) => ({
+        id: t.id, question: t.question, quote: t.quote, answer: t.answer, state: t.state, phase: t.phase, note: t.note, seen: t.seen,
+        images: turnImages(t).map(({ image, text }) => ({ image, text })),
+      })),
     }));
 }
 
@@ -1980,15 +1989,17 @@ async function answerTurn(chat, turn, controller) {
   };
   try {
     if (turn.state !== 'waiting') return; // 차례를 기다리는 동안 중지했다
-    const pageText = turn.quote || turn.image ? '' : await readChatPage(chat);
+    const pageText = turn.quote || turnImages(turn).length > 0 ? '' : await readChatPage(chat);
     const info = await modelInfo(config);
-    if (turn.image && info.vision === false) throw new Error(NO_VISION);
+    if (turnImages(turn).length > 0 && info.vision === false) throw new Error(NO_VISION);
     let context = info.context;
     touch();
     const images = await loadChatImages(chat, turn, controller.signal);
+    const lost = turnImages(turn).filter(({ image }) => !images[image]).length;
     for (let attempt = 0; ; attempt++) {
       const request = buildChatRequest(chat, turn, pageText, context, CHAT_THINK_TOKENS[config.reasoningEffort] || 0, images);
       turn.note = request.percent < 100 ? `글이 길어 앞부분 ${request.percent}%만 읽고 답했어요.` : '';
+      if (lost > 0) turn.note = `${turn.note} 사진 ${lost}장은 가져오지 못해 빼고 답했어요.`.trim();
       turn.phase = 'reading';
       publishChats(chat.tabId);
       try {
@@ -2009,20 +2020,23 @@ async function answerTurn(chat, turn, controller) {
   }
 }
 
-// 이 질문과 앞선 문답에 붙은 사진. 앞선 것은 못 가져오면 빼고 답한다
+// 이 질문과 앞선 문답에 붙은 사진. 못 가져온 것은 빼고 답하되, 이 질문의 사진이 하나도 없으면 실패다
 async function loadChatImages(chat, turn, signal) {
-  const wanted = new Set(chat.turns.slice(0, chat.turns.indexOf(turn) + 1).map((t) => t.image).filter(Boolean));
+  const wanted = new Set(chat.turns.slice(0, chat.turns.indexOf(turn) + 1).flatMap(turnImages).map(({ image }) => image));
+  const asked = turnImages(turn).map(({ image }) => image);
   const images = {};
+  let problem = null;
   for (const url of wanted) {
     try {
       if (!chatImages.has(url)) chatImages.set(url, await loadPageImage(url, signal));
       images[url] = chatImages.get(url);
     } catch (err) {
       if (signal.aborted) throw err;
-      if (url === turn.image) throw new Error(`사진을 가져오지 못했습니다. (${err.message})`);
+      if (asked.includes(url)) problem = err;
     }
   }
-  while (chatImages.size > 8) chatImages.delete(chatImages.keys().next().value);
+  if (problem && !asked.some((url) => images[url])) throw new Error(`사진을 가져오지 못했습니다. (${problem.message})`);
+  while (chatImages.size > 10) chatImages.delete(chatImages.keys().next().value);
   return images;
 }
 
@@ -2152,6 +2166,12 @@ function fitTokens(text, max) {
 }
 
 // 본문이 맨 앞에 같은 길이로 고정돼야 이어지는 질문에서 서버가 다시 읽지 않는다(프롬프트 캐시)
+// 사진이 여러 장이면 주변 글은 가까운 것만 — 나란히 있는 사진들은 같은 글이 되풀이된다
+function nearImageMark(around) {
+  const at = around.indexOf('[IMAGE]');
+  return at < 0 ? around.slice(0, 500) : around.slice(Math.max(0, at - 250), at + 250);
+}
+
 function buildChatRequest(chat, turn, pageText, context, reasoningTokens, images = {}) {
   const page = fitTokens(pageText, Math.min(CHAT_PAGE_MAX_TOKENS, Math.floor(context * 0.6)));
   let historyLeft = Math.floor(context * 0.15);
@@ -2177,16 +2197,21 @@ function buildChatRequest(chat, turn, pageText, context, reasoningTokens, images
   let quoted = '';
   let pictured = '';
   const ask = (t) => {
-    const picture = t.image !== pictured && images[t.image]; // 같은 사진을 이어서 물으면 한 번만 보낸다
-    pictured = t.image;
-    if (t.image) {
+    const list = turnImages(t);
+    const key = list.map(({ image }) => image).join('\n');
+    const again = key === pictured; // 같은 사진을 이어서 물으면 한 번만 보낸다
+    pictured = key;
+    if (list.length > 0) {
       quoted = '';
-      if (!picture) return t.question;
-      const text = 'The reader attached this image from the page.'
-        + (t.quote ? `\nIts caption or description: ${t.quote}` : '')
-        + (t.around ? `\n\nText around the image ([IMAGE] marks its place):\n"""\n${t.around}\n"""` : '')
-        + `\n\nAnswer from what is visible in the image; use the surrounding text only as background.\nQuestion: ${t.question}`;
-      return [{ type: 'image_url', image_url: { url: picture } }, { type: 'text', text }];
+      const sent = list.filter(({ image }) => images[image]);
+      if (again || sent.length === 0) return t.question;
+      const many = sent.length > 1;
+      const about = sent.map(({ text, around }, i) => (many ? `\n\nImage ${i + 1}:` : '')
+        + (text ? `\nIts caption or description: ${text}` : '')
+        + (around ? `\n${many ? '' : '\n'}Text around the image ([IMAGE] marks its place):\n"""\n${many ? nearImageMark(around) : around}\n"""` : '')).join('');
+      const text = (many ? `The reader attached these ${sent.length} images from the page, in this order.` : 'The reader attached this image from the page.')
+        + `${about}\n\nAnswer from what is visible in the image${many ? 's' : ''}; use the surrounding text only as background.\nQuestion: ${t.question}`;
+      return [...sent.map(({ image }) => ({ type: 'image_url', image_url: { url: images[image] } })), { type: 'text', text }];
     }
     const fresh = t.quote && t.quote !== quoted;
     quoted = t.quote;
@@ -2201,9 +2226,11 @@ function buildChatRequest(chat, turn, pageText, context, reasoningTokens, images
 }
 
 async function streamAnswer(chat, turn, config, request, controller, touch) {
+  const hasImages = turnImages(turn).length > 0;
   const fail = (message) => {
     const err = new Error(message);
-    if (turn.image && /image|vision|multimodal|mmproj/i.test(message)) return new Error(NO_VISION);
+    if (hasImages && /at most \d+ image|too many images|image.*limit|limit.*image/i.test(message)) return new Error('이 서버는 사진을 이만큼 한 번에 받지 못합니다. 사진을 줄여서 새로 물어보세요.');
+    if (hasImages && /image|vision|multimodal|mmproj/i.test(message)) return new Error(NO_VISION);
     err.tooLong = /context|too long|maximum.*tokens|n_ctx|exceed/i.test(message);
     return err;
   };

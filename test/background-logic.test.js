@@ -1545,7 +1545,7 @@ test('질문하기: 다이얼로 고른 생각 정도가 설정보다 먼저고,
       llmSemaphore: { setLimit() {}, acquire: (cb) => cb(() => {}) }, Promise: function (go) { let got; go((v) => { got = v; }); return got; },
       CHAT_IDLE_MS: 1, CHAT_THINK_TOKENS: { low: 4096, high: 16384 }, clearTimeout() {}, setTimeout() {},
       readChatPage: () => '', modelInfo: () => ({ context: 32000 }), loadChatImages: () => ({}), publishChats() {},
-      chrome: {}, console, buildChatRequest: (c, t, p, ctx, tokens) => { seen.tokens = tokens; return { percent: 100 }; },
+      turnImages: () => [], chrome: {}, console, buildChatRequest: (c, t, p, ctx, tokens) => { seen.tokens = tokens; return { percent: 100 }; },
       streamAnswer: (c, t, config) => { seen.effort = config.reasoningEffort; },
     };
     const body = extract('answerTurn').replace(/\bawait /g, '').replace(/\basync /g, '');
@@ -1557,7 +1557,7 @@ test('질문하기: 다이얼로 고른 생각 정도가 설정보다 먼저고,
   assert.strictEqual(run(undefined), 'low 4096', '예전에 저장된 질문');
 });
 
-const chatFns = () => load(['buildChatRequest', 'fitTokens', 'estimateTokens', 'tokenCost'], { CHAT_PAGE_MAX_TOKENS: 60000, CHAT_REPLY_TOKENS: 4096 });
+const chatFns = () => load(['buildChatRequest', 'turnImages', 'nearImageMark', 'fitTokens', 'estimateTokens', 'tokenCost'], { CHAT_PAGE_MAX_TOKENS: 60000, CHAT_REPLY_TOKENS: 4096 });
 const chatTurn = (over) => ({ question: 'Q', quote: '', around: '', answer: '', state: 'done', ...over });
 
 test('질문하기: 긴 글은 들어가는 만큼만 보내고 몇 %를 읽었는지 알려준다', () => {
@@ -1586,6 +1586,18 @@ test('질문하기: 이전 문답을 함께 보내고, 같은 인용은 한 번�
   assert.strictEqual(tight.messages.length, 2, '너무 긴 이전 답은 보내지 않는다');
 });
 
+test('질문하기: 사진 여러 장을 순서대로 보내고, 못 가져온 것은 뺀다', () => {
+  const { buildChatRequest } = chatFns();
+  const images = ['a', 'b', 'c'].map((n) => ({ image: n, text: `CAP-${n}`, around: `${'x'.repeat(900)}near-${n}[IMAGE]` }));
+  const chat = { title: 'T', url: 'u', turns: [chatTurn({ question: '비교해줘', images, answer: '답' }), chatTurn({ question: '더', images })] };
+  const { messages } = buildChatRequest(chat, chat.turns[1], '', 32000, 0, { a: 'data:A', c: 'data:C' });
+  const [first, second, text] = messages[1].content;
+  assert.strictEqual(`${first.image_url.url} ${second.image_url.url}`, 'data:A data:C');
+  assert.ok(/these 2 images[\s\S]*Image 1:\n[^\n]*CAP-a[\s\S]*near-a[\s\S]*Image 2:\n[^\n]*CAP-c[\s\S]*비교해줘/.test(text.text));
+  assert.ok(text.text.length < 1200, '주변 글은 가까운 것만');
+  assert.strictEqual(messages[3].content, '더', '같은 사진들은 다시 보내지 않는다');
+});
+
 test('질문하기: 같은 사진은 한 번만 보내고, 다른 사진이면 새로 보낸다', () => {
   const { buildChatRequest } = chatFns();
   const chat = { title: 'T', url: 'u', turns: [
@@ -1606,7 +1618,7 @@ test('질문하기: 다른 탭의 대화는 보이지 않고, 주변 글은 페�
     b: { id: 'b', tabId: 1, updatedAt: 2, turns: [] },
     c: { id: 'c', tabId: 2, updatedAt: 3, turns: [] },
   };
-  const { tabChats } = load(['tabChats'], { chats });
+  const { tabChats } = load(['tabChats', 'turnImages'], { chats });
   assert.strictEqual(tabChats(1).map((c) => c.id).join(), 'b,a');
   assert.ok(!JSON.stringify(tabChats(1)).includes('재료'));
 });
