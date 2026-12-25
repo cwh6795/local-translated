@@ -409,14 +409,9 @@ async function startTranslate(fresh) {
 
   settings.sourceLang = sourceLang.value;
 
-  btnTranslate.style.display = 'none';
-  viewRow.style.display = 'none';
-  btnCancel.style.display = '';
-  progressContainer.classList.add('visible');
-  progressContainer.classList.remove('done');
+  showRunning();
   progressFill.style.width = '0%';
   progressText.textContent = '0%';
-  hideError();
 
   // init 시점 조회가 실패했어도 여기서 한 번 더 시도한다 —
   // 팝업 오픈 직후엔 탭 조회가 비었다가 나중에 되는 경우가 있다(iOS)
@@ -450,6 +445,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   switch (message.action) {
     case 'progress':
+      if (btnCancel.style.display === 'none') showRunning(); // 페이지에서 시작했다
       updateProgress(message.percent, message.segment);
       break;
 
@@ -490,6 +486,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 // ── UI 헬퍼 ─────────────────────────────────────────────
+
+function showRunning() {
+  btnTranslate.style.display = 'none';
+  viewRow.style.display = 'none';
+  btnCancel.style.display = '';
+  progressContainer.classList.add('visible');
+  progressContainer.classList.remove('done');
+  hideError();
+}
 
 function resetToIdle() {
   btnTranslate.style.display = '';

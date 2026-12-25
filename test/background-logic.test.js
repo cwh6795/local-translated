@@ -1013,10 +1013,11 @@ function runSessionWith(duringTranslate, { state = {}, stored = {}, units = [{ i
   });
   const box = { state, messages: [], tabMessages: [], written: [], translated: [] };
   const sessions = new Map();
+  const waitingStarts = new Map();
   const updateTranslationState = (mutate) => { box.state = mutate({ ...box.state }); };
   const names = ['createSession', 'cancelSession', 'cleanupTab', 'entryStatus', 'reportError', 'restoreEntry', 'leftToTranslate', 'cancelError', 'throwIfCancelled', 'handleStartTranslate'];
   const injected = {
-    sessions,
+    sessions, waitingStarts,
     updateTranslationState,
     updateContextCache: () => {},
     AbortController: function () { this.signal = {}; this.abort = () => {}; },
@@ -1048,6 +1049,7 @@ function runSessionWith(duringTranslate, { state = {}, stored = {}, units = [{ i
       tabs: {
         sendMessage: (tabId, m) => {
           box.tabMessages.push(m.action);
+          if (m.action === 'hideProgress') box.unfinished = m.unfinished;
           if (m.action === 'extract-units') return units;
           return { catch: () => (m.action === 'inject-units' ? m.results.map(({ id }) => ({ id, status: 'ok' })) : undefined) };
         },
@@ -1085,6 +1087,33 @@ test('부분 적용 후 사용자 취소: done과 undoable은 그대로 유지�
   assert.strictEqual(r.state[7].status, 'done');
   assert.strictEqual(r.state[7].segments, 1);
   assert.strictEqual(r.messages[0].undoable, true);
+  assert.strictEqual(r.unfinished, true, '번역을 다시 볼 때 이어서 번역하도록');
+  assert.strictEqual(runSessionWith(() => {}).unfinished, false);
+});
+
+test('마지막 요청이 끝난 뒤 취소해도 완료로 치지 않는다', () => {
+  const r = runSessionWith((fns, tabId) => { fns.cancelSession(tabId); });
+  assert.ok(!r.messages.some((m) => m.action === 'done'));
+  assert.strictEqual(r.unfinished, true);
+  assert.ok(!r.tabMessages.includes('auto-arm'), '취소했는데 자동 번역이 켜지면 안 됨');
+});
+
+test('앞선 번역이 정리되길 기다리는 사이 취소하면 시작하지 않는다', () => {
+  const run = (during) => {
+    const sent = [], created = [], running = { cancelled: true, abortController: { abort() {} } };
+    const sessions = new Map([[7, running]]);
+    const body = extract('handleStartTranslate');
+    const head = body.slice(0, body.indexOf('  const session = createSession(tabId);')) + '  created.push(tabId);\n}';
+    const fns = new Function('sessions', 'waitingStarts', 'chrome', 'created', 'running', `
+      ${extract('cancelSession')}
+      ${head.replace(/^async /, '').replace('await running.finished', 'running.wait()')}
+      return { cancelSession, handleStartTranslate };`)(sessions, new Map(), { runtime: { sendMessage: (m) => sent.push(m) } }, created, running);
+    running.wait = () => { running.wait = () => {}; during(fns); sessions.delete(7); };
+    fns.handleStartTranslate(7, {}, true);
+    return [created.length, sent.filter((m) => m.cancelled).length].join();
+  };
+  assert.strictEqual(run(() => {}), '1,0');
+  assert.strictEqual(run((fns) => fns.cancelSession(7)), '0,1');
 });
 
 test('준비하는 사이 취소하면 진행률을 띄우지 않고 글도 모으지 않는다', () => {

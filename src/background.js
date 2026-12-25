@@ -57,6 +57,7 @@ let settings = { ...DEFAULT_SETTINGS };
 // Map에 존재한다 = 그 탭에서 번역 진행 중.
 
 const sessions = new Map(); // tabId → { abortController, cancelled, progress: { percent, text } }
+const waitingStarts = new Map(); // tabId → 앞선 세션이 정리되길 기다리는 번역 시작. 그사이 취소하면 시작하지 않는다
 
 // 탭별 컨텍스트 블록 캐시 — 같은 페이지(URL)의 재번역 세션은 첫 세션의 브리프를 재사용.
 // 재생성하면 샘플(새 유닛뿐)이 빈약해 글로서리가 달라지고, 기번역 본문과 역어가 어긋남
@@ -285,6 +286,8 @@ function createSession(tabId) {
 // 의도적 중단(사용자 취소·탭 닫힘/이동 정리)은 cancelled를 먼저 세움 —
 // 타임아웃 abort와 구분하는 유일한 수단 (옛 "전역이 null이면 취소" 트릭 대체)
 function cancelSession(tabId) {
+  const waiting = waitingStarts.get(tabId);
+  if (waiting) waiting.cancelled = true;
   const session = sessions.get(tabId);
   if (session) {
     session.cancelled = true;
@@ -493,16 +496,13 @@ function setupMessageListener() {
       const running = sessions.get(tabId);
       if (message.cancel) {
         // 페이지가 이미 멈춘 모습과 안내를 보여줬다. 그사이 끝난 번역이면 새로 시작하지 않는다
-        if (running && !running.auto) {
+        if (running && (!running.auto || waitingStarts.has(tabId))) { // 자동 번역이 비켜주길 기다리는 중일 수도 있다
           running.notifyPage = false;
           cancelSession(tabId);
         }
-      } else if (running && !running.auto && !running.cancelled) {
-        running.notifyPage = true; // 팝업에서 시작했더라도 취소 안내는 페이지에
-        cancelSession(tabId);
-      } else {
+      } else if (!running || running.auto || running.cancelled) {
         handleStartTranslate(tabId, {}, true);
-      }
+      } // 이미 번역하는 중이면 그대로 둔다 — 취소는 cancel로만 온다
       sendResponse({ ok: true }); // 페이지는 이 답으로 연결이 살아 있는지 안다
       return false;
     }
@@ -518,7 +518,15 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
   // 취소한 번역이 아직 정리 중일 때도 마찬가지다
   if (running && (running.auto || running.cancelled)) {
     cancelSession(tabId);
+    const waiting = { cancelled: false };
+    waitingStarts.set(tabId, waiting);
     await running.finished;
+    if (waitingStarts.get(tabId) !== waiting) return; // 그사이 또 눌러 나중 것이 이어받았다
+    waitingStarts.delete(tabId);
+    if (waiting.cancelled) {
+      chrome.runtime.sendMessage({ action: 'error', tabId, message: '번역이 취소되었습니다.', cancelled: true });
+      return;
+    }
   }
   // 같은 탭 이중 시작 방어 (팝업 UI상 정상 경로론 불가능하지만 메시지 레이스 대비)
   if (sessions.has(tabId)) {
@@ -548,6 +556,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
     state[tabId] = { status: 'inProgress' };
     return state;
   });
+  let unfinished = false; // 취소·실패로 남은 글이 있을 수 있다 — 페이지가 번역을 다시 볼 때 이어서 번역한다
   let armAuto = false; // 자동 번역 시작 여부 — finally에서 세션 정리 후에 보낸다
 
   // 페이지 progress bar 표시
@@ -709,10 +718,8 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
       await recoverInvalidUnits(invalidIds, translations, mergedSettings, effectiveLang, session, tabId, contextBlock);
     }
 
-    // 마지막 요청이 끝난 뒤 문서가 사라지면 abort할 fetch가 없어 여기까지 온다 — 취소로 처리
-    if (session.discarded) {
-      throw Object.assign(new Error('문서가 사라져 번역 중단'), { name: 'AbortError' });
-    }
+    // 마지막 요청이 끝난 뒤 취소하거나 문서가 사라지면 abort할 fetch가 없어 여기까지 온다
+    throwIfCancelled(session);
 
     // 8. 완료 — done 기록 (소요시간까지 storage에 남겨 팝업 재오픈 시에도 복원)
     const elapsedSec = Math.max(1, Math.round((Date.now() - session.startedAt) / 1000));
@@ -736,6 +743,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
 
   } catch (err) {
     const isUserCancel = err.name === 'AbortError' && session.cancelled;
+    unfinished = true;
     // 부분 적용된 게 있으면 엔트리를 지우지 않고 done으로 남긴다 — 지우면 팝업이
     // Undo를 숨겨 반쯤 번역된 페이지를 되돌릴 방법이 없어진다
     // (단, 문서 자체가 사라졌으면 되돌릴 것도 없으므로 제외)
@@ -761,7 +769,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
     // content script는 이 신호로 세션 keepalive를 멈추므로, 누락되면 핑이 영원히 돈다.
     // (덤으로 조기 return 시 진행률 바가 안 사라지던 기존 버그도 해소)
     const keepAuto = armAuto && !session.discarded;
-    chrome.tabs.sendMessage(tabId, { action: 'hideProgress', keepAuto }).catch(() => {});
+    chrome.tabs.sendMessage(tabId, { action: 'hideProgress', keepAuto, unfinished }).catch(() => {});
     if (keepAuto) {
       chrome.tabs.sendMessage(tabId, { action: 'auto-arm' }).catch(() => {});
     }

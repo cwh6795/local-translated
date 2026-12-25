@@ -1127,6 +1127,8 @@ function reassembleParts(originalParts, translatedParts) {
 
 let showingOriginal = false;
 let manualRunning = false; // 수동 번역 중 (showProgress ~ hideProgress)
+let manualRoute = null; // 수동 번역을 시작한 주소 — 번역하는 사이 다른 페이지로 옮길 수 있다
+let unfinishedRoute = null; // 취소·실패로 끝난 번역이 있으면 그때의 주소
 
 function hasTranslation() {
   if (unitUndoRecords.some((r) => r.parent.isConnected)) return true;
@@ -1143,8 +1145,24 @@ function viewState() {
 function toggleView() {
   if (manualRunning || !hasTranslation()) return;
   keepScrollPosition(showingOriginal ? showTranslation : showOriginal);
-  if (!showingOriginal) resumeAuto(); // 자동 번역을 껐더라도 번역을 다시 보면 켜진다
+  if (!showingOriginal) {
+    const left = countLeftover();
+    if (left > 0) startManual();
+    else if (left === 0) startAuto(); // 취소하면서 꺼진 자동 번역만 다시 켠다
+    else resumeAuto(); // 자동 번역을 껐더라도 번역을 다시 보면 켜진다
+  }
   renderPageButton();
+}
+
+// 취소·실패로 끝난 번역이 이 페이지에 남긴 글의 수. 그런 번역이 없었으면 null
+function countLeftover() {
+  const route = unfinishedRoute;
+  if (!route) return null;
+  unfinishedRoute = null;
+  if (isRouteChange(route, { key: pageKey(), historyLength: history.length, sinceClick: Infinity })) return null;
+  const units = withoutObserving(() => extractUnits());
+  units.forEach(({ id }) => unitMap.delete(id)); // 세어 보기만 했다. 번역을 시작하면 다시 추출한다
+  return units.length;
 }
 
 function showOriginal() {
@@ -1235,7 +1253,7 @@ function onShortcutKey(event) {
   if (pressed === settings.shortcutTranslate) {
     if (isAutoBusy()) cancelAuto();
     else if (manualRunning || pageButtonPending !== null) cancelManual();
-    else requestToggle();
+    else startManual();
   } else if (pressed === settings.shortcutToggle) {
     toggleView();
   } else if (pressed === settings.shortcutChat) {
@@ -1391,11 +1409,13 @@ function onPageButtonTap(event) {
   if (isAutoBusy() && now - autoBusySince >= 1000) cancelAuto();
   else if (manualRunning || pageButtonPending !== null) cancelManual(); // 아직 준비 중이어도 취소된다
   else if (hasTranslation()) toggleView();
-  else {
-    pageButtonPending = setTimeout(settlePageButton, 10000);
-    renderPageButton();
-    requestToggle();
-  }
+  else startManual();
+}
+
+function startManual() {
+  pageButtonPending = setTimeout(settlePageButton, 10000);
+  renderPageButton();
+  requestToggle();
 }
 
 // iOS는 두 번 톡 치면 페이지를 확대하고, 그 판정을 기다리느라 click도 늦게 준다(touch-action으로 안 막힘).
@@ -1427,13 +1447,15 @@ function requestToggle(cancel) {
 
 // 누르는 즉시 멈춘 모습을 보여준다. background가 요청을 끊고 정리하는 것은 기다리지 않는다
 function cancelManual() {
-  endManual(false);
+  endManual(false, true);
   showPageNotice('번역이 취소되었습니다.');
   requestToggle(true);
 }
 
-function endManual(keepAuto) {
+function endManual(keepAuto, unfinished) {
   manualRunning = false;
+  if (unfinished && !unfinishedRoute) unfinishedRoute = manualRoute || { key: pageKey(), historyLength: history.length };
+  manualRoute = null;
   if (!keepAuto) stopAuto('restart'); // 취소·실패한 번역 — 도중에 켜 둔 자동 번역도 끈다
   withoutObserving(hideProgressBar);
   settlePageButton(); // 막대를 내린 뒤에 — 먼저 그리면 자동 번역 중으로 보고 버튼이 계속 돈다
@@ -4010,6 +4032,8 @@ function setupMessageHandler() {
         stopAuto('restart'); // 수동 번역이 페이지 전체를 다룬다. 끝나면 auto-arm으로 다시 켜진다
         showTranslation(); // 원문을 보던 중이면 — 이미 번역한 글을 또 추출하지 않도록
         manualRunning = true;
+        unfinishedRoute = null;
+        manualRoute = { key: pageKey(), historyLength: history.length };
         settlePageButton();
         showProgressBar();
         startSessionKeepalive(); // 세션 시작 — background를 세션 내내 살려둔다
@@ -4017,7 +4041,7 @@ function setupMessageHandler() {
         return false;
 
       case 'hideProgress': // background가 finally에서 반드시 보내므로 모든 종료 경로가 여기로 온다
-        endManual(message.keepAuto);
+        endManual(message.keepAuto, message.unfinished);
         sendResponse({ ok: true });
         return false;
 
