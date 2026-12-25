@@ -16,7 +16,7 @@ src/                     # ← 배포되는 확장 자산은 전부 여기. Xcod
     options.js           # 설정 폼 로드/저장(부분 갱신), 섹션 라우팅, storage 동기화
     options.css          # 설정 페이지 스타일
   content.js             # DOM 조작 — 텍스트 추출/주입, 원문 ↔ 번역 전환, 단축키, 페이지 버튼, 진행률 표시기
-  content.css            # 콘텐츠 스크립트용 스타일 (하단 막대 / 우하단 도넛 표시기)
+  content.css            # 콘텐츠 스크립트용 스타일 (하단 진행 막대, 페이지 버튼 등)
   icons/icon*.png        # 익스텐션 아이콘
 
 docs/  test/  spike/     # 배포물 아님 (번들에 안 들어감)
@@ -110,7 +110,7 @@ test-page.html           # 수동 테스트 픽스처 (http로 서빙해서 열 
 | B→C | `extract-fallback-nodes` | `{ unitId }` | 마커 검증 실패 단위 폴백 노드 추출 |
 | C→B | (response) | `{ id, text }[]` | 폴백 세그먼트 목록 |
 | B→C | `inject-translations` | `{ translations: [{ id, translation }] }` | 레거시 노드별 주입 (폴백) |
-| B→C | `setProgress` | `{ percent, text }` | 페이지 진행률 표시기 갱신 (스타일은 content가 결정) |
+| B→C | `setProgress` | `{ percent, text }` | 페이지 진행률 표시기 갱신 (표시 여부는 content가 결정) |
 | B→C | `showProgress` | `{}` | 표시기 표시 + 세션 keepalive 시작 |
 | B→C | `hideProgress` | `{}` | 표시기 숨김 + 세션 keepalive 종료 |
 | P→C | `toggle-view`, `get-view-state` | `{}` → `{hasTranslation, showingOriginal}` | 원문 ↔ 번역 전환 / 상태 조회 |
@@ -610,7 +610,7 @@ iOS에서는 팝업이 시트로 뜨면서 시트 헤더에도 확장 이름이 
 | `filterEnabled` | `true` | 번역 전 LLM 전처리 — 비번역 단위(JS 코드·식별자 등) YES/NO 분류로 제거 |
 | `contextEnabled` | `true` | 문맥 주입 — 문서 전역 컨텍스트(메타데이터+브리프)를 모든 요청에 주입 (fail-open) |
 | `maxConcurrentRequests` | `1` | 전역 동시 LLM 요청 수. `effectiveMaxConcurrent()`가 1~16 클램프. 1(기본) = FIFO 순차로 기존과 동등, 서버가 병렬 추론을 지원할 때만 올릴 것 |
-| `progressStyle` | `bar` | 페이지 진행률 표시기 — `bar`(하단 막대) / `circle`(우하단 도넛) / `none`(숨김). content.js만 소비하며, `none`이어도 세션 keepalive는 그대로 동작 |
+| `progressStyle` | `bar` | 페이지 하단 진행 막대 — `bar`(표시) / `none`(숨김). content.js만 소비하며, `none`이어도 세션 keepalive는 그대로 동작 |
 | `autoTranslate` | `false` | 번역한 페이지에서 새로 나타난 글을 화면 근처에 왔을 때 이어서 번역 |
 | `shortcutTranslate` | `Alt+KeyA` | 번역/취소 단축키 (빈 문자열 = 끔) |
 | `shortcutToggle` | `Alt+KeyZ` | 원문 ↔ 번역 전환 단축키 |

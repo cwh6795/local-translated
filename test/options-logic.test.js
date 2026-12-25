@@ -108,6 +108,8 @@ test('normalizeSettings: 4개 파일 모두에 존재하고 동일하게 동작'
     assert.ok(!('lmStudioUrl' in s), `${label}: 옛 키가 남음`);
     assert.strictEqual(normalizeSettings({ serverUrl: 'http://new:2', lmStudioUrl: 'http://old:1' }).serverUrl,
       'http://new:2', `${label}: 새 키 우선 규칙 불일치`);
+    assert.strictEqual(normalizeSettings({ progressStyle: 'circle' }).progressStyle, 'bar', `${label}: 없앤 도넛 표시`);
+    assert.strictEqual(normalizeSettings({ progressStyle: 'none' }).progressStyle, 'none', `${label}: 끈 것은 그대로`);
   }
 });
 

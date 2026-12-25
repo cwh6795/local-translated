@@ -511,7 +511,7 @@ test('세션 핑에 상한이 있다 (hideProgress 유실 대비)', () => {
     '상한을 실제로 검사하지 않으면 상수만 있고 무의미하다');
 });
 
-// ── 진행률 표시기 스타일 (bar / circle / none) ───────────
+// ── 진행률 표시기 (하단 막대) ───────────
 
 // ensureProgressIndicator/renderProgress 검증용 최소 DOM.
 // 실제 브라우저 동작 중 이 코드가 쓰는 것만 흉내낸다 (getElementById/createElement/
@@ -555,91 +555,40 @@ function makeFakeEl(doc, tag) {
   };
 }
 
-const PROGRESS_FNS = ['resolveProgressStyle', 'clampPercent', 'progressDashOffset',
-                      'progressMarkup', 'ensureProgressIndicator', 'renderProgress'];
-
 function loadProgress(settings, document, progressState) {
-  return load(PROGRESS_FNS, {
-    settings,
-    document,
-    progressState,
+  return load(['clampPercent', 'ensureProgressIndicator', 'renderProgress'], {
+    settings, document, progressState,
     PROGRESS_ID: 'lm-translate-progress',
-    PROGRESS_STYLES: ['bar', 'circle', 'none'],
-    PROGRESS_RING_CIRCUMFERENCE: 125.664,
+    PROGRESS_MARKUP: src.match(/const PROGRESS_MARKUP = '(.*)';/)[1],
   });
 }
 
-test('resolveProgressStyle: 알 수 없는 값·미설정은 기존 동작(bar)으로', () => {
-  const { resolveProgressStyle } = loadProgress({}, makeFakeDoc(), {});
-  assert.strictEqual(resolveProgressStyle('bar'), 'bar');
-  assert.strictEqual(resolveProgressStyle('circle'), 'circle');
-  assert.strictEqual(resolveProgressStyle('none'), 'none');
-  assert.strictEqual(resolveProgressStyle(undefined), 'bar', '옛 설정에는 이 키가 없다');
-  assert.strictEqual(resolveProgressStyle('donut'), 'bar', '오타·미래 값이 표시기를 죽이면 안 됨');
-});
-
-test('progressDashOffset: 0%는 둘레 전체, 100%는 0, 범위 밖은 클램프', () => {
-  const { progressDashOffset } = loadProgress({}, makeFakeDoc(), {});
-  const C = 125.664;
-  assert.strictEqual(progressDashOffset(0), C, '0%면 원이 비어 보여야 함');
-  assert.strictEqual(progressDashOffset(100), 0, '100%면 완전히 채워야 함');
-  assert.ok(Math.abs(progressDashOffset(50) - C / 2) < 1e-9, '50%면 절반');
-  assert.strictEqual(progressDashOffset(-20), C, '음수는 0%로 클램프');
-  assert.strictEqual(progressDashOffset(180), 0, '100 초과는 100%로 클램프');
-  assert.strictEqual(progressDashOffset(undefined), C, '숫자가 아니면 0% 취급');
-});
-
-test("ensureProgressIndicator: 'none'이면 요소를 DOM에서 없앤다", () => {
-  const settings = { progressStyle: 'bar' };
+test("진행률 표시기: 한 번 만든 요소를 다시 쓰고, 'none'이면 DOM에서 없앤다", () => {
+  const settings = {};
   const doc = makeFakeDoc();
   const { ensureProgressIndicator } = loadProgress(settings, doc, {});
   const el = ensureProgressIndicator();
-  assert.ok(el && doc.getElementById('lm-translate-progress'), '기본은 표시기가 생겨야 함');
+  assert.ok(el, '옛 설정에는 이 키가 없다 — 기본은 표시');
+  assert.strictEqual(ensureProgressIndicator(), el, '매번 재생성 금지');
   settings.progressStyle = 'none';
-  assert.strictEqual(ensureProgressIndicator(), null, "'none'이면 null");
+  assert.strictEqual(ensureProgressIndicator(), null);
   assert.strictEqual(doc.getElementById('lm-translate-progress'), null,
     '요소가 남아있으면 껐는데도 페이지에 흔적이 남는다');
 });
 
-test('ensureProgressIndicator: 스타일이 바뀌면 요소를 새로 만든다 (구조가 다름)', () => {
-  const settings = { progressStyle: 'bar' };
+test('renderProgress: 진행률을 막대 너비로 그리고 범위 밖은 자른다', () => {
   const doc = makeFakeDoc();
-  const { ensureProgressIndicator } = loadProgress(settings, doc, {});
-  const bar = ensureProgressIndicator();
-  assert.strictEqual(ensureProgressIndicator(), bar, '같은 스타일이면 재사용 (매번 재생성 금지)');
-  assert.ok(bar.innerHTML.includes('class="lm-bar"'), '막대 마크업');
-  settings.progressStyle = 'circle';
-  const circle = ensureProgressIndicator();
-  assert.ok(circle !== bar, '막대 요소를 그대로 두고 원을 그릴 수는 없다');
-  assert.strictEqual(circle.dataset.progressStyle, 'circle');
-  assert.ok(circle.innerHTML.includes('lm-ring-fill') && circle.innerHTML.includes('lm-ring-label'),
-    '도넛은 채움 원호와 퍼센트 라벨을 가진다');
-  assert.strictEqual(doc._store.size, 1, '옛 요소가 남으면 표시기가 두 개 뜬다');
-});
-
-test('renderProgress: 막대는 width로, 도넛은 dashoffset·라벨로 같은 진행률을 그린다', () => {
-  const settings = { progressStyle: 'bar' };
-  const doc = makeFakeDoc();
-  const progressState = { percent: 25, text: '번역 중… (1/4)', visible: true };
-  const { renderProgress } = loadProgress(settings, doc, progressState);
-
+  const progressState = { percent: 25, text: '번역 중 · 1/4', visible: true };
+  const { renderProgress, clampPercent } = loadProgress({ progressStyle: 'bar' }, doc, progressState);
   renderProgress();
-  const bar = doc.getElementById('lm-translate-progress');
-  assert.strictEqual(bar.querySelector('.lm-bar').style.width, '25%');
-  assert.ok(bar._classes.has('lm-visible'), 'lm-visible이 붙어야 실제로 보인다');
-  assert.strictEqual(bar.title, '번역 중… (1/4)', '단계 문구는 툴팁으로');
-
-  settings.progressStyle = 'circle';
-  renderProgress();
-  const circle = doc.getElementById('lm-translate-progress');
-  assert.strictEqual(circle.querySelector('.lm-ring-fill').style.strokeDasharray, '125.664');
-  assert.strictEqual(circle.querySelector('.lm-ring-fill').style.strokeDashoffset, String(125.664 * 0.75));
-  assert.strictEqual(circle.querySelector('.lm-ring-label').textContent, '25%');
-  assert.ok(circle._classes.has('lm-visible'), '스타일을 바꿔도 진행 중이면 계속 보여야 함');
-
+  const el = doc.getElementById('lm-translate-progress');
+  assert.strictEqual(el.querySelector('.lm-bar').style.width, '25%');
+  assert.ok(el._classes.has('lm-visible'), 'lm-visible이 붙어야 실제로 보인다');
+  assert.strictEqual(el.title, '번역 중 · 1/4', '단계 문구는 툴팁으로');
   progressState.visible = false;
   renderProgress();
-  assert.ok(!circle._classes.has('lm-visible'), 'hide 후에는 숨겨져야 함');
+  assert.ok(!el._classes.has('lm-visible'), 'hide 후에는 숨겨져야 함');
+  assert.strictEqual([-20, 180, undefined].map(clampPercent).join(), '0,100,0');
 });
 
 test("배선: 표시 스타일이 'none'이어도 세션 keepalive는 돈다", () => {
@@ -662,7 +611,7 @@ function readContentCss() {
 }
 
 test('표시기의 클래스 이름은 전부 lm- 접두사 (페이지 CSS와의 이름 충돌 방지)', () => {
-  const markup = extract('progressMarkup');
+  const markup = src.match(/const PROGRESS_MARKUP = .*/)[0];
   const css = readContentCss();
 
   for (const m of markup.match(/class="([^"]+)"/g) || []) {

@@ -364,6 +364,7 @@ function normalizeSettings(raw) {
     s.serverUrl = s.lmStudioUrl;
   }
   delete s.lmStudioUrl;
+  if (s.progressStyle === 'circle') s.progressStyle = 'bar'; // 없앤 도넛 표시
   return s;
 }
 

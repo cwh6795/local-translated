@@ -42,7 +42,7 @@ const INLINE_TAGS = new Set([
 // ── 상태 ─────────────────────────────────────────────────
 
 // content script가 실제로 소비하는 설정은 maxSegmentChars(getMaxSegmentChars),
-// progressStyle(resolveProgressStyle), autoTranslate(startAuto), shortcut*(onShortcutKey),
+// progressStyle(ensureProgressIndicator), autoTranslate(startAuto), shortcut*(onShortcutKey),
 // pageButton(renderPageButton)뿐. 나머지 키는 storage에서 그대로 들어와 보관만 됨
 let settings = {
   serverUrl: 'http://localhost:1234',
@@ -92,31 +92,16 @@ async function init() {
 
 // ── 진행률 표시기 ────────────────────────────────────────
 //
-// 표시 스타일은 settings.progressStyle로 고른다:
-//   'bar'    — 페이지 하단 가로 막대 (기본, 옛 동작 그대로)
-//   'circle' — 우하단 도넛형 원 (가운데 구멍 + 퍼센트 숫자)
-//   'none'   — 표시 안 함
+// 페이지 맨 아래의 가로 막대. settings.progressStyle이 'none'이면 표시하지 않는다.
 //
 // **표시 여부와 세션 keepalive는 별개 관심사다.** 'none'이어도 showProgress/hideProgress
 // 메시지는 그대로 오고 startSessionKeepalive/stopSessionKeepalive는 계속 돈다 —
 // 여기서 두 관심사를 섞으면 표시를 끈 사용자만 iOS에서 background가 죽어 번역이 끊긴다.
 
 const PROGRESS_ID = 'lm-translate-progress';
-const PROGRESS_STYLES = ['bar', 'circle', 'none'];
-const PROGRESS_RING_CIRCUMFERENCE = 125.664; // 2π×20 — content.css의 r=20과 함께 바뀌어야 함
 
-// 표시기의 진실의 원천. 스타일 변경 시 DOM을 통째로 갈아끼우므로
-// (막대 ↔ 원은 구조가 다름) 진행 상태를 DOM 밖에 들고 있어야 재조립할 수 있다
+// 표시기의 진실의 원천. 껐다 켜면 요소를 새로 만들므로 진행 상태를 DOM 밖에 들고 있어야 한다
 let progressState = { percent: 0, text: '', visible: false };
-
-function resolveProgressStyle(raw) {
-  return PROGRESS_STYLES.indexOf(raw) >= 0 ? raw : 'bar';
-}
-
-// SVG 도넛의 채움 길이 — stroke-dasharray를 둘레로 고정하고 offset을 줄여 채운다
-function progressDashOffset(percent) {
-  return PROGRESS_RING_CIRCUMFERENCE * (1 - clampPercent(percent) / 100);
-}
 
 function clampPercent(percent) {
   const n = Number(percent);
@@ -128,53 +113,30 @@ function clampPercent(percent) {
 // `ring`/`bar`/`visible` 같은 흔한 이름을 쓰면 사이트 CSS가 우리 요소를 그대로 때린다
 // (실제로 어떤 사이트의 `.ring` 규칙이 SVG에 파란 배경을 칠해 원 위에 파란 사각형이 떴다).
 // 컨테이너 id만 네임스페이스하고 자식 클래스를 안 하면 반쪽짜리 방어다
-function progressMarkup(style) {
-  if (style === 'circle') {
-    return '<svg class="lm-ring" viewBox="0 0 48 48" aria-hidden="true">'
-      + '<circle class="lm-ring-track" cx="24" cy="24" r="20"></circle>'
-      + '<circle class="lm-ring-fill" cx="24" cy="24" r="20"></circle>'
-      + '</svg><span class="lm-ring-label">0%</span><span class="lm-added"></span>';
-  }
-  return '<div class="lm-bar"></div><span class="lm-added"></span>';
-}
+const PROGRESS_MARKUP = '<div class="lm-bar"></div><span class="lm-added"></span>';
 
-// 현재 스타일에 맞는 표시기 요소를 보장한다 ('none'이면 제거하고 null).
-// 스타일이 바뀌었으면 기존 요소를 버리고 새로 만든다 — 구조가 달라 재사용 불가
+// 표시기 요소를 보장한다 ('none'이면 제거하고 null)
 function ensureProgressIndicator() {
-  const style = resolveProgressStyle(settings.progressStyle);
   let el = document.getElementById(PROGRESS_ID);
-  if (style === 'none') {
+  if (settings.progressStyle === 'none') {
     if (el) el.remove();
     return null;
   }
-  if (el && el.dataset.progressStyle === style) return el;
-  if (el) el.remove();
-  if (!document.body) return null;
+  if (el || !document.body) return el;
   el = document.createElement('div');
   el.id = PROGRESS_ID;
-  el.dataset.progressStyle = style;
-  el.className = `lm-style-${style}`;
-  el.innerHTML = progressMarkup(style);
+  el.innerHTML = PROGRESS_MARKUP;
   document.body.appendChild(el);
   return el;
 }
 
-// progressState → DOM. 스타일 전환·설정 변경·진행률 갱신이 전부 이 하나를 거친다
+// progressState → DOM. 설정 변경·진행률 갱신이 전부 이 하나를 거친다
 function renderProgress() {
   const el = ensureProgressIndicator();
   if (!el) return;
   el.classList.toggle('lm-visible', progressState.visible);
   el.title = progressState.text || '';
-  const percent = clampPercent(progressState.percent);
-  const bar = el.querySelector('.lm-bar');
-  if (bar) bar.style.width = `${percent}%`;
-  const fill = el.querySelector('.lm-ring-fill');
-  if (fill) {
-    fill.style.strokeDasharray = String(PROGRESS_RING_CIRCUMFERENCE);
-    fill.style.strokeDashoffset = String(progressDashOffset(percent));
-  }
-  const label = el.querySelector('.lm-ring-label');
-  if (label) label.textContent = `${Math.round(percent)}%`;
+  el.querySelector('.lm-bar').style.width = `${clampPercent(progressState.percent)}%`;
 }
 
 function hideProgressBar() {
@@ -257,6 +219,7 @@ function normalizeSettings(raw) {
     s.serverUrl = s.lmStudioUrl;
   }
   delete s.lmStudioUrl;
+  if (s.progressStyle === 'circle') s.progressStyle = 'bar'; // 없앤 도넛 표시
   return s;
 }
 
@@ -3117,7 +3080,7 @@ button { border: 0; background: none; cursor: pointer; }
   font: 400 14px/1.55 -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
 }
 .launcher {
-  right: 16px; bottom: calc(16px + var(--lm-lift, 0px) + env(safe-area-inset-bottom, 0px));
+  right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   width: 44px; height: 44px; padding: 11px; border-radius: 50%; background: #1c1c22; color: #fff; opacity: .8;
   box-shadow: 0 2px 12px rgba(0,0,0,.28); transition: transform .35s ease, opacity .35s ease, bottom .35s ease;
 }
@@ -3135,7 +3098,7 @@ button { border: 0; background: none; cursor: pointer; }
 @keyframes dot { 0%, 60%, 100% { opacity: .3; } 30% { opacity: 1; } }
 @keyframes write { 0% { stroke-dashoffset: 1; } 35%, 100% { stroke-dashoffset: 0; } }
 @keyframes write-second { 0%, 35% { stroke-dashoffset: 1; } 65%, 100% { stroke-dashoffset: 0; } }
-.launcher.raised { bottom: calc(72px + var(--lm-lift, 0px) + env(safe-area-inset-bottom, 0px)); }
+.launcher.raised { bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
 .launcher.ready { background: #4338ca; }
 .launcher.away:not(:focus-visible) { transform: translateX(28px); opacity: 0; pointer-events: none; }
 .panel {

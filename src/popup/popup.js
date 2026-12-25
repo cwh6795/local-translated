@@ -30,7 +30,7 @@ const DEFAULT_SETTINGS = {
   maxTokens: 0,              // 0 = auto-calculate
   apiTimeout: 0,             // 0 = auto-calculate
   reasoningEffort: 'none',   // 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-  progressStyle: 'bar',      // 'bar' | 'circle' | 'none' — 페이지 진행률 표시기 (content script가 소비)
+  progressStyle: 'bar',      // 'bar' | 'none' — 페이지 하단 진행 막대 (content script가 소비)
   saveTranslations: true,    // 번역을 저장해 두고 같은 글에 다시 쓴다 (options에서 편집)
   autoTranslate: false,      // 새로 나타난 글 자동 번역 (options에서 편집, content가 소비)
   shortcutTranslate: 'Alt+KeyA', // 번역/취소. 빈 문자열이면 끔
@@ -198,6 +198,7 @@ function normalizeSettings(raw) {
     s.serverUrl = s.lmStudioUrl;
   }
   delete s.lmStudioUrl;
+  if (s.progressStyle === 'circle') s.progressStyle = 'bar'; // 없앤 도넛 표시
   return s;
 }
 

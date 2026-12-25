@@ -71,7 +71,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 | `background.js` | 번역 오케스트레이션 전체: 메시지 리스너, LLM 서버 API 호출, 번역 파싱, 언어 감지, 취소 처리 |
 | `popup/popup.html`, `popup.js`, `popup.css` | 실행 표면. 버튼 3개(번역/원문 ↔ 번역 보기/취소), 진행률, 연결 상태, 원본 언어·번역 모드·Reasoning·서버·모델 선택, 설정 페이지 열기 |
 | `options/options.html`, `options.js`, `options.css` | 설정 전용 페이지(2026-07-26 분리). 2열 마스터-디테일 5섹션(번역/서버/번역 품질/성능/표시), 설정 편집·서버 여러 개 등록·모델 목록 조회(연결 테스트)·기본값 복원, Save 버튼 없이 즉시 저장. 설계 근거는 `docs/superpowers/specs/2026-07-26-options-page-design.md` |
-| `content.js`, `content.css` | 블록 단위 추출/직렬화/절단·마커 주입·원문 ↔ 번역 전환(주 경로) + 텍스트 노드 추출(TreeWalker, 폴백 경로), 페이지 진행률 표시기(`progressStyle`로 하단 막대/우하단 도넛/숨김) |
+| `content.js`, `content.css` | 블록 단위 추출/직렬화/절단·마커 주입·원문 ↔ 번역 전환(주 경로) + 텍스트 노드 추출(TreeWalker, 폴백 경로), 페이지 진행률 표시기(하단 막대, `progressStyle`로 숨김) |
 | `test-page.html` | 수동 테스트용 로컬 픽스처 페이지 |
 
 ## 메시지 프로토콜
@@ -270,7 +270,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 | 완료(`action: 'done'`) | 종료 | 100 | `번역 완료 · N개 세그먼트 · S초` |
 
 - 필터·분석 단계가 percent 0 고정인 이유는 위와 같음(메인 바 재주행 방지). 주입·회복 단계가 100 고정인 것도 같은 이유
-- **문구는 `<단계> 중 · 자세한 내용` 꼴이고 팝업에 나타난다**(도넛에도 넣었다가 사용자 요청으로 뺐다 — 퍼센트만). 단계는 네 가지: `대기 중`(슬롯을 바로 못 얻음 — `acquireLlmSlot(onWait)`. 우리 확장의 다른 요청만 알 수 있고 다른 프로그램이 서버를 쓰는 것은 모른다), `처리 중`, `생각 중`(요청 뒤 첫 글자 전), `번역 중`. 생각 중과 번역 중은 그룹마다 오간다(`setStage`)
+- **문구는 `<단계> 중 · 자세한 내용` 꼴이고 팝업에 나타난다**(페이지에는 넣지 않는다 — 사용자 결정). 단계는 네 가지: `대기 중`(슬롯을 바로 못 얻음 — `acquireLlmSlot(onWait)`. 우리 확장의 다른 요청만 알 수 있고 다른 프로그램이 서버를 쓰는 것은 모른다), `처리 중`, `생각 중`(요청 뒤 첫 글자 전), `번역 중`. 생각 중과 번역 중은 그룹마다 오간다(`setStage`)
 - **부분 적용(§6) 이후 `번역 중 · g/N`은 "번역 + 페이지 적용까지 끝난 분량"을 뜻한다** — 별도의 적용 단계가 사실상 사라져 `처리 중 · 번역 적용`은 최종 스윕이 비어있지 않을 때만 뜬다(정상 흐름에선 거의 안 뜸)
 - **`silent: true`로 부른 `translateItems`(§8 회복 패스)는 단계 시작 보고도 생략한다** — 그 단계 문구는 `handleStartTranslate`가 `'처리 중 · 서식 복구'`로 이미 썼고, 여기서 또 쓰면 메인 진행률이 0→100%로 두 번 돈다
 - 스킵되는 단계는 문구도 안 뜬다(필터 off, 문맥 off, `contextCache` 히트로 브리프 생략). 이땐 직전 단계 문구가 다음 단계 진입까지 유지되지만, 모든 단계가 시작 시점 보고를 하므로 침묵 구간이 한 단계를 넘지 않음
@@ -280,14 +280,12 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 ### 페이지 진행률 표시기 (`progressStyle`)
 
-번역 중인 페이지에 얹히는 표시기는 `settings.progressStyle`로 고른다 — `'bar'`(하단 가로 막대, 기본·옛 동작 그대로) / `'circle'`(우하단 도넛, 가운데 구멍 + 퍼센트 숫자) / `'none'`(표시 안 함). background는 이 값을 보지 않는다: `showProgress`/`setProgress`/`hideProgress`는 스타일과 무관하게 **항상** 나가고, 그릴지 말지는 content script가 정한다.
+페이지 맨 아래의 가로 막대다. `settings.progressStyle`은 `'bar'`(표시, 기본) / `'none'`(표시 안 함). 우하단 도넛(`'circle'`)은 버튼 테두리가 돌게 된 뒤 겹쳐 보여서 2026-12-25에 없앴고, 저장된 `'circle'`은 `normalizeSettings()`가 `'bar'`로 바꾼다. **버튼 = 작업 중이고 누르면 취소, 막대 = 얼마나 됐나**로 역할을 나눈다 — 버튼은 가만히 있으면 숨으므로 진행률을 버튼 테두리에 넣지 말 것. background는 이 값을 보지 않는다: `showProgress`/`setProgress`/`hideProgress`는 이 값과 무관하게 **항상** 나가고, 그릴지 말지는 content script가 정한다.
 
 - **표시와 세션 keepalive는 별개 관심사다.** `'none'`이어도 `showProgress`/`hideProgress` 케이스는 `startSessionKeepalive`/`stopSessionKeepalive`를 그대로 호출한다 — 여기서 두 관심사를 섞으면 **표시를 끈 사용자만** iOS에서 background가 유휴로 죽어 번역이 끊긴다. `showProgressBar`/`hideProgressBar`/`updateProgressBar` 어느 것도 keepalive를 만지지 않는 게 그 경계이고, 테스트가 문자열 수준으로 박제한다
-- 상태는 DOM이 아니라 `progressState = {percent, text, visible}`에 있다 — 막대와 도넛은 마크업이 달라 스타일이 바뀌면 요소를 통째로 갈아끼우는데(`ensureProgressIndicator`), 그때 진행 중인 세션의 진행률을 재조립하려면 DOM 밖에 원본이 있어야 한다. 같은 스타일이면 요소를 재사용한다
-- 도넛은 늘 구석 맨 아래에 있고, 떠 있는 동안 버튼들이 그 위로 올라간다(`content.css`의 `--lm-lift`)
-- 도넛은 SVG 원 하나(`r=20`, viewBox 48) + `stroke-dasharray`를 둘레(125.664 = 2π×20)로 고정하고 `stroke-dashoffset`을 줄여 채운다. **둘레 상수는 `content.js`와 `content.css`의 `r`이 함께 바뀌어야 맞는다**
+- 상태는 DOM이 아니라 `progressState = {percent, text, visible}`에 있다 — 번역 중에 껐다 켜면 요소를 새로 만들기 때문
 - content script는 페이지 수명 내내 살아있어 init의 1회 설정 로드로는 옵션 변경이 반영되지 않는다 → `setupSettingsSync()`가 `chrome.storage.onChanged`를 구독해 즉시 다시 그린다. (`maxSegmentChars`는 세션 시작 시점에 읽히므로 이 동기화 없이도 신선했지만, 표시기는 이미 화면에 있는 DOM이라 다르다)
-- **클래스 이름은 전부 `lm-` 접두사** (`lm-visible`/`lm-bar`/`lm-ring*`, 컨테이너 id는 이미 `lm-translate-progress`). 여긴 그 페이지의 전역 CSS 네임스페이스라, `ring`·`bar` 같은 흔한 이름을 쓰면 사이트 CSS가 우리 요소를 그대로 때린다 — 실제로 어떤 사이트의 `.ring` 규칙이 SVG에 파란 배경을 칠해 도넛 위에 파란 사각형이 떴다. `.visible`이 물렸다면 표시기가 통째로 안 보였을 것(원인 추적이 훨씬 어려운 증상). 테스트가 마크업·CSS 양쪽에서 접두사 없는 이름을 금지한다
+- **클래스 이름은 전부 `lm-` 접두사** (`lm-visible`/`lm-bar`, 컨테이너 id는 이미 `lm-translate-progress`). 여긴 그 페이지의 전역 CSS 네임스페이스라, `ring`·`bar` 같은 흔한 이름을 쓰면 사이트 CSS가 우리 요소를 그대로 때린다 — 실제로 어떤 사이트의 `.ring` 규칙이 SVG에 파란 배경을 칠해 옛 도넛 위에 파란 사각형이 떴다. `.visible`이 물렸다면 표시기가 통째로 안 보였을 것(원인 추적이 훨씬 어려운 증상). 테스트가 마크업·CSS 양쪽에서 접두사 없는 이름을 금지한다
 - 같은 이유로 표시기 CSS는 **상속·기본값을 기대하지 않는다** — 폰트·박스 모델·색·배경을 전부 명시하고, 페이지가 태그 선택자(`svg`, `span`)로 건드릴 수 있는 것은 되돌려 놓는다. 오버레이지 페이지 콘텐츠가 아니므로 `user-select: none`도 함께 붙인다
 
 ### 동시 요청 세마포어 (`llmSemaphore`)
@@ -358,7 +356,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
   filterEnabled: true,       // true = 번역 전 LLM 전처리 — 비번역 단위(JS 코드·식별자 등)를 YES/NO 분류로 제외 (파이프라인 §2, fail-open)
   contextEnabled: true,      // true = 문맥 주입 — 문서 전역 컨텍스트(메타데이터+브리프)를 모든 요청에 주입 (파이프라인 §2.5, fail-open)
   maxConcurrentRequests: 1,  // 전역 동시 LLM 요청 수. effectiveMaxConcurrent()가 1~16 클램프. 1(기본) = FIFO 순차로 기존과 동등. 서버가 병렬 추론을 지원할 때만 올릴 것 (LM Studio 병렬 설정 / vLLM / Ollama num_parallel)
-  progressStyle: 'bar',      // 'bar'(하단 막대) | 'circle'(우하단 도넛) | 'none'(숨김). content.js만 소비 — 아래 "페이지 진행률 표시기" 참고
+  progressStyle: 'bar',      // 'bar'(하단 막대) | 'none'(숨김). content.js만 소비 — 아래 "페이지 진행률 표시기" 참고
   saveTranslations: true,    // 번역을 저장해 두고 같은 글에 다시 쓴다 — 위 "저장된 번역" 참고
   autoTranslate: false,      // true = 번역한 페이지에서 새로 나타난 글을 이어서 번역 — 위 "자동 번역" 참고
   shortcutTranslate: 'Alt+KeyA', // 위 "단축키" 참고. '' = 끔
@@ -445,7 +443,7 @@ translationState = {
 
 ## 알려진 이슈 / 미해결
 
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 55개, `test/content-logic.test.js` 80개, `test/background-logic.test.js` 137개, `test/options-logic.test.js` 35개, 총 307개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 55개, `test/content-logic.test.js` 77개, `test/background-logic.test.js` 137개, `test/options-logic.test.js` 35개, 총 304개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**
