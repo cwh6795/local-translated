@@ -818,7 +818,7 @@ test('페이지 버튼: 언어는 lang보다 실제 글을 믿는다', () => {
   assert.strictEqual(looksKorean([], '', '한국어 제목'), true);
 });
 
-test('페이지 버튼: 누르면 할 일을 글자로 보여주고 그대로 한다', () => {
+test('페이지 버튼: 누르면 할 일을 한 글자로 보여주고 그대로 한다', () => {
   const { pageButtonLabel } = load(['pageButtonLabel']);
   assert.strictEqual(pageButtonLabel(false, false, false), '번역');
   assert.strictEqual(pageButtonLabel(true, true, false), '취소');
@@ -827,6 +827,8 @@ test('페이지 버튼: 누르면 할 일을 글자로 보여주고 그대로 �
 
   assert.strictEqual(pageButtonLabel(false, false, false, true), '시작 중');
   assert.strictEqual(pageButtonLabel(true, false, false, true), '취소 중');
+  const { pageButtonGlyph } = load(['pageButtonGlyph']);
+  assert.strictEqual(['번역', '시작 중', '취소', '취소 중', '원문'].map(pageButtonGlyph).join(' '), '가 가 × × A');
 
   const tap = (running, translated, isTrusted = true) => {
     const did = [];

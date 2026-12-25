@@ -191,14 +191,14 @@
   right: 16px;
   bottom: calc(16px + var(--lm-lift, 0px) + env(safe-area-inset-bottom, 0px));
   box-sizing: border-box;
-  min-width: 56px;
+  width: 44px;
   height: 44px;
-  padding: 0 14px;
-  border-radius: 22px;
+  padding: 0;
+  border-radius: 50%;
   background: rgba(67, 56, 202, 0.94);
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
   font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
-  font-size: 15px;
+  font-size: 19px;
   font-weight: 600;
   line-height: 44px;
   text-align: center;
@@ -210,6 +210,37 @@
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
   transition: transform 0.35s ease, opacity 0.35s ease, bottom 0.35s ease;
+}
+
+#lm-translate-button.lm-cancel {
+  font-size: 30px;
+  font-weight: 400;
+  line-height: 40px;
+}
+
+/* 누른 직후 — 쉬던 background가 깨어나는 데 몇 초 걸리기도 한다 */
+#lm-translate-button.lm-pending::after {
+  all: initial;
+  content: '';
+  position: absolute;
+  inset: 3px;
+  box-sizing: border-box;
+  border: 2px solid transparent;
+  border-top-color: #ffffff;
+  border-radius: 50%;
+  pointer-events: none;
+  animation: lm-spin 1s linear infinite;
+}
+
+@keyframes lm-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #lm-translate-button.lm-pending::after {
+    border-color: #ffffff;
+    animation: none;
+  }
 }
 
 #lm-translate-button:active {

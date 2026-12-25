@@ -1344,6 +1344,11 @@ function pageButtonLabel(running, translated, original, pending) {
   return translated && !original ? '원문' : '번역';
 }
 
+// 버튼에 보이는 한 글자 — 누르면 보게 될 것(가 = 한국어, A = 원문)이고, 번역 중에는 취소
+function pageButtonGlyph(label) {
+  return { 원문: 'A', 취소: '×', '취소 중': '×' }[label] || '가';
+}
+
 function renderPageButton() {
   const translated = hasTranslation();
   const show = shouldShowPageButton(settings.pageButton, isKoreanPage(), translated);
@@ -1362,7 +1367,13 @@ function renderPageButton() {
       el.addEventListener('touchend', onPageButtonTouchEnd, { passive: false });
       document.body.appendChild(el);
     }
-    el.textContent = pageButtonLabel(manualRunning, translated, showingOriginal, pageButtonPending !== null);
+    const label = pageButtonLabel(manualRunning, translated, showingOriginal, pageButtonPending !== null);
+    const shortcut = translated && !manualRunning ? settings.shortcutToggle : settings.shortcutTranslate;
+    el.textContent = pageButtonGlyph(label);
+    el.setAttribute('aria-label', label);
+    el.title = shortcut ? `${label} (${shortcutText(shortcut)})` : label;
+    el.classList.toggle('lm-cancel', manualRunning);
+    el.classList.toggle('lm-pending', pageButtonPending !== null);
     el.classList.toggle('lm-hidden', pageButtonHidden);
   });
   renderChatLauncher();
@@ -3098,7 +3109,7 @@ button { border: 0; background: none; cursor: pointer; }
 }
 .launcher {
   right: 16px; bottom: calc(16px + var(--lm-lift, 0px) + env(safe-area-inset-bottom, 0px));
-  width: 40px; height: 40px; padding: 9px; border-radius: 50%; background: #1c1c22; color: #fff; opacity: .8;
+  width: 44px; height: 44px; padding: 11px; border-radius: 50%; background: #1c1c22; color: #fff; opacity: .8;
   box-shadow: 0 2px 12px rgba(0,0,0,.28); transition: transform .35s ease, opacity .35s ease, bottom .35s ease;
 }
 .launcher:hover, .launcher:focus-visible, .launcher.thinking, .launcher.writing, .launcher.ready { opacity: 1; }
@@ -3227,7 +3238,6 @@ textarea:focus { outline: 2px solid var(--accent); }
   .panel { --bg: #1c1c22; --fg: #ececf1; --soft: #2c2c35; --line: #3b3b46; --dim: #a5a5b3; --accent: #a7a0ff; --bad: #ffb4ab; --bar: #2a2a33; --chip: #353252; --chip-on: #433f68; }
 }
 @media (pointer: coarse) {
-  .launcher { width: 44px; height: 44px; padding: 11px; }
   .text { padding: 11px 10px; font-size: 15px; }
   .head { padding-top: 14px; }
   .head::before { content: ''; position: absolute; top: 6px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--dim); opacity: .5; }
