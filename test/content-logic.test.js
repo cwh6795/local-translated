@@ -555,7 +555,7 @@ function makeFakeEl(doc, tag) {
   };
 }
 
-const PROGRESS_FNS = ['progressStage', 'resolveProgressStyle', 'clampPercent', 'progressDashOffset',
+const PROGRESS_FNS = ['resolveProgressStyle', 'clampPercent', 'progressDashOffset',
                       'progressMarkup', 'ensureProgressIndicator', 'renderProgress'];
 
 function loadProgress(settings, document, progressState) {
@@ -620,14 +620,14 @@ test('ensureProgressIndicator: 스타일이 바뀌면 요소를 새로 만든다
 test('renderProgress: 막대는 width로, 도넛은 dashoffset·라벨로 같은 진행률을 그린다', () => {
   const settings = { progressStyle: 'bar' };
   const doc = makeFakeDoc();
-  const progressState = { percent: 25, text: '번역 중 · 1/4', visible: true };
+  const progressState = { percent: 25, text: '번역 중… (1/4)', visible: true };
   const { renderProgress } = loadProgress(settings, doc, progressState);
 
   renderProgress();
   const bar = doc.getElementById('lm-translate-progress');
   assert.strictEqual(bar.querySelector('.lm-bar').style.width, '25%');
   assert.ok(bar._classes.has('lm-visible'), 'lm-visible이 붙어야 실제로 보인다');
-  assert.strictEqual(bar.title, '번역 중 · 1/4', '단계 문구는 툴팁으로');
+  assert.strictEqual(bar.title, '번역 중… (1/4)', '단계 문구는 툴팁으로');
 
   settings.progressStyle = 'circle';
   renderProgress();
@@ -635,7 +635,6 @@ test('renderProgress: 막대는 width로, 도넛은 dashoffset·라벨로 같은
   assert.strictEqual(circle.querySelector('.lm-ring-fill').style.strokeDasharray, '125.664');
   assert.strictEqual(circle.querySelector('.lm-ring-fill').style.strokeDashoffset, String(125.664 * 0.75));
   assert.strictEqual(circle.querySelector('.lm-ring-label').textContent, '25%');
-  assert.strictEqual(circle.querySelector('.lm-ring-stage').textContent, '번역 중');
   assert.ok(circle._classes.has('lm-visible'), '스타일을 바꿔도 진행 중이면 계속 보여야 함');
 
   progressState.visible = false;

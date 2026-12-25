@@ -250,7 +250,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 | 완료(`action: 'done'`) | 종료 | 100 | `번역 완료 · N개 세그먼트 · S초` |
 
 - 필터·분석 단계가 percent 0 고정인 이유는 위와 같음(메인 바 재주행 방지). 주입·회복 단계가 100 고정인 것도 같은 이유
-- **문구는 `<단계> 중 · 자세한 내용` 꼴이고 도넛은 앞부분만 보여준다**(`progressStage`). 단계는 네 가지: `대기 중`(슬롯을 바로 못 얻음 — `acquireLlmSlot(onWait)`. 우리 확장의 다른 요청만 알 수 있고 다른 프로그램이 서버를 쓰는 것은 모른다), `처리 중`, `생각 중`(요청 뒤 첫 글자 전), `번역 중`. 생각 중과 번역 중은 그룹마다 오간다(`setStage`)
+- **문구는 `<단계> 중 · 자세한 내용` 꼴이고 팝업에 나타난다**(도넛에도 넣었다가 사용자 요청으로 뺐다 — 퍼센트만). 단계는 네 가지: `대기 중`(슬롯을 바로 못 얻음 — `acquireLlmSlot(onWait)`. 우리 확장의 다른 요청만 알 수 있고 다른 프로그램이 서버를 쓰는 것은 모른다), `처리 중`, `생각 중`(요청 뒤 첫 글자 전), `번역 중`. 생각 중과 번역 중은 그룹마다 오간다(`setStage`)
 - **부분 적용(§6) 이후 `번역 중 · g/N`은 "번역 + 페이지 적용까지 끝난 분량"을 뜻한다** — 별도의 적용 단계가 사실상 사라져 `처리 중 · 번역 적용`은 최종 스윕이 비어있지 않을 때만 뜬다(정상 흐름에선 거의 안 뜸)
 - **`silent: true`로 부른 `translateItems`(§8 회복 패스)는 단계 시작 보고도 생략한다** — 그 단계 문구는 `handleStartTranslate`가 `'처리 중 · 서식 복구'`로 이미 썼고, 여기서 또 쓰면 메인 진행률이 0→100%로 두 번 돈다
 - 스킵되는 단계는 문구도 안 뜬다(필터 off, 문맥 off, `contextCache` 히트로 브리프 생략). 이땐 직전 단계 문구가 다음 단계 진입까지 유지되지만, 모든 단계가 시작 시점 보고를 하므로 침묵 구간이 한 단계를 넘지 않음
@@ -260,7 +260,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 ### 페이지 진행률 표시기 (`progressStyle`)
 
-번역 중인 페이지에 얹히는 표시기는 `settings.progressStyle`로 고른다 — `'bar'`(하단 가로 막대, 기본·옛 동작 그대로) / `'circle'`(우하단 도넛, 가운데 구멍 + 퍼센트와 단계) / `'none'`(표시 안 함). background는 이 값을 보지 않는다: `showProgress`/`setProgress`/`hideProgress`는 스타일과 무관하게 **항상** 나가고, 그릴지 말지는 content script가 정한다.
+번역 중인 페이지에 얹히는 표시기는 `settings.progressStyle`로 고른다 — `'bar'`(하단 가로 막대, 기본·옛 동작 그대로) / `'circle'`(우하단 도넛, 가운데 구멍 + 퍼센트 숫자) / `'none'`(표시 안 함). background는 이 값을 보지 않는다: `showProgress`/`setProgress`/`hideProgress`는 스타일과 무관하게 **항상** 나가고, 그릴지 말지는 content script가 정한다.
 
 - **표시와 세션 keepalive는 별개 관심사다.** `'none'`이어도 `showProgress`/`hideProgress` 케이스는 `startSessionKeepalive`/`stopSessionKeepalive`를 그대로 호출한다 — 여기서 두 관심사를 섞으면 **표시를 끈 사용자만** iOS에서 background가 유휴로 죽어 번역이 끊긴다. `showProgressBar`/`hideProgressBar`/`updateProgressBar` 어느 것도 keepalive를 만지지 않는 게 그 경계이고, 테스트가 문자열 수준으로 박제한다
 - 상태는 DOM이 아니라 `progressState = {percent, text, visible}`에 있다 — 막대와 도넛은 마크업이 달라 스타일이 바뀌면 요소를 통째로 갈아끼우는데(`ensureProgressIndicator`), 그때 진행 중인 세션의 진행률을 재조립하려면 DOM 밖에 원본이 있어야 한다. 같은 스타일이면 요소를 재사용한다

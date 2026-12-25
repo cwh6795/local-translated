@@ -878,7 +878,7 @@ function resolveSessionState(session, storageValue) {
 // - **단계 내 진척 보고**: 한 단계가 N개 요청으로 쪼개질 때만, 요청 완료마다 (g/N)을 갱신
 // 예전엔 '문서 분석 중…'만 시작 시점 보고였고 나머지가 전부 완료 시점 보고라, 브리프 응답이
 // 온 뒤에도 다음 갱신자(첫 번역 그룹 완료)까지 문구가 그대로 멈춰 "분석이 안 끝난 것처럼" 보였음
-// 문구는 '<단계> 중 · 자세한 내용' 꼴로 쓴다 — 도넛은 앞부분만 보여준다 (content.js#progressStage)
+// 문구는 '<단계> 중 · 자세한 내용' 꼴로 쓴다 (팝업에 나타남)
 const WAITING_TEXT = '대기 중 · 서버가 다른 요청을 처리하고 있어요';
 
 function reportProgress(tabId, session, percent, text, current, total) {
