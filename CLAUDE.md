@@ -83,7 +83,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 **background → content** (`chrome.tabs.sendMessage`, content script 없으면 `.catch(() => {})`으로 무시)
 - `{action: 'extract-units', fresh}` → content가 블록 단위 배열(`{id, text}[]`, text는 마커 문자열)을 **읽는 순서로** `sendResponse`
-- `{action: 'saved-applied', left}` — 저장된 번역을 썼다는 안내와 '새로 번역' 버튼
+- `{action: 'saved-applied', left}` — 저장된 번역을 썼다는 페이지 안내
 - `{action: 'reading-order'}` → 지금 화면 기준 읽는 순서의 단위 id 배열. 그룹을 보내기 직전마다 묻는다
 - `{action: 'inject-units', results}` — 단위별 번역 결과 주입, content가 단위별 상태(`'ok'|'invalid'|'gone'`) 배열 `sendResponse`. **한 세션에 여러 번 온다**(그룹 완료마다 = 부분 적용, 아래 "번역 파이프라인" §6 참고) — 핸들러가 호출마다 무상태여야 하는 이유이고, 여기서 표시기를 내리면 안 되는 이유
 - `{action: 'extract-fallback-nodes', unitId}` — 마커 검증 실패 단위의 서브트리를 노드별 세그먼트로 재추출(레거시 폴백 경로 진입점), content가 세그먼트 배열 `sendResponse`
@@ -100,7 +100,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 **content → popup / background**
 - `{action: 'toggle-translate'}` — 단축키·페이지 버튼. background가 진행 중이면 취소, 아니면 시작하고 `{ok: true}`로 답한다. 답이 없으면 확장을 다시 설치해 연결이 끊긴 페이지이므로 새로 고치라고 안내한다(`requestToggle`)
-- `{action: 'translate-fresh'}` — 페이지 안내의 '새로 번역'. options는 `saved-count`/`saved-clear` → `{count}`
+- options → background: `saved-count`, `saved-clear` → `{count}`
 - `{action: 'translate-text', requestId, text, context}`, `{action: 'cancel-text', requestId}` — 선택 번역. 결과는 background → content `{action: 'text-translated', requestId, text | error}`
 - `chat-ask {chatId, question, quote, around, image, page?}`, `chat-stop`, `chat-retry`, `chat-seen`, `chat-delete`, `chat-list`, `chat-ping` — 질문하기. 전부 `at`(지금 주소)을 싣고 `{chats}`를 돌려받는다. background → content는 `chat-state {chats}`, `chat-delta {chatId, turnId, answer, phase}`, `chat-nudge`(핑을 보내 달라는 요청)
 
@@ -165,7 +165,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - 저장소를 못 열거나 3초 안에 답이 없으면 저장 없이 번역한다. 개인정보 보호 창에서는 읽지도 쓰지도 않는다
 - 30일 동안 쓰지 않은 것과 50MB를 넘는 것(오래된 순)은 하루 한 번 지운다(`trimSaved`)
 - `storage.local`이 아닌 이유: iOS 27.3 시뮬레이터에서 10MB에 막혔고, IndexedDB는 200MB까지 들어갔으며 Safari를 다시 켜도 남았다. 문단 2만 개가 약 13MB. macOS와 실제 아이폰은 재지 않았다
-- **새로 번역**(`fresh`): 저장된 번역을 쓴 뒤에만 페이지 안내(`showSavedNotice`, 8초)와 팝업 완료 문구 옆에 나온다. 이미 번역된 글도 다시 보내고(`known: true` — 전처리 생략), 앞의 번역을 화면에 둔 채 `replaceUnit`이 하나씩 바꾼다. 새 응답의 마커가 틀리면 `'kept'`로 앞의 번역을 남긴다
+- **새로 번역**(`fresh`): 가끔 쓰는 기능이라 페이지에는 두지 않고 **팝업에만** 둔다(사용자 결정). 번역이 남아 있는 페이지라면 언제든 '원문 보기' 옆에 나온다(`#viewRow`). 이미 번역된 글도 다시 보내고(`known: true` — 전처리 생략), 앞의 번역을 화면에 둔 채 `replaceUnit`이 하나씩 바꾼다. 새 응답의 마커가 틀리면 `'kept'`로 앞의 번역을 남긴다
 
 ### 자동 번역 (`autoTranslate`)
 

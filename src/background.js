@@ -397,11 +397,6 @@ function setupMessageListener() {
       sendResponse({ ok: true });
       return false;
     }
-    if (message.action === 'translate-fresh' && sender.tab) { // 페이지 안내의 '새로 번역'
-      handleStartTranslate(sender.tab.id, {}, true, true);
-      sendResponse({ ok: true });
-      return false;
-    }
     if (message.action === 'saved-count' || message.action === 'saved-clear') {
       countSaved(message.action === 'saved-clear').then((count) => sendResponse({ count }), () => sendResponse(null));
       return true;
@@ -689,7 +684,6 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
       tabId,
       segments,
       elapsedSec,
-      saved: savedCount,
       text: formatDoneText(segments, elapsedSec, missed, savedCount),
     });
     if (savedCount > 0) chrome.tabs.sendMessage(tabId, { action: 'saved-applied', left: segments - savedCount }).catch(() => {});
@@ -1056,7 +1050,6 @@ function resolveSessionState(session, storageValue) {
       status: 'done',
       percent: hasDetail ? 100 : null,
       text: hasDetail ? formatDoneText(storageValue.segments, storageValue.elapsedSec, storageValue.missed, storageValue.saved) : null,
-      saved: storageValue.saved || 0,
     };
   }
   return { status: null, percent: null, text: null };

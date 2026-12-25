@@ -57,6 +57,7 @@ const progressContainer = $('#progressContainer');
 const progressFill = $('#progressFill');
 const progressText = $('#progressText');
 const btnFresh = $('#btnFresh');
+const viewRow = $('#viewRow'); // 원문 보기 + 새로 번역 — 번역이 남아 있는 페이지에서만
 const statusDot = $('#statusDot');
 const statusText = $('#statusText');
 const sourceLang = $('#sourceLang');
@@ -132,17 +133,17 @@ function restoreSessionState() {
     if (!state) return;
     if (state.status === 'inProgress') {
       btnTranslate.style.display = 'none';
-      btnView.style.display = 'none';
+      viewRow.style.display = 'none';
       btnCancel.style.display = '';
       progressContainer.classList.add('visible');
       progressFill.style.width = `${state.percent || 0}%`;
       progressText.textContent = state.text ? `${state.percent || 0}% — ${state.text}` : '처리 중';
     } else if (state.status === 'done') {
       // Translate는 숨기지 않음 — 번역 후 동적 추가 콘텐츠의 추가 번역 허용
-      btnView.style.display = '';
+      viewRow.style.display = '';
       // 완료 문구(세그먼트 수 + 소요시간)는 storage에 남아있어 재오픈해도 복원됨.
       // 옛 문자열 엔트리는 text가 없으므로 진행률 줄을 띄우지 않음
-      if (state.text) showDoneProgress(state.text, state.saved);
+      if (state.text) showDoneProgress(state.text);
     }
   });
 }
@@ -402,12 +403,11 @@ async function startTranslate(fresh) {
   settings.sourceLang = sourceLang.value;
 
   btnTranslate.style.display = 'none';
-  btnView.style.display = 'none';
+  viewRow.style.display = 'none';
   btnCancel.style.display = '';
   progressContainer.classList.add('visible');
   progressFill.style.width = '0%';
   progressText.textContent = '0%';
-  btnFresh.hidden = true;
   hideError();
 
   // init 시점 조회가 실패했어도 여기서 한 번 더 시도한다 —
@@ -455,16 +455,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     case 'done':
       resetToIdle();
-      btnView.style.display = '';
+      viewRow.style.display = '';
       // 진행률 줄을 숨기지 않고 완료 문구로 바꿔 남김 — 상태 표시줄은 LLM 서버 연결 상태 전용으로 유지.
       // 재번역/페이지 이동 전까지 유지되고, 팝업을 닫았다 열어도 restoreSessionState가 복원
-      showDoneProgress(message.text, message.saved);
+      showDoneProgress(message.text);
       break;
 
     case 'error':
       resetToIdle();
       // undoable = 취소·실패 전에 일부라도 페이지에 적용됨 — Undo를 살려둬야 되돌릴 수 있다
-      btnView.style.display = message.undoable ? '' : 'none';
+      viewRow.style.display = message.undoable ? '' : 'none';
       progressContainer.classList.remove('visible');
       if (message.cancelled) showNotice(message.message); // 사용자가 시킨 일이므로 에러가 아님
       else showError(message.message);
@@ -496,15 +496,13 @@ function updateProgress(percent, segment) {
   const pct = percent || 0;
   progressFill.style.width = `${pct}%`;
   progressText.textContent = `${pct}% — ${segment || ''}`;
-  btnFresh.hidden = true;
 }
 
 // 완료 상태의 진행률 줄 — 바는 100%로 채운 채 문구만 완료 내용으로 교체
-function showDoneProgress(text, saved) {
+function showDoneProgress(text) {
   progressContainer.classList.add('visible');
   progressFill.style.width = '100%';
-  progressText.textContent = saved > 0 ? text : `100% — ${text}`; // 버튼 자리를 남긴다
-  btnFresh.hidden = !(saved > 0);
+  progressText.textContent = `100% — ${text}`;
 }
 
 function showError(msg) {

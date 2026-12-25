@@ -1456,14 +1456,7 @@ function setupPageButton() {
 
 // 단축키·페이지 버튼으로 시작·취소한 번역의 안내 — 팝업이 닫혀 있어 보여줄 곳이 페이지뿐이다
 let noticeTimer = null;
-function hidePageNotice() {
-  withoutObserving(() => {
-    const el = document.getElementById('lm-translate-notice');
-    if (el) el.remove();
-  });
-}
-
-function showPageNotice(text, failed, action) {
+function showPageNotice(text, failed) {
   withoutObserving(() => {
     let el = document.getElementById('lm-translate-notice');
     if (!el) {
@@ -1475,27 +1468,12 @@ function showPageNotice(text, failed, action) {
     }
     el.textContent = text;
     el.classList.toggle('lm-failed', !!failed);
-    if (action) {
-      const button = makeSelectionUi('button', '', () => {
-        hidePageNotice();
-        action.run();
-      });
-      button.className = 'lm-notice-action';
-      button.textContent = action.label;
-      el.appendChild(button);
-    }
   });
   clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(hidePageNotice, failed ? 12000 : action ? 8000 : 4000);
-}
-
-function showSavedNotice(left) {
-  showPageNotice(left > 0 ? `저장된 번역을 쓰고 ${left}개만 새로 번역했어요` : '저장된 번역을 적용했어요', false, {
-    label: '새로 번역',
-    run: () => sendToBackground({ action: 'translate-fresh' }).then((reply) => {
-      if (!reply) showPageNotice('확장과 연결이 끊겼습니다. 페이지를 새로 고쳐 주세요', true);
-    }),
-  });
+  noticeTimer = setTimeout(() => withoutObserving(() => {
+    const el = document.getElementById('lm-translate-notice');
+    if (el) el.remove();
+  }), failed ? 12000 : 4000);
 }
 
 // ── 선택 번역 ────────────────────────────────────────────
@@ -3580,7 +3558,7 @@ function setupMessageHandler() {
       }
 
       case 'saved-applied':
-        showSavedNotice(message.left);
+        showPageNotice(message.left > 0 ? `저장된 번역을 쓰고 ${message.left}개만 새로 번역했어요` : '저장된 번역을 적용했어요');
         return false;
 
       case 'reading-order':
@@ -3661,7 +3639,6 @@ function setupMessageHandler() {
         stopAuto('restart'); // 수동 번역이 페이지 전체를 다룬다. 끝나면 auto-arm으로 다시 켜진다
         showTranslation(); // 원문을 보던 중이면 — 이미 번역한 글을 또 추출하지 않도록
         manualRunning = true;
-        hidePageNotice(); // 앞 번역의 '새로 번역' 안내가 남아 있지 않게
         settlePageButton();
         showProgressBar();
         startSessionKeepalive(); // 세션 시작 — background를 세션 내내 살려둔다

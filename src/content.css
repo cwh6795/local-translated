@@ -162,19 +162,6 @@
   -webkit-user-select: none;
 }
 
-#lm-translate-notice .lm-notice-action {
-  all: unset;
-  margin-left: 12px;
-  padding: 4px 0;
-  font-weight: 600;
-  color: #b7adff;
-  white-space: nowrap;
-  cursor: pointer;
-  pointer-events: auto;
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-}
-
 #lm-translate-notice.lm-failed {
   background: rgba(168, 28, 28, 0.96);
   font-size: 15px;
