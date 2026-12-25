@@ -1353,7 +1353,7 @@ test('사진 붙이기: 차례로 더하고, 같은 사진은 한 번, 정해진
   const out = new Function(`
     let chatQuote = { text: '선택한 글' };
     const IMAGE_MAX = 2, imageAddress = (i) => i.src, textAroundImage = () => '';
-    ${['attachedImages', 'isAttached', 'detachImage', 'attachImage'].map(extract).join('\n')}
+    ${['attachedImages', 'imageSource', 'isAttached', 'detachImage', 'attachImage'].map(extract).join('\n')}
     return { attachImage, detachImage, list: () => attachedImages(), quote: () => chatQuote };`)();
   const a = img('a.png');
   assert.strictEqual(out.attachImage(a), '');
@@ -1366,6 +1366,16 @@ test('사진 붙이기: 차례로 더하고, 같은 사진은 한 번, 정해진
   assert.strictEqual(out.list().map((i) => i.image).join(), 'b.png');
   out.detachImage(out.list()[0]);
   assert.strictEqual(out.quote(), null);
+});
+
+test('사진 고르기 표시: 같은 자리에 다른 사진이 들어오거나 잘려 안 보이면 숨긴다', () => {
+  const el = { isConnected: true, currentSrc: 'a.png' };
+  const run = (item, seen) => load(['isImageShowing', 'imageSource'], {
+    window: { innerWidth: 400, innerHeight: 800 }, document: { elementsFromPoint: () => seen },
+  }).isImageShowing(item, { left: 0, right: 100, top: 0, bottom: 100 });
+  assert.strictEqual(run({ el, src: 'a.png' }, [{}, el]), true, '버튼이 위에 얹혀 있어도');
+  assert.strictEqual(run({ el, src: 'b.png' }, [el]), false);
+  assert.strictEqual(run({ el, src: 'a.png' }, [{}]), false);
 });
 
 test('sendQuestion: 보내면 붙인 사진을 떼고, 실패하면 그대로 둔다', () => {

@@ -420,18 +420,49 @@ body:has(> #lm-translate-progress.lm-style-circle.lm-visible)
 
 #lm-image-pick {
   position: fixed;
-  background: #4338ca;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
   left: 50%;
   bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  box-shadow: none;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+#lm-image-pick > button {
+  position: static;
   height: 46px;
   padding: 0 20px;
   border-radius: 23px;
+  background: #4338ca;
   font-size: 15px;
+  font-weight: 600;
   line-height: 46px;
-  transform: translateX(-50%);
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#lm-image-pick > .lm-pick-pause {
+  height: 38px;
+  padding: 0 16px;
+  background: #1c1c22;
+  font-size: 14px;
+  line-height: 38px;
+}
+
+/* 멈춘 동안에는 '이어서 고르기'가 앞에 나선다 */
+#lm-image-pick.lm-paused > .lm-pick-pause {
+  background: #4338ca;
+}
+
+#lm-image-pick.lm-paused > .lm-pick-done {
+  background: #1c1c22;
 }
 
 ::highlight(lm-selection) {

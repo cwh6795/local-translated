@@ -1948,7 +1948,7 @@ let chatOpen = false;
 let chatView = 'talk';    // 'talk' | 'list'
 let chatCurrent = null;   // 보고 있는 대화 id. null이면 지금 페이지에 대한 새 대화
 let chatEffort = '';      // 다이얼로 마지막에 고른 값(질문 전용, storage의 chatEffort). 비면 설정의 Reasoning을 따른다
-let chatQuote = null;     // 질문에 붙일 것: 선택한 글 { text, around } 또는 사진 { images: [{ el, image, text, around }] }
+let chatQuote = null;     // 질문에 붙일 것: 선택한 글 { text, around } 또는 사진 { images: [{ el, src, image, text, around }] }
 let chatDrawn = '';       // 마지막으로 그린 내용 — 같으면 다시 그리지 않아 선택과 스크롤이 유지된다
 let chatDeleteArmed = null; // 확인을 기다리는 타이머
 let chatSending = false;
@@ -2236,7 +2236,18 @@ function attachedImages() {
 }
 
 function isAttached(img) {
-  return attachedImages().some((i) => i.el === img || i.image === (img.currentSrc || img.src));
+  return attachedImages().some((i) => i.src === imageSource(img));
+}
+
+function imageSource(img) {
+  return img.currentSrc || img.src;
+}
+
+// 고른 사진이 지금 화면에 보이는가. 슬라이드는 사진을 잘라 숨기거나 같은 요소에 다른 사진을 넣는다
+function isImageShowing({ el, src }, box) {
+  if (!el.isConnected || imageSource(el) !== src) return false;
+  const middle = (from, to, max) => (Math.max(from, 0) + Math.min(to, max)) / 2;
+  return document.elementsFromPoint(middle(box.left, box.right, window.innerWidth), middle(box.top, box.bottom, window.innerHeight)).includes(el);
 }
 
 function detachImage(item) {
@@ -2252,7 +2263,7 @@ function attachImage(img) {
   if (attachedImages().length >= IMAGE_MAX) return `사진은 ${IMAGE_MAX}장까지 붙일 수 있어요`;
   const caption = img.closest('figure') && img.closest('figure').querySelector('figcaption');
   const text = ((caption && caption.textContent) || img.alt || '').replace(/\s+/g, ' ').trim().slice(0, 300);
-  chatQuote = { images: [...attachedImages(), { el: img, image, text, around: textAroundImage(img) }] };
+  chatQuote = { images: [...attachedImages(), { el: img, src: imageSource(img), image, text, around: textAroundImage(img) }] };
   return '';
 }
 
@@ -2288,31 +2299,33 @@ function textAroundImage(img) {
 }
 
 // 터치 기기에는 마우스가 없고 길게 누르기는 iOS 메뉴가 쓴다 → 창을 잠시 내리고 누르는 사진을 받는다.
-// 여러 장을 고를 수 있고, 고른 사진을 다시 누르면 빠진다
+// 여러 장을 고를 수 있고, 고른 사진을 다시 누르면 빠진다. '잠시 멈춤'은 사진 위에 놓인 페이지의 버튼
+// (슬라이드 넘기기 등)을 누르기 위한 것 — 멈춘 동안에는 누른 것이 페이지로 그대로 간다
 function startImagePick() {
   closeChat();
   let start = null;
+  let paused = false;
   const marks = chatEl('div', 'lm-selection-ui');
   marks.id = IMAGE_MARKS_ID;
-  const drawMarks = () => withoutObserving(() => marks.replaceChildren(...attachedImages().map(({ el }, i) => {
+  const drawMarks = () => withoutObserving(() => marks.replaceChildren(...attachedImages().map((item, i) => {
     const mark = chatEl('span', '', String(i + 1));
-    const box = el.getBoundingClientRect();
-    if (!el.isConnected || box.width === 0) mark.style.display = 'none';
+    const box = item.el.getBoundingClientRect();
+    if (!isImageShowing(item, box)) mark.style.display = 'none';
     for (const side of ['left', 'top', 'width', 'height']) mark.style[side] = `${box[side]}px`;
     return mark;
   })));
   const say = (problem) => {
     const n = attachedImages().length;
-    withoutObserving(() => { bar.textContent = `${problem || (n > 0 ? `${n}장 골랐어요` : '질문할 사진을 누르세요 (여러 장 가능)')} · ${n > 0 ? '완료' : '취소'}`; });
+    withoutObserving(() => { bar.textContent = `${problem || (paused ? '잠시 멈췄어요' : n > 0 ? `${n}장 골랐어요` : '질문할 사진을 누르세요 (여러 장 가능)')} · ${n > 0 ? '완료' : '취소'}`; });
     drawMarks();
   };
   const pick = (e, x, y) => {
-    if (!e.isTrusted || isOwnSelectionUi(e.target)) return;
+    if (paused || !e.isTrusted || isOwnSelectionUi(e.target)) return;
     e.preventDefault(); // 사진에 걸린 링크로 넘어가지 않게
     e.stopPropagation();
     const img = pageImageAt(e.target, x, y, true); // 직접 골랐으니 작아도 받는다
     if (!img) { say('여기에는 고를 수 있는 사진이 없어요'); return; }
-    const chosen = attachedImages().find((i) => i.el === img);
+    const chosen = attachedImages().find((i) => i.src === imageSource(img));
     if (chosen) detachImage(chosen);
     say(chosen ? '' : attachImage(img));
   };
@@ -2324,17 +2337,30 @@ function startImagePick() {
   const onClick = (e) => pick(e, e.clientX, e.clientY);
   const onKey = (e) => { if (e.key === 'Escape') finish(); };
   const finish = () => openChat('ask'); // openChat이 stopPicking을 부른다. 고른 사진은 chatQuote에 있다
-  const bar = makeSelectionUi('button', '', finish);
-  bar.id = IMAGE_PICK_ID;
+  const bar = makeSelectionUi('button', 'lm-pick-done', finish);
+  const pause = makeSelectionUi('button', 'lm-pick-pause', () => {
+    paused = !paused;
+    withoutObserving(() => {
+      pause.textContent = paused ? '이어서 고르기' : '잠시 멈춤';
+      panel.classList.toggle('lm-paused', paused);
+    });
+    say('');
+  });
+  pause.textContent = '잠시 멈춤';
+  const panel = chatEl('div', 'lm-selection-ui');
+  panel.id = IMAGE_PICK_ID;
+  panel.append(pause, bar);
+  const watch = setInterval(drawMarks, 300); // 슬라이드가 넘어가면 표시도 따라가게
   stopPicking = () => {
     stopPicking = null;
+    clearInterval(watch);
     document.removeEventListener('touchstart', onStart, true);
     document.removeEventListener('touchend', onEnd, true);
     document.removeEventListener('click', onClick, true);
     document.removeEventListener('keydown', onKey, true);
     document.removeEventListener('scroll', drawMarks, true);
     window.removeEventListener('resize', drawMarks);
-    withoutObserving(() => { bar.remove(); marks.remove(); });
+    withoutObserving(() => { panel.remove(); marks.remove(); });
   };
   document.addEventListener('touchstart', onStart, { capture: true, passive: true });
   document.addEventListener('touchend', onEnd, { capture: true, passive: false });
@@ -2342,7 +2368,7 @@ function startImagePick() {
   document.addEventListener('keydown', onKey, true);
   document.addEventListener('scroll', drawMarks, { capture: true, passive: true });
   window.addEventListener('resize', drawMarks);
-  withoutObserving(() => document.body.append(marks, bar));
+  withoutObserving(() => document.body.append(marks, panel));
   say('');
 }
 
