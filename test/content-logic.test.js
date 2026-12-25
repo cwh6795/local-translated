@@ -1109,7 +1109,7 @@ test('질문 창: 내려가는 애니메이션이 끝난 뒤에 숨기고, 그 �
   const on = new Set();
   let covered = '';
   const panel = {
-    hidden: false, style: { getPropertyValue: () => covered },
+    hidden: false, style: { getPropertyValue: () => covered, removeProperty() {} },
     classList: {
       add: (c) => on.add(c), remove: (...cs) => cs.forEach((c) => on.delete(c)), contains: (c) => on.has(c),
       toggle: (c, value) => (value ? on.add(c) : on.delete(c)),
@@ -1133,6 +1133,31 @@ test('질문 창: 내려가는 애니메이션이 끝난 뒤에 숨기고, 그 �
   covered = '336px';
   show(false);
   assert.ok(on.has('still'), '키보드가 떠 있으면 미끄러지지 않고 흐려진다');
+});
+
+test('질문 창: 윗부분을 충분히 끌어내리거나 빠르게 튕기면 닫고, 아니면 제자리로 돌린다', () => {
+  const run = (moves, type = 'pointerup', up = {}) => {
+    const on = {};
+    const head = { addEventListener: (name, fn) => { on[name] = fn; }, setPointerCapture() {} };
+    const panel = { style: { getPropertyValue: () => '', setProperty() {} } };
+    let closed = false;
+    const { setupChatDrag } = load(['setupChatDrag'], { chatOpen: true, closeChat: () => { closed = true; } });
+    setupChatDrag(head, panel);
+    on.pointerdown({ isPrimary: true, button: 0, clientX: 0, clientY: 0, timeStamp: 0 });
+    let last;
+    moves.forEach(([x, y, at]) => { last = { clientX: x, clientY: y, timeStamp: at, pointerId: 1 }; on.pointermove(last); });
+    on[type]({ ...last, ...up, type });
+    let blocked = false;
+    on.click({ detail: 1, stopPropagation() {}, preventDefault: () => { blocked = true; } });
+    return [closed, panel.style.transform, blocked].join();
+  };
+  assert.strictEqual(run([[0, 60, 200], [0, 130, 600]]), 'true,translateY(130px),true', '충분히 내림');
+  assert.strictEqual(run([[0, 20, 20], [0, 50, 40]]), 'true,translateY(50px),true', '빠르게 튕김');
+  assert.strictEqual(run([[0, 30, 200], [0, 50, 600]]), 'false,none,true', '조금만 내림');
+  assert.strictEqual(run([[0, 3, 20]], 'pointerup', { clientY: 200, timeStamp: 600 }), 'true,translateY(200px),true', '중간 움직임이 빠져도 뗀 자리로 판단');
+  assert.strictEqual(run([[0, 60, 200], [0, 130, 600]], 'pointercancel'), 'false,none,true');
+  assert.strictEqual(run([[40, 10, 100], [90, 150, 300]]), 'false,,false', '옆으로 밀기는 무시');
+  assert.strictEqual(run([[2, 3, 50]]), 'false,,false', '그냥 누르면 버튼이 눌린다');
 });
 
 test('자동 번역 진행률: 적용된 만큼 차고, 끝나면 내리되 수동 번역의 표시는 건드리지 않는다', () => {

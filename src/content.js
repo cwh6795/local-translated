@@ -2493,6 +2493,7 @@ function buildChatUi() {
   });
   const close = chatButton('text', '내리기', closeChat);
   head.append(ui.listButton, ui.title, ui.remove, close);
+  setupChatDrag(head, ui.panel);
 
   ui.body = chatEl('div', 'body');
   ui.quote = chatEl('div', 'quote-bar');
@@ -2557,8 +2558,12 @@ function chatIcon() {
 const CHAT_CLOSE_MS = 200; // .panel.closing의 시간과 같게
 function showChatPanel() {
   const { panel } = chatUi;
-  if (chatOpen) {
+  const reset = () => {
     panel.classList.remove('closing', 'still');
+    for (const name of ['transform', 'transition', '--away']) panel.style.removeProperty(name); // 끌어내린 자리
+  };
+  if (chatOpen) {
+    if (panel.hidden || panel.classList.contains('closing')) reset();
     panel.hidden = false;
     return;
   }
@@ -2568,10 +2573,62 @@ function showChatPanel() {
   panel.classList.add('closing');
   setTimeout(() => {
     if (chatOpen) return;
-    panel.classList.remove('closing', 'still');
+    reset();
     panel.hidden = true;
     renderChatLauncher();
   }, CHAT_CLOSE_MS);
+}
+
+// 창 윗부분을 잡고 아래로 끌면 내린다. 조금만 끌면 제자리로 돌아온다
+function setupChatDrag(head, panel) {
+  let drag = null;
+  let dragged = false;
+  head.addEventListener('pointerdown', (e) => {
+    dragged = false;
+    drag = e.isPrimary && e.button === 0 ? { x: e.clientX, y: e.clientY, down: 0, at: e.timeStamp, speed: 0 } : null;
+  });
+  const move = (e) => {
+    if (!drag) return;
+    const down = e.clientY - drag.y;
+    if (dragged && down === drag.down) return;
+    if (!dragged) {
+      if (Math.hypot(e.clientX - drag.x, down) < 8) return;
+      if (down < Math.abs(e.clientX - drag.x)) { drag = null; return; } // 옆이나 위로 움직였다
+      dragged = true;
+      head.setPointerCapture(e.pointerId);
+      panel.style.transition = 'none';
+    }
+    drag.speed = (down - drag.down) / Math.max(1, e.timeStamp - drag.at);
+    drag.at = e.timeStamp;
+    drag.down = down;
+    panel.style.transform = `translateY(${Math.max(0, down)}px)`;
+  };
+  head.addEventListener('pointermove', move);
+  const end = (e) => {
+    if (e.type === 'pointerup') move(e); // 기기가 바쁘면 중간 움직임이 빠진다 — 손을 뗀 자리까지 본다
+    if (!drag) return;
+    const { down, speed, at } = drag;
+    drag = null;
+    if (!dragged) return;
+    const flicked = speed > 0.5 && down > 24 && e.timeStamp - at < 80;
+    if (e.type === 'pointerup' && chatOpen && (down > 110 || flicked)) {
+      // 끌어내린 자리에서 이어서 내려간다. 키보드가 떠 있으면 그 자리에서 흐려진다 (showChatPanel)
+      const covered = parseInt(panel.style.getPropertyValue('--covered'), 10) > 0;
+      panel.style.setProperty('--away', covered ? `translateY(${down}px)` : 'translateY(100%)');
+      closeChat();
+      return;
+    }
+    panel.style.transition = 'transform .2s ease';
+    panel.style.transform = 'none';
+  };
+  head.addEventListener('pointerup', end);
+  head.addEventListener('pointercancel', end);
+  // 버튼 위에서 끌기 시작했으면 손을 뗄 때 눌리지 않게
+  head.addEventListener('click', (e) => {
+    if (!dragged || e.detail === 0) return; // detail 0은 키보드로 누른 것
+    e.stopPropagation();
+    e.preventDefault();
+  }, true);
 }
 
 function renderChatLauncher() {
@@ -2754,7 +2811,8 @@ button { border: 0; background: none; cursor: pointer; }
 .panel.closing { animation: panel-out .2s ease-in forwards; pointer-events: none; }
 @keyframes panel-in { from { opacity: var(--fade); transform: var(--away); } }
 @keyframes panel-out { to { opacity: var(--fade); transform: var(--away); } }
-.head { display: flex; align-items: center; gap: 4px; padding: 8px; border-bottom: 1px solid var(--line); }
+.head { position: relative; display: flex; align-items: center; gap: 4px; padding: 8px; border-bottom: 1px solid var(--line); user-select: none; -webkit-user-select: none; }
+.head, .head * { touch-action: none; } /* 끌어내리는 동안 페이지가 스크롤되지 않게 */
 .title { flex: 1; min-width: 0; padding: 0 6px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .text { flex: none; padding: 5px 8px; border-radius: 7px; color: var(--dim); font-size: 13px; white-space: nowrap; }
 .text:hover { background: var(--soft); }
@@ -2828,6 +2886,8 @@ textarea:focus { outline: 2px solid var(--accent); }
   .launcher { height: 44px; border-radius: 22px; font-size: 15px; }
   .launcher.icon { width: 44px; height: 44px; padding: 11px; }
   .text { padding: 11px 10px; font-size: 15px; }
+  .head { padding-top: 14px; }
+  .head::before { content: ''; position: absolute; top: 6px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--dim); opacity: .5; }
   .answer, .question { font-size: 16px; }
   .presets { max-height: 104px; }
   .preset { padding: 9px 14px; border-radius: 20px; font-size: 15px; }
