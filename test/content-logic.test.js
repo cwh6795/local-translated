@@ -588,6 +588,9 @@ test('renderProgress: 진행률을 막대 너비로 그리고 범위 밖은 자�
   progressState.visible = false;
   renderProgress();
   assert.ok(!el._classes.has('lm-visible'), 'hide 후에는 숨겨져야 함');
+  assert.ok(!el._classes.has('lm-waiting'));
+  const waiting = (percent, visible) => { Object.assign(progressState, { percent, visible }); renderProgress(); return el._classes.has('lm-waiting'); };
+  assert.strictEqual([waiting(0, true), waiting(1, true), waiting(0, false)].join(), 'true,false,false', '첫 번역 전에만 흐른다');
   assert.strictEqual([-20, 180, undefined].map(clampPercent).join(), '0,100,0');
 });
 

@@ -136,7 +136,10 @@ function renderProgress() {
   if (!el) return;
   el.classList.toggle('lm-visible', progressState.visible);
   el.title = progressState.text || '';
-  el.querySelector('.lm-bar').style.width = `${clampPercent(progressState.percent)}%`;
+  const percent = clampPercent(progressState.percent);
+  // 0%면 막대 길이가 0이라 아무것도 안 보인다 — 첫 번역이 나올 때까지는 짧은 조각이 오간다
+  el.classList.toggle('lm-waiting', progressState.visible && percent === 0);
+  el.querySelector('.lm-bar').style.width = `${percent}%`;
 }
 
 function hideProgressBar() {

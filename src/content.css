@@ -54,6 +54,30 @@
   transition: width 0.3s ease;
 }
 
+/* 첫 번역이 나오기 전(0%) — 얼마나 걸릴지 모르므로 길이 대신 움직임으로 알린다 */
+#lm-translate-progress.lm-waiting .lm-bar {
+  width: 28% !important; /* content.js가 인라인으로 쓰는 너비보다 우선 */
+  border-radius: 2px;
+  animation: lm-flow 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes lm-flow {
+  from { transform: translateX(0); }
+  to { transform: translateX(257%); } /* 오른쪽 끝: (100 - 28) / 28 */
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #lm-translate-progress.lm-waiting .lm-bar {
+    width: 100% !important;
+    animation-name: lm-breathe;
+  }
+}
+
+@keyframes lm-breathe {
+  from { opacity: 0.25; }
+  to { opacity: 0.7; }
+}
+
 /* 알려주는 메시지(이 안내, #lm-selection-toast, 설정 화면의 .save-toast)는 모양이 같다:
    진한 검정, 실패는 빨강, 모서리 22px, 14px 굵게, 아래 가운데. 하나를 바꾸면 셋 다 바꿀 것 */
 /* ── 단축키·페이지 버튼으로 실행했을 때의 안내 ──────────────────────── */

@@ -283,6 +283,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 페이지 맨 아래의 가로 막대다. `settings.progressStyle`은 `'bar'`(표시, 기본) / `'none'`(표시 안 함). 우하단 도넛(`'circle'`)은 버튼 테두리가 돌게 된 뒤 겹쳐 보여서 2026-12-25에 없앴고, 저장된 `'circle'`은 `normalizeSettings()`가 `'bar'`로 바꾼다. **버튼 = 작업 중이고 누르면 취소, 막대 = 얼마나 됐나**로 역할을 나눈다 — 버튼은 가만히 있으면 숨으므로 진행률을 버튼 테두리에 넣지 말 것. background는 이 값을 보지 않는다: `showProgress`/`setProgress`/`hideProgress`는 이 값과 무관하게 **항상** 나가고, 그릴지 말지는 content script가 정한다.
 
 - **표시와 세션 keepalive는 별개 관심사다.** `'none'`이어도 `showProgress`/`hideProgress` 케이스는 `startSessionKeepalive`/`stopSessionKeepalive`를 그대로 호출한다 — 여기서 두 관심사를 섞으면 **표시를 끈 사용자만** iOS에서 background가 유휴로 죽어 번역이 끊긴다. `showProgressBar`/`hideProgressBar`/`updateProgressBar` 어느 것도 keepalive를 만지지 않는 게 그 경계이고, 테스트가 문자열 수준으로 박제한다
+- **0%인 동안에는 짧은 조각이 좌우로 흐른다**(`lm-waiting`) — 글 모으기·고르기·문서 분석·첫 번역 대기가 모두 0%라, 버튼까지 숨으면 화면에 아무 표시가 없었다. '동작 줄이기'를 켠 기기에서는 움직이지 않고 막대가 옅어졌다 진해진다
 - 상태는 DOM이 아니라 `progressState = {percent, text, visible}`에 있다 — 번역 중에 껐다 켜면 요소를 새로 만들기 때문
 - content script는 페이지 수명 내내 살아있어 init의 1회 설정 로드로는 옵션 변경이 반영되지 않는다 → `setupSettingsSync()`가 `chrome.storage.onChanged`를 구독해 즉시 다시 그린다. (`maxSegmentChars`는 세션 시작 시점에 읽히므로 이 동기화 없이도 신선했지만, 표시기는 이미 화면에 있는 DOM이라 다르다)
 - **클래스 이름은 전부 `lm-` 접두사** (`lm-visible`/`lm-bar`, 컨테이너 id는 이미 `lm-translate-progress`). 여긴 그 페이지의 전역 CSS 네임스페이스라, `ring`·`bar` 같은 흔한 이름을 쓰면 사이트 CSS가 우리 요소를 그대로 때린다 — 실제로 어떤 사이트의 `.ring` 규칙이 SVG에 파란 배경을 칠해 옛 도넛 위에 파란 사각형이 떴다. `.visible`이 물렸다면 표시기가 통째로 안 보였을 것(원인 추적이 훨씬 어려운 증상). 테스트가 마크업·CSS 양쪽에서 접두사 없는 이름을 금지한다
