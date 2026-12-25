@@ -1069,6 +1069,9 @@ test('질문하기: 버튼 글자', () => {
   assert.strictEqual(chatLauncherLabel([chat('done', false, 'writing'), chat('waiting', false, 'thinking')], false), '생각 중…');
   assert.strictEqual(chatLauncherLabel([chat('waiting', false, ''), chat('waiting', false, 'writing')], false), '답변 중…');
   assert.strictEqual(chatLauncherLabel([chat('done', false)], false), '답변 완료');
+  assert.strictEqual(chatLauncherLabel([chat('error', false)], false), '답변 실패');
+  assert.strictEqual(chatLauncherLabel([chat('done', false), chat('error', false)], false), '답변 완료', '누르면 열리는 대화를 따른다');
+  assert.strictEqual(chatLauncherLabel([chat('error', true)], false), '대화');
   assert.strictEqual(chatLauncherLabel([chat('done', true)], false), '대화');
   assert.strictEqual(chatLauncherLabel([], true), '질문');
   assert.strictEqual(chatLauncherLabel([], false), '');
@@ -1124,7 +1127,7 @@ test('질문 버튼: 어디서나 아이콘이고 번역 버튼과 함께 숨으
       pageButtonHidden: true, chatLauncherCalled: false, lastLauncherLabel: '', callChatLauncher: () => {}, showChatPanel: () => {}, withoutObserving: (fn) => fn(), buildChatUi: () => ui,
     });
     renderChatLauncher();
-    return { ...on, state: ['thinking', 'writing', 'ready'].filter((c) => on[c]).join(), title: launcher.title };
+    return { ...on, state: ['thinking', 'writing', 'ready', 'unanswered'].filter((c) => on[c]).join(), title: launcher.title };
   };
   const idle = run(true, true);
   assert.strictEqual(idle.state, '');
@@ -1137,6 +1140,7 @@ test('질문 버튼: 어디서나 아이콘이고 번역 버튼과 함께 숨으
   assert.strictEqual(busy['aria-label'], '생각 중…', '화면을 읽어 주는 기능에는 글로');
   assert.strictEqual(run(true, true, 'waiting', 'writing').state, 'writing');
   assert.strictEqual(run(true, true, 'done').state, 'ready');
+  assert.strictEqual(run(true, true, 'error').state, 'unanswered');
   assert.ok(run(false, false).removed);
 });
 
@@ -1166,6 +1170,10 @@ test('질문 버튼: 숨어 있어도 답이 오면 한 번 나왔다가 같은 
   env.timer = null;
   render();
   assert.ok(env.on.away && !env.timer, '다시 그려도 또 나오지 않는다');
+  env.label = '생각 중…'; render();
+  env.label = '답변 실패'; render();
+  assert.ok(!env.on.away, '실패해도 나온다');
+  env.timer();
   env.label = '생각 중…'; render();
   env.label = '답변 완료'; env.hidden = true; render();
   assert.ok(!env.on.away && !env.timer, '다른 탭을 보는 동안에는 시간을 세지 않는다');

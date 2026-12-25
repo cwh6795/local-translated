@@ -2451,7 +2451,8 @@ function chatLauncherLabel(list, offerNew) {
   if (isChatBusy(list)) {
     return list.some((c) => c.turns.some((t) => t.state === 'waiting' && t.phase === 'writing')) ? '답변 중…' : '생각 중…';
   }
-  if (list.some((c) => c.turns.some((t) => !t.seen))) return '답변 완료';
+  const unread = list.find((c) => c.turns.some((t) => !t.seen)); // 버튼을 누르면 열리는 대화(pickChat)
+  if (unread) return unread.turns.filter((t) => !t.seen).pop().state === 'error' ? '답변 실패' : '답변 완료';
   if (list.length > 0) return '대화';
   return offerNew ? '질문' : '';
 }
@@ -2827,19 +2828,25 @@ function chatIcon() {
   return svgIcon('M6.5 4h11A3.5 3.5 0 0 1 21 7.5v6a3.5 3.5 0 0 1-3.5 3.5H12l-4.5 3.8V17h-1A3.5 3.5 0 0 1 3 13.5v-6A3.5 3.5 0 0 1 6.5 4z');
 }
 
-// 질문 버튼의 말풍선. 안쪽 그림은 다 넣어 두고 버튼의 클래스(thinking·writing·ready)로 하나만 보인다 —
+// 질문 버튼의 말풍선. 안쪽 그림은 다 넣어 두고 버튼의 클래스(thinking·writing·ready·unanswered)로 하나만 보인다 —
 // 다시 그릴 때마다 갈아끼우면 움직임이 처음부터 다시 시작한다
 function launcherIcon() {
   const svg = chatIcon();
-  for (const [name, d] of [
-    ['dot', 'M8 10.5h.01'], ['dot', 'M12 10.5h.01'], ['dot', 'M16 10.5h.01'],
-    ['line', 'M7.5 8.8h9'], ['line', 'M7.5 12.3h5.5'], ['check', 'M8.3 10.7l2.6 2.6 4.8-5'],
+  for (const [name, ...shapes] of [
+    ['dot', 'M8 10.5h.01', 'M12 10.5h.01', 'M16 10.5h.01'],
+    ['line', 'M7.5 8.8h9', 'M7.5 12.3h5.5'],
+    ['check', 'M8.3 10.7l2.6 2.6 4.8-5'],
+    ['bang', 'M12 7.2v4', 'M12 14h.01'],
   ]) {
-    const path = document.createElementNS(svg.namespaceURI, 'path');
-    path.setAttribute('class', name);
-    path.setAttribute('d', d);
-    path.setAttribute('pathLength', '1');
-    svg.append(path);
+    const group = document.createElementNS(svg.namespaceURI, 'g');
+    for (const d of shapes) {
+      const path = document.createElementNS(svg.namespaceURI, 'path');
+      path.setAttribute('class', name);
+      path.setAttribute('d', d);
+      path.setAttribute('pathLength', '1');
+      group.append(path);
+    }
+    svg.append(group);
   }
   return svg;
 }
@@ -2941,7 +2948,7 @@ function renderChatLauncher() {
   const hasPageButton = !!pageUi(PAGE_BUTTON_ID);
   const label = chatLauncherLabel(chatList, settings.chatButton !== false);
   const started = label === '답변 중…' && lastLauncherLabel === '생각 중…';
-  const finished = label === '답변 완료' && lastLauncherLabel !== label;
+  const finished = (label === '답변 완료' || label === '답변 실패') && lastLauncherLabel !== label;
   if ((started || finished) && !chatOpen) callChatLauncher();
   lastLauncherLabel = label;
   withoutObserving(() => {
@@ -2956,6 +2963,7 @@ function renderChatLauncher() {
     chatUi.launcher.classList.toggle('writing', label === '답변 중…');
     chatUi.launcher.classList.toggle('raised', hasPageButton); // 번역 버튼 위로
     chatUi.launcher.classList.toggle('ready', label === '답변 완료');
+    chatUi.launcher.classList.toggle('unanswered', label === '답변 실패');
     chatUi.launcher.classList.toggle('away', pageButtonHidden && !chatLauncherCalled);
     showChatPanel();
   });
@@ -3128,24 +3136,28 @@ button { border: 0; background: none; cursor: pointer; }
 .launcher {
   right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   width: 44px; height: 44px; padding: 11px; border-radius: 50%; background: #1c1c22; color: #fff; opacity: .8;
-  box-shadow: 0 2px 12px rgba(0,0,0,.28); transition: transform .35s ease, opacity .35s ease, bottom .35s ease;
+  box-shadow: 0 2px 12px rgba(0,0,0,.28); transition: transform .35s ease, opacity .35s ease, bottom .35s ease, background .3s ease;
 }
-.launcher:hover, .launcher:focus-visible, .launcher.thinking, .launcher.writing, .launcher.ready { opacity: 1; }
+.launcher:hover, .launcher:focus-visible, .launcher.thinking, .launcher.writing, .launcher.ready, .launcher.unanswered { opacity: 1; }
 .launcher svg { display: block; width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; pointer-events: none; }
-.dot, .line, .check { display: none; }
-.thinking .dot, .writing .line, .ready .check { display: inline; }
-.dot { stroke-width: 2.6; animation: dot 1.2s infinite; }
-.dot:nth-of-type(3) { animation-delay: .18s; }
-.dot:nth-of-type(4) { animation-delay: .36s; }
-.line { stroke-dasharray: 1; animation: write 1.8s infinite; }
-.line:nth-of-type(6) { animation-name: write-second; }
-.check { stroke-width: 2.2; }
-.away .dot, .away .line { animation: none; }
+.launcher g { opacity: 0; transform: scale(.6); transform-origin: 12px 10.5px; transition: opacity .22s ease, transform .28s ease-out; }
+.thinking g:has(.dot), .writing g:has(.line), .ready g:has(.check), .unanswered g:has(.bang) { opacity: 1; transform: none; }
+.dot { stroke-width: 2.6; animation: dot 1.2s infinite paused; }
+.dot:nth-of-type(2) { animation-delay: .18s; }
+.dot:nth-of-type(3) { animation-delay: .36s; }
+.line { stroke-dasharray: 1; animation: write 1.8s infinite paused; }
+.line:nth-of-type(2) { animation-name: write-second; }
+.thinking .dot, .writing .line { animation-play-state: running; }
+.check, .bang { stroke-width: 2.2; stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset 0s .22s; } /* 다 흐려진 뒤에 지운다 */
+.ready .check, .unanswered .bang { stroke-dashoffset: 0; transition: stroke-dashoffset .35s ease-out .12s; }
+.bang:nth-of-type(2) { stroke-width: 2.6; stroke-dasharray: none; }
+.away .dot, .away .line { animation-play-state: paused; }
 @keyframes dot { 0%, 60%, 100% { opacity: .3; } 30% { opacity: 1; } }
 @keyframes write { 0% { stroke-dashoffset: 1; } 35%, 100% { stroke-dashoffset: 0; } }
 @keyframes write-second { 0%, 35% { stroke-dashoffset: 1; } 65%, 100% { stroke-dashoffset: 0; } }
 .launcher.raised { bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
 .launcher.ready { background: #4338ca; }
+.launcher.unanswered { background: #a81c1c; }
 .launcher.away:not(:focus-visible) { transform: translateX(28px); opacity: 0; pointer-events: none; }
 .panel {
   --bg: #fff; --fg: #1c1c22; --soft: #f1f1f6; --line: #dcdce4; --dim: #666675; --accent: #4338ca; --bad: #b3261e;
@@ -3282,6 +3294,8 @@ textarea:focus { outline: 2px solid var(--accent); }
   .panel, .panel.closing { --away: none; --fade: 0; animation-duration: .12s; }
   .levels { transition: none; }
   .dot, .line { animation: none; }
+  .launcher g { transform: none; transition: opacity .22s ease; }
+  .ready .check, .unanswered .bang { transition: none; }
 }
 `;
 
