@@ -1532,6 +1532,26 @@ test('질문하기: 답에 섞인 <think>는 닫히기 전에도 보이지 않�
   assert.strictEqual(visibleAnswer('<think>음</think>\n답'), '답');
 });
 
+test('질문하기: 다이얼로 고른 생각 정도가 설정보다 먼저고, 토큰도 그만큼 더 준다', () => {
+  const run = (effort) => {
+    const seen = {};
+    const deps = {
+      settings: { reasoningEffort: 'low' }, loadSettings() {}, effectiveMaxConcurrent: () => 1,
+      llmSemaphore: { setLimit() {}, acquire: (cb) => cb(() => {}) }, Promise: function (go) { let got; go((v) => { got = v; }); return got; },
+      CHAT_IDLE_MS: 1, CHAT_THINK_TOKENS: { low: 4096, high: 16384 }, clearTimeout() {}, setTimeout() {},
+      readChatPage: () => '', modelInfo: () => ({ context: 32000 }), loadChatImages: () => ({}), publishChats() {},
+      chrome: {}, console, buildChatRequest: (c, t, p, ctx, tokens) => { seen.tokens = tokens; return { percent: 100 }; },
+      streamAnswer: (c, t, config) => { seen.effort = config.reasoningEffort; },
+    };
+    const body = extract('answerTurn').replace(/\bawait /g, '').replace(/\basync /g, '');
+    new Function(...Object.keys(deps), `${body}\nreturn answerTurn;`)(...Object.values(deps))({ tabId: 1 }, { state: 'waiting', effort }, {});
+    return `${seen.effort} ${seen.tokens}`;
+  };
+  assert.strictEqual(run('high'), 'high 16384');
+  assert.strictEqual(run('none'), 'none 0');
+  assert.strictEqual(run(undefined), 'low 4096', '예전에 저장된 질문');
+});
+
 const chatFns = () => load(['buildChatRequest', 'fitTokens', 'estimateTokens', 'tokenCost'], { CHAT_PAGE_MAX_TOKENS: 60000, CHAT_REPLY_TOKENS: 4096 });
 const chatTurn = (over) => ({ question: 'Q', quote: '', around: '', answer: '', state: 'done', ...over });
 

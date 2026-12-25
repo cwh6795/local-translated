@@ -1332,6 +1332,21 @@ test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는
   assert.strictEqual(sent.pop(), 'PICK');
 });
 
+test('생각 다이얼: 고른 값은 그 페이지에서만 쓰고, 다른 페이지에서는 설정을 따른다', () => {
+  const run = (chatEffort, settings) => load(['currentChatEffort'], { chatEffort, settings, chatPageUrl: () => '/a' }).currentChatEffort();
+  assert.strictEqual(run({ value: 'high', url: '/a' }, { reasoningEffort: 'low' }), 'high');
+  assert.strictEqual(run({ value: 'high', url: '/b' }, { reasoningEffort: 'low' }), 'low');
+  assert.strictEqual(run(null, {}), 'none');
+});
+
+test('생각 다이얼: 위로 끌면 깊어지고 끝에서 멈춘다', () => {
+  const { dialPosition } = load(['dialPosition'], { DIAL_STEP: 26 });
+  assert.strictEqual(dialPosition(0, -52, 4), 2);
+  assert.strictEqual(dialPosition(2, 26, 4), 1);
+  assert.strictEqual(Math.round(dialPosition(0, -999, 4)), 3);
+  assert.strictEqual(Math.round(dialPosition(3, 999, 4)), 0);
+});
+
 test('sendQuestion: 보내면 붙인 사진을 떼고, 실패하면 그대로 둔다', () => {
   let message;
   // 바깥 변수(chatQuote)가 바뀌는지 봐야 해서 load 대신 직접 평가한다
@@ -1340,6 +1355,7 @@ test('sendQuestion: 보내면 붙인 사진을 떼고, 실패하면 그대로 �
     const chatUi = { input: { value: '' }, hint: {}, body: {} };
     const growChatInput = () => {}, applyChats = () => {}, isTouchDevice = () => false;
     ${extract('sendQuestion')}
+    const currentChatEffort = () => 'high';
     sendQuestion('번역해줘');
     return chatQuote;`)((m) => { message = m; return { then: (done) => done(reply) }; });
   assert.strictEqual(run({ chatId: 'c', chats: [] }), null);

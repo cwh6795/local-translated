@@ -1943,6 +1943,7 @@ let chatList = [];        // background가 준 이 탭의 대화. 최근 것이 
 let chatOpen = false;
 let chatView = 'talk';    // 'talk' | 'list'
 let chatCurrent = null;   // 보고 있는 대화 id. null이면 지금 페이지에 대한 새 대화
+let chatEffort = null;    // 다이얼로 고른 생각 정도 { value, url }. 이 페이지에서만 쓰고 설정은 바꾸지 않는다
 let chatQuote = null;     // 질문에 붙일 인용 { text, around }
 let chatDrawn = '';       // 마지막으로 그린 내용 — 같으면 다시 그리지 않아 선택과 스크롤이 유지된다
 let chatDeleteArmed = null; // 확인을 기다리는 타이머
@@ -2313,7 +2314,7 @@ function sendQuestion(preset) {
   if (!question || chatSending) return;
   chatSending = true;
   const sent = chatQuote;
-  const message = { action: 'chat-ask', chatId: chatCurrent, question, quote: chatQuote ? chatQuote.text : '', around: chatQuote ? chatQuote.around : '', image: (chatQuote && chatQuote.image) || '' };
+  const message = { action: 'chat-ask', chatId: chatCurrent, question, quote: chatQuote ? chatQuote.text : '', around: chatQuote ? chatQuote.around : '', image: (chatQuote && chatQuote.image) || '', effort: currentChatEffort() };
   if (!chatCurrent) message.page = { url: chatPageUrl(), title: document.title.trim() || location.hostname, text: chatPageText() };
   sendToBackground(message).then((r) => {
     chatSending = false;
@@ -2571,7 +2572,8 @@ function buildChatUi() {
     if (e.isTrusted) sendQuestion();
   });
   ui.send = chatButton('send', '보내기', () => sendQuestion());
-  form.append(ui.input, ui.send);
+  ui.dial = buildEffortDial();
+  form.append(ui.dial.el, ui.input, ui.send);
   ui.hint = chatEl('div', 'hint');
   ui.presets = chatEl('div', 'presets');
   ui.panel.append(head, ui.body, ui.elsewhere, ui.quote, ui.presets, form, ui.hint);
@@ -2579,6 +2581,102 @@ function buildChatUi() {
   root.append(ui.launcher, ui.panel);
   ui.answers = new Map(); // turnId → 답을 그린 요소
   return ui;
+}
+
+// ── 생각 정도 다이얼 ──
+//
+// 번역은 빠르게, 질문은 깊게 쓰고 싶을 때를 위한 것. 위로 끌면 깊어진다.
+// 톡 치면 한 칸씩, 휠과 화살표 키로도 돌아간다
+
+const CHAT_EFFORTS = [['none', '끔'], ['low', '낮음'], ['medium', '중간'], ['high', '높음']];
+const DIAL_STEP = 26; // 한 칸을 넘기는 데 끄는 거리(px)
+
+function currentChatEffort() {
+  if (chatEffort && chatEffort.url === chatPageUrl()) return chatEffort.value;
+  return settings.reasoningEffort || 'none';
+}
+
+// 끄는 동안의 자리. 끝에서는 조금만 더 밀린다
+function dialPosition(from, dragged, count) {
+  return Math.max(-0.3, Math.min(count - 0.7, from - dragged / DIAL_STEP));
+}
+
+function buildEffortDial() {
+  const el = chatEl('div', 'dial');
+  el.tabIndex = 0;
+  el.title = '이 페이지의 질문에만 쓰는 생각 정도 — 위아래로 끌어서 바꾸기';
+  for (const [name, value] of [['role', 'slider'], ['aria-label', '생각 정도'], ['aria-valuemin', 0], ['aria-valuemax', CHAT_EFFORTS.length - 1]]) el.setAttribute(name, value);
+  const drum = chatEl('div', 'drum');
+  const rows = CHAT_EFFORTS.map(([, label]) => chatEl('span', 'level', label));
+  drum.append(chatEl('span', 'dial-name', '생각'), ...rows);
+  el.append(drum);
+
+  let level = 0;
+  let drag = null;
+  let wheel = 0;
+  let foldTimer = null;
+  const turn = (position) => rows.forEach((row, i) => {
+    const away = i - position;
+    row.style.transform = `translateY(${away * 24}px) rotateX(${away * -38}deg)`;
+    row.style.opacity = Math.max(0, 1 - Math.abs(away) * 0.55);
+  });
+  const show = (value) => {
+    if (drag) return;
+    level = Math.max(0, CHAT_EFFORTS.findIndex(([v]) => v === value));
+    turn(level);
+    el.setAttribute('aria-valuenow', level);
+    el.setAttribute('aria-valuetext', CHAT_EFFORTS[level][1]);
+    el.classList.toggle('changed', value !== (settings.reasoningEffort || 'none'));
+  };
+  const unfold = () => { clearTimeout(foldTimer); el.classList.add('turning'); };
+  const pick = (next) => {
+    chatEffort = { value: CHAT_EFFORTS[next][0], url: chatPageUrl() };
+    show(chatEffort.value);
+    unfold();
+    foldTimer = setTimeout(() => el.classList.remove('turning'), 700); // 무엇이 골라졌는지 보고 나서 접힌다
+  };
+  const nudge = (by) => pick(Math.max(0, Math.min(CHAT_EFFORTS.length - 1, level + by)));
+
+  el.addEventListener('mousedown', (e) => e.preventDefault()); // 쓰던 입력칸의 커서를 뺏지 않는다
+  el.addEventListener('pointerdown', (e) => {
+    if (!e.isTrusted || !e.isPrimary || e.button !== 0) return;
+    drag = { y: e.clientY, from: level, position: level, moved: false };
+    el.setPointerCapture(e.pointerId);
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const dragged = e.clientY - drag.y;
+    if (!drag.moved && Math.abs(dragged) < 4) return;
+    drag.moved = true;
+    unfold();
+    el.classList.add('held');
+    drag.position = dialPosition(drag.from, dragged, CHAT_EFFORTS.length);
+    turn(drag.position);
+  });
+  const end = (e) => {
+    if (!drag) return;
+    const { moved, position } = drag;
+    drag = null;
+    el.classList.remove('held');
+    if (moved) pick(Math.max(0, Math.min(CHAT_EFFORTS.length - 1, Math.round(position))));
+    else if (e.type === 'pointerup') pick((level + 1) % CHAT_EFFORTS.length);
+  };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+  el.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    wheel += e.deltaY;
+    if (Math.abs(wheel) < DIAL_STEP) return;
+    nudge(Math.sign(wheel));
+    wheel = 0;
+  }, { passive: false });
+  el.addEventListener('keydown', (e) => {
+    const by = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[e.key];
+    if (!by || !e.isTrusted) return;
+    e.preventDefault();
+    nudge(by);
+  });
+  return { el, show };
 }
 
 function growChatInput() {
@@ -2743,6 +2841,7 @@ function renderChat() {
   if (image && chatUi.quoteImage.src !== image) chatUi.quoteImage.src = image;
   chatUi.input.placeholder = image ? '사진에 대해 물어보세요' : chatQuote ? '선택한 글에 대해 물어보세요' : (elsewhere ? '이전 페이지에 대해 이어서 묻기' : '이 페이지에 대해 물어보세요');
   chatUi.hint.textContent = '';
+  chatUi.dial.show(currentChatEffort());
   renderChatPresets();
   fitChatToKeyboard();
 
@@ -2810,7 +2909,7 @@ function chatTurn(turn) {
   const answer = chatEl('div', 'answer');
   const foot = chatEl('div', 'foot');
   el.append(question, answer, foot);
-  const act = (action) => () => sendToBackground({ action, chatId: chatCurrent, turnId: turn.id }).then((r) => { if (r) applyChats(r.chats); });
+  const act = (action) => () => sendToBackground({ action, chatId: chatCurrent, turnId: turn.id, effort: currentChatEffort() }).then((r) => { if (r) applyChats(r.chats); });
   if (turn.state === 'waiting') foot.append(chatEl('span', 'phase'), chatButton('text', '중지', act('chat-stop')));
   else {
     const note = turn.state === 'error' ? `답하지 못했어요. ${turn.note}` : (turn.state === 'stopped' ? '중지했어요.' : turn.note);
@@ -2947,6 +3046,20 @@ textarea {
   border-radius: 10px; background: var(--bg); line-height: 20px; outline-offset: -1px;
 }
 textarea:focus { outline: 2px solid var(--accent); }
+.dial {
+  position: relative; flex: none; width: 46px; height: 38px; cursor: ns-resize; touch-action: none;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; border-radius: 10px;
+}
+.dial:focus-visible { outline: 2px solid var(--accent); }
+.drum {
+  position: absolute; z-index: 1; left: 0; right: 0; bottom: 0; height: 100%; overflow: hidden; perspective: 160px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--bg); transition: height .16s ease, box-shadow .16s ease;
+}
+.turning .drum { height: 104px; box-shadow: 0 4px 18px rgba(0,0,0,.22); }
+.dial-name { position: absolute; z-index: 1; top: 0; left: 0; right: 0; padding-top: 4px; background: var(--bg); color: var(--dim); font-size: 10px; line-height: 12px; text-align: center; }
+.level { position: absolute; top: calc(50% - 5px); left: 0; right: 0; font-size: 13px; font-weight: 600; line-height: 20px; text-align: center; transition: transform .2s ease, opacity .2s ease; }
+.held .level { transition: none; }
+.changed .level { color: var(--accent); }
 .send { flex: none; height: 38px; padding: 0 14px; border-radius: 10px; background: #4338ca; color: #fff; font-weight: 600; }
 .hint { min-height: 12px; padding: 2px 14px; color: var(--bad); font-size: 13px; }
 @media (prefers-color-scheme: dark) {
@@ -2962,6 +3075,9 @@ textarea:focus { outline: 2px solid var(--accent); }
   .presets { max-height: 104px; }
   .preset { padding: 9px 14px; border-radius: 20px; font-size: 15px; }
   textarea { font-size: 16px; height: 44px; padding: 11px 12px; }
+  .dial { width: 48px; height: 44px; }
+  .dial-name { padding-top: 5px; }
+  .level { font-size: 14px; }
   .send { height: 44px; font-size: 16px; }
 }
 @media (pointer: coarse) and (max-width: 600px) {
@@ -2976,6 +3092,7 @@ textarea:focus { outline: 2px solid var(--accent); }
 }
 @media (prefers-reduced-motion: reduce) {
   .panel, .panel.closing { --away: none; --fade: 0; animation-duration: .12s; }
+  .drum, .level { transition: none; }
 }
 `;
 

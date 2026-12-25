@@ -1768,6 +1768,7 @@ const CHATS_KEY = 'chats';             // { "<chatId>": chat }
 const CHAT_PAGE_PREFIX = 'chatPage:';  // 페이지 본문은 커서 대화마다 따로 저장
 const CHAT_MAX = 20;                   // iOS는 닫힌 탭을 알려주지 않을 수 있어 개수로도 제한한다
 const CHAT_REPLY_TOKENS = 4096;
+const CHAT_THINK_TOKENS = { low: 4096, medium: 8192, high: 16384 }; // 생각에 쓰라고 더 주는 몫
 const CHAT_PAGE_MAX_TOKENS = 60000;    // 모델이 더 읽을 수 있어도 로컬에서는 너무 오래 걸린다
 const CHAT_UNKNOWN_CONTEXT = 16000;    // 서버가 한도를 알려주지 않을 때
 const CHAT_IDLE_MS = 600000;
@@ -1844,7 +1845,7 @@ async function handleChatMessage(message, tab) {
     const target = mine || createChat(message.page, tab, message.at);
     target.turns.push({
       id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      question: message.question, quote: message.quote || '', around: message.around || '', image: message.image || '',
+      question: message.question, quote: message.quote || '', around: message.around || '', image: message.image || '', effort: message.effort || '',
       answer: '', state: 'waiting', phase: '', note: '', seen: false,
     });
     target.updatedAt = Date.now();
@@ -1856,7 +1857,7 @@ async function handleChatMessage(message, tab) {
   if (message.action === 'chat-stop' && mine) stopTurn(mine, message.turnId);
   if (message.action === 'chat-retry' && mine) {
     const turn = mine.turns.find((t) => t.id === message.turnId);
-    if (turn && turn.state !== 'waiting') Object.assign(turn, { state: 'waiting', phase: '', answer: '', note: '', seen: false });
+    if (turn && turn.state !== 'waiting') Object.assign(turn, { effort: message.effort || turn.effort, state: 'waiting', phase: '', answer: '', note: '', seen: false });
     saveChats();
   }
   if (message.action === 'chat-seen' && mine) {
@@ -1967,7 +1968,7 @@ async function runChat(chat) {
 
 async function answerTurn(chat, turn, controller) {
   await loadSettings();
-  const config = { ...settings };
+  const config = { ...settings, reasoningEffort: turn.effort || settings.reasoningEffort }; // 질문 창의 다이얼이 우선
   llmSemaphore.setLimit(effectiveMaxConcurrent(config));
   const release = await new Promise((resolve) => llmSemaphore.acquire(resolve, true));
   let timer = null;
@@ -1986,7 +1987,7 @@ async function answerTurn(chat, turn, controller) {
     touch();
     const images = await loadChatImages(chat, turn, controller.signal);
     for (let attempt = 0; ; attempt++) {
-      const request = buildChatRequest(chat, turn, pageText, context, prepReasoningTokens(config), images);
+      const request = buildChatRequest(chat, turn, pageText, context, CHAT_THINK_TOKENS[config.reasoningEffort] || 0, images);
       turn.note = request.percent < 100 ? `글이 길어 앞부분 ${request.percent}%만 읽고 답했어요.` : '';
       turn.phase = 'reading';
       publishChats(chat.tabId);
@@ -2241,7 +2242,7 @@ async function streamAnswer(chat, turn, config, request, controller, touch) {
       }).catch(() => {});
     }
   }
-  if (!turn.answer) throw new Error(cut ? '모델이 생각만 하다가 답을 쓰지 못했습니다. 설정에서 추론 강도를 낮춰 보세요.' : '모델이 답을 돌려주지 않았습니다.');
+  if (!turn.answer) throw new Error(cut ? '모델이 생각만 하다가 답을 쓰지 못했습니다. 왼쪽 아래 다이얼로 생각을 낮춰서 다시 물어보세요.' : '모델이 답을 돌려주지 않았습니다.');
   if (cut) turn.note = `${turn.note} 답이 길어 중간에 끊겼어요.`.trim();
 }
 
