@@ -2589,81 +2589,82 @@ function buildChatUi() {
 
 // ── 생각 정도 다이얼 ──
 //
-// 번역은 빠르게, 질문은 깊게 쓰고 싶을 때를 위한 것. max가 맨 위, off가 맨 아래이고
-// 드럼이 손가락을 따라 돌므로 아래로 끌면 깊어진다.
-// 톡 치면 한 칸씩, 휠과 화살표 키로도 돌아간다
+// 번역은 빠르게, 질문은 깊게 쓰고 싶을 때를 위한 것. 누른 채 위로 밀면 펼쳐진 목록에서 골라진다.
+// 화면 맨 아래에 있어 아래로는 끌 자리가 없으므로 목록은 위로 펼친다. 톡 치면 한 칸씩, 휠과 화살표 키로도 바뀐다
 
 const CHAT_EFFORTS = [['none', 'off'], ['low', 'low'], ['medium', 'medium'], ['high', 'high'], ['xhigh', 'xhigh'], ['max', 'max']];
-const DIAL_STEP = 20; // 한 칸을 넘기는 데 끄는 거리(px)
+const DIAL_STEP = 22; // 목록 한 줄의 높이(px) — CSS의 .level과 같게
+const DIAL_FINGER = 24; // 고르는 줄이 손가락에 가리지 않게 이만큼 위를 가리킨다
 
 function currentChatEffort() {
   return chatEffort || settings.reasoningEffort || 'none';
 }
 
-// 끄는 동안의 자리. 끝에서는 조금만 더 밀린다
-function dialPosition(from, dragged, count) {
-  return Math.max(-0.3, Math.min(count - 0.7, from + dragged / DIAL_STEP));
+// 목록의 아래 끝에서 몇 번째 줄인지. 목록보다 아래(아직 다이얼 위)면 -1
+function dialLevelAt(y, bottom, count) {
+  if (y > bottom + 6) return -1;
+  return Math.max(0, Math.min(count - 1, Math.floor((bottom - y) / DIAL_STEP)));
 }
 
 function buildEffortDial() {
   const el = chatEl('div', 'dial');
   el.tabIndex = 0;
-  el.title = '질문에만 쓰는 effort(생각하는 정도) — 위아래로 끌어서 바꾸기';
+  el.title = '질문에만 쓰는 effort(생각하는 정도) — 누른 채 위로 밀어서 고르기';
   for (const [name, value] of [['role', 'slider'], ['aria-label', '생각 정도'], ['aria-valuemin', 0], ['aria-valuemax', CHAT_EFFORTS.length - 1]]) el.setAttribute(name, value);
-  const drum = chatEl('div', 'drum');
+  const current = chatEl('span', 'dial-value');
+  const list = chatEl('div', 'levels');
   const rows = CHAT_EFFORTS.map(([, label]) => chatEl('span', 'level', label));
-  drum.append(chatEl('span', 'dial-name', 'effort'), ...rows);
-  el.append(drum);
+  list.append(...rows.slice().reverse()); // 깊은 단계가 위
+  el.append(chatEl('span', 'dial-name', 'effort'), current, list);
 
   let level = 0;
   let drag = null;
   let wheel = 0;
   let foldTimer = null;
-  const turn = (position) => rows.forEach((row, i) => {
-    const away = position - i; // 깊은 단계가 위
-    row.style.transform = `translateY(${away * 24}px) rotateX(${away * -38}deg)`;
-    row.style.opacity = Math.max(0, 1 - Math.abs(away) * 0.55);
-  });
+  const mark = (at) => {
+    current.textContent = CHAT_EFFORTS[at][1];
+    rows.forEach((row, i) => row.classList.toggle('on', i === at));
+  };
   const show = (value) => {
     if (drag) return;
     level = Math.max(0, CHAT_EFFORTS.findIndex(([v]) => v === value));
-    turn(level);
+    mark(level);
     el.setAttribute('aria-valuenow', level);
     el.setAttribute('aria-valuetext', CHAT_EFFORTS[level][1]);
   };
-  const unfold = () => { clearTimeout(foldTimer); el.classList.add('turning'); };
+  const unfold = () => { clearTimeout(foldTimer); el.classList.add('open'); };
+  const fold = () => { foldTimer = setTimeout(() => el.classList.remove('open'), 600); }; // 무엇이 골라졌는지 보고 나서 접힌다
   const pick = (next) => {
     chatEffort = CHAT_EFFORTS[next][0];
     chrome.storage.local.set({ chatEffort }); // settings와 따로 둔다 — 설정 화면의 저장과 겹치지 않게
     show(chatEffort);
     unfold();
-    foldTimer = setTimeout(() => el.classList.remove('turning'), 700); // 무엇이 골라졌는지 보고 나서 접힌다
+    fold();
   };
   const nudge = (by) => pick(Math.max(0, Math.min(CHAT_EFFORTS.length - 1, level + by)));
 
   el.addEventListener('mousedown', (e) => e.preventDefault()); // 쓰던 입력칸의 커서를 뺏지 않는다
   el.addEventListener('pointerdown', (e) => {
     if (!e.isTrusted || !e.isPrimary || e.button !== 0) return;
-    drag = { y: e.clientY, from: level, position: level, moved: false };
+    drag = { y: e.clientY, at: level, moved: false };
     el.setPointerCapture(e.pointerId);
-  });
-  el.addEventListener('pointermove', (e) => {
-    if (!drag) return;
-    const dragged = e.clientY - drag.y;
-    if (!drag.moved && Math.abs(dragged) < 4) return;
-    drag.moved = true;
     unfold();
-    el.classList.add('held');
-    drag.position = dialPosition(drag.from, dragged, CHAT_EFFORTS.length);
-    turn(drag.position);
+  });
+  const rowAt = (y) => dialLevelAt(y, list.getBoundingClientRect().bottom - 4, rows.length); // 4: 목록의 안쪽 여백
+  el.addEventListener('pointermove', (e) => {
+    if (!drag || (!drag.moved && Math.abs(e.clientY - drag.y) < 4)) return;
+    drag.moved = true;
+    const at = rowAt(e.clientY - (e.pointerType === 'mouse' ? 0 : DIAL_FINGER));
+    drag.at = at < 0 ? level : at;
+    mark(drag.at);
   });
   const end = (e) => {
     if (!drag) return;
-    const { moved, position } = drag;
+    const { moved, at, y } = drag;
     drag = null;
-    el.classList.remove('held');
-    if (moved) pick(Math.max(0, Math.min(CHAT_EFFORTS.length - 1, Math.round(position))));
-    else if (e.type === 'pointerup') pick((level + 1) % CHAT_EFFORTS.length);
+    if (e.type !== 'pointerup') { mark(level); fold(); return; }
+    const tapped = rowAt(y); // 펼쳐진 목록의 줄을 바로 눌렀으면 그것, 다이얼을 눌렀으면 다음 단계
+    pick(moved ? at : tapped >= 0 ? tapped : (level + 1) % rows.length);
   };
   el.addEventListener('pointerup', end);
   el.addEventListener('pointercancel', end);
@@ -3055,18 +3056,21 @@ textarea {
 textarea::placeholder { white-space: nowrap; }
 textarea:focus { outline: 2px solid var(--accent); }
 .dial {
-  position: relative; flex: none; width: 56px; height: 38px; cursor: ns-resize; touch-action: none;
-  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; border-radius: 10px;
+  position: relative; flex: none; width: 56px; height: 38px; cursor: pointer; touch-action: none;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; border: 1px solid var(--line); border-radius: 10px;
 }
 .dial:focus-visible { outline: 2px solid var(--accent); }
-.drum {
-  position: absolute; z-index: 1; left: 0; right: 0; bottom: 0; height: 100%; overflow: hidden; perspective: 160px;
-  border: 1px solid var(--line); border-radius: 10px; background: var(--bg); transition: height .16s ease, box-shadow .16s ease;
+.dial-name, .dial-value { display: block; text-align: center; }
+.dial-name { padding-top: 4px; color: var(--dim); font-size: 10px; line-height: 12px; }
+.dial-value { font-size: 12.5px; font-weight: 600; line-height: 17px; }
+.levels {
+  position: absolute; z-index: 1; left: -1px; bottom: calc(100% + 6px); width: 72px; padding: 3px; border: 1px solid var(--line); border-radius: 11px;
+  background: var(--bg); box-shadow: 0 4px 18px rgba(0,0,0,.25); visibility: hidden; opacity: 0; transform: translateY(6px);
+  transition: opacity .14s ease, transform .14s ease, visibility .14s;
 }
-.turning .drum { height: 104px; box-shadow: 0 4px 18px rgba(0,0,0,.22); }
-.dial-name { position: absolute; z-index: 1; top: 0; left: 0; right: 0; padding-top: 4px; background: var(--bg); color: var(--dim); font-size: 10px; line-height: 12px; text-align: center; }
-.level { position: absolute; top: calc(50% - 5px); left: 0; right: 0; font-size: 12.5px; font-weight: 600; line-height: 20px; text-align: center; transition: transform .2s ease, opacity .2s ease; }
-.held .level { transition: none; }
+.open .levels { visibility: visible; opacity: 1; transform: none; }
+.level { display: block; height: 22px; border-radius: 8px; color: var(--dim); font-size: 13px; line-height: 22px; text-align: center; }
+.level.on { background: #4338ca; color: #fff; font-weight: 600; }
 .send { flex: none; height: 38px; padding: 0 14px; border-radius: 10px; background: #4338ca; color: #fff; font-weight: 600; }
 .hint { min-height: 12px; padding: 2px 14px; color: var(--bad); font-size: 13px; }
 @media (prefers-color-scheme: dark) {
@@ -3083,7 +3087,7 @@ textarea:focus { outline: 2px solid var(--accent); }
   .preset { padding: 9px 14px; border-radius: 20px; font-size: 15px; }
   textarea { font-size: 16px; height: 44px; padding: 11px 12px; }
   .dial { height: 44px; }
-  .dial-name { padding-top: 5px; }
+  .dial-name { padding-top: 6px; }
   .form { gap: 6px; padding: 0 12px; }
   .send { height: 44px; padding: 0 11px; font-size: 16px; }
 }
@@ -3099,7 +3103,7 @@ textarea:focus { outline: 2px solid var(--accent); }
 }
 @media (prefers-reduced-motion: reduce) {
   .panel, .panel.closing { --away: none; --fade: 0; animation-duration: .12s; }
-  .drum, .level { transition: none; }
+  .levels { transition: none; }
 }
 `;
 
