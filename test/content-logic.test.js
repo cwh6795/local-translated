@@ -1087,29 +1087,32 @@ test('질문하기: 줄 안의 서식을 읽고, 주소와 사진은 글로만 �
 });
 
 test('질문 버튼: 어디서나 아이콘이고 번역 버튼과 함께 숨으며, 끄면 없앤다', () => {
-  const run = (hasPageButton, chatButton, state) => {
+  const run = (hasPageButton, chatButton, state, phase) => {
     const on = {};
     const launcher = {
-      querySelector: () => null, replaceChildren: () => { launcher.textContent = 'ICON'; }, setAttribute() {},
+      setAttribute: (name, value) => { on[name] = value; },
       classList: { toggle: (name, value) => { on[name] = value; } },
     };
     const ui = { launcher, panel: { hidden: true }, host: { isConnected: true, remove: () => { on.removed = true; } } };
     const { renderChatLauncher } = load(['renderChatLauncher', 'shortcutText', 'chatLauncherLabel', 'isChatBusy'], {
       settings: { chatButton, shortcutChat: 'Alt+KeyX' }, PAGE_BUTTON_ID: 'b',
-      document: {}, pageUi: () => (hasPageButton ? {} : null), chatList: state ? [{ turns: [{ state }] }] : [], chatOpen: false, chatUi: ui,
-      pageButtonHidden: true, chatLauncherCalled: false, lastLauncherLabel: '', showChatPanel: () => {}, withoutObserving: (fn) => fn(), chatIcon: () => ({}), buildChatUi: () => ui,
+      document: {}, pageUi: () => (hasPageButton ? {} : null), chatList: state ? [{ turns: [{ state, phase }] }] : [], chatOpen: false, chatUi: ui,
+      pageButtonHidden: true, chatLauncherCalled: false, lastLauncherLabel: '', callChatLauncher: () => {}, showChatPanel: () => {}, withoutObserving: (fn) => fn(), buildChatUi: () => ui,
     });
     renderChatLauncher();
-    return { ...on, text: launcher.textContent, title: launcher.title };
+    return { ...on, state: ['thinking', 'writing', 'ready'].filter((c) => on[c]).join(), title: launcher.title };
   };
   const idle = run(true, true);
-  assert.strictEqual(idle.text, 'ICON');
+  assert.strictEqual(idle.state, '');
   assert.strictEqual(idle.title, '이 페이지에 질문하기 (⌥X)');
   assert.ok(idle.raised && idle.away);
   const alone = run(false, true);
-  assert.ok(alone.text === 'ICON' && !alone.raised, '한국어 페이지처럼 번역 버튼이 없어도 뜬다');
+  assert.ok(!alone.removed && !alone.raised, '한국어 페이지처럼 번역 버튼이 없어도 뜬다');
   const busy = run(true, true, 'waiting');
-  assert.ok(busy.text === '생각 중…' && busy.away && !busy.icon, '답을 기다리는 동안에도 함께 숨는다');
+  assert.ok(busy.state === 'thinking' && busy.away, '답을 기다리는 동안에도 함께 숨는다');
+  assert.strictEqual(busy['aria-label'], '생각 중…', '화면을 읽어 주는 기능에는 글로');
+  assert.strictEqual(run(true, true, 'waiting', 'writing').state, 'writing');
+  assert.strictEqual(run(true, true, 'done').state, 'ready');
   assert.ok(run(false, false).removed);
 });
 

@@ -517,17 +517,6 @@ body:has(> #lm-selection-toast) > #lm-translate-notice {
   background: #a81c1c;
 }
 
-/* 좁은 화면에서 번역 버튼이 없으면 질문 버튼('답변 중…')이 바로 옆까지 온다 */
-@media (max-width: 480px) {
-  body:has(> #lm-chat):not(:has(> #lm-translate-button)) > #lm-selection-toast {
-    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
-  }
-
-  body:has(> #lm-chat):has(> #lm-selection-toast):not(:has(> #lm-translate-button)) > #lm-translate-notice {
-    bottom: calc(120px + var(--lm-lift, 0px) + env(safe-area-inset-bottom, 0px));
-  }
-}
-
 /* 터치 기기에서 글을 선택하면 같은 자리에 '선택 번역'·'질문하기'가 뜬다 */
 @media (pointer: coarse) {
   body:has(> #lm-selection-button) > #lm-chat {

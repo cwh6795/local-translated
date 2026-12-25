@@ -2668,6 +2668,7 @@ function buildChatUi() {
   ui.presets = chatEl('div', 'presets');
   ui.panel.append(head, ui.body, ui.elsewhere, ui.quote, ui.presets, form, ui.hint);
   ui.panel.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.isComposing) closeChat(); });
+  ui.launcher.append(launcherIcon());
   root.append(ui.launcher, ui.panel);
   ui.answers = new Map(); // turnId → 답을 그린 요소
   return ui;
@@ -2797,6 +2798,23 @@ function chatIcon() {
   return svg;
 }
 
+// 질문 버튼의 말풍선. 안쪽 그림은 다 넣어 두고 버튼의 클래스(thinking·writing·ready)로 하나만 보인다 —
+// 다시 그릴 때마다 갈아끼우면 움직임이 처음부터 다시 시작한다
+function launcherIcon() {
+  const svg = chatIcon();
+  for (const [name, d] of [
+    ['dot', 'M8 10.5h.01'], ['dot', 'M12 10.5h.01'], ['dot', 'M16 10.5h.01'],
+    ['line', 'M7.5 8.8h9'], ['line', 'M7.5 12.3h5.5'], ['check', 'M8.3 10.7l2.6 2.6 4.8-5'],
+  ]) {
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('class', name);
+    path.setAttribute('d', d);
+    path.setAttribute('pathLength', '1');
+    svg.append(path);
+  }
+  return svg;
+}
+
 // 닫을 때는 내려가는 애니메이션이 끝난 뒤에 숨긴다. 열 때는 hidden이 풀리면 CSS가 알아서 돈다
 const CHAT_CLOSE_MS = 200; // .panel.closing의 시간과 같게
 function showChatPanel() {
@@ -2901,15 +2919,12 @@ function renderChatLauncher() {
     if (!label && !chatOpen && (!chatUi || chatUi.panel.hidden)) { if (chatUi) chatUi.host.remove(); return; }
     if (!chatUi) chatUi = buildChatUi();
     if (!chatUi.host.isConnected) document.body.appendChild(chatUi.host);
-    const idle = label === '질문' || label === '대화';
-    if (idle) {
-      if (!chatUi.launcher.querySelector('svg')) chatUi.launcher.replaceChildren(chatIcon());
-    } else chatUi.launcher.textContent = label;
     const name = label === '질문' ? '이 페이지에 질문하기' : label;
     chatUi.launcher.setAttribute('aria-label', name);
     chatUi.launcher.title = settings.shortcutChat ? `${name} (${shortcutText(settings.shortcutChat)})` : name;
     chatUi.launcher.hidden = chatOpen || !label;
-    chatUi.launcher.classList.toggle('icon', idle);
+    chatUi.launcher.classList.toggle('thinking', label === '생각 중…');
+    chatUi.launcher.classList.toggle('writing', label === '답변 중…');
     chatUi.launcher.classList.toggle('raised', hasPageButton); // 번역 버튼 위로
     chatUi.launcher.classList.toggle('ready', label === '답변 완료');
     chatUi.launcher.classList.toggle('away', pageButtonHidden && !chatLauncherCalled);
@@ -3083,12 +3098,23 @@ button { border: 0; background: none; cursor: pointer; }
 }
 .launcher {
   right: 16px; bottom: calc(16px + var(--lm-lift, 0px) + env(safe-area-inset-bottom, 0px));
-  height: 36px; padding: 0 16px; border-radius: 18px; background: #1c1c22; color: #fff; font-weight: 600;
+  width: 40px; height: 40px; padding: 9px; border-radius: 50%; background: #1c1c22; color: #fff; opacity: .8;
   box-shadow: 0 2px 12px rgba(0,0,0,.28); transition: transform .35s ease, opacity .35s ease, bottom .35s ease;
 }
-.launcher.icon { width: 40px; height: 40px; padding: 9px; border-radius: 50%; opacity: .8; }
-.launcher.icon:hover, .launcher.icon:focus-visible { opacity: 1; }
-.launcher svg { display: block; width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; pointer-events: none; }
+.launcher:hover, .launcher:focus-visible, .launcher.thinking, .launcher.writing, .launcher.ready { opacity: 1; }
+.launcher svg { display: block; width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; pointer-events: none; }
+.dot, .line, .check { display: none; }
+.thinking .dot, .writing .line, .ready .check { display: inline; }
+.dot { stroke-width: 2.6; animation: dot 1.2s infinite; }
+.dot:nth-of-type(3) { animation-delay: .18s; }
+.dot:nth-of-type(4) { animation-delay: .36s; }
+.line { stroke-dasharray: 1; animation: write 1.8s infinite; }
+.line:nth-of-type(6) { animation-name: write-second; }
+.check { stroke-width: 2.2; }
+.away .dot, .away .line { animation: none; }
+@keyframes dot { 0%, 60%, 100% { opacity: .3; } 30% { opacity: 1; } }
+@keyframes write { 0% { stroke-dashoffset: 1; } 35%, 100% { stroke-dashoffset: 0; } }
+@keyframes write-second { 0%, 35% { stroke-dashoffset: 1; } 65%, 100% { stroke-dashoffset: 0; } }
 .launcher.raised { bottom: calc(72px + var(--lm-lift, 0px) + env(safe-area-inset-bottom, 0px)); }
 .launcher.ready { background: #4338ca; }
 .launcher.away:not(:focus-visible) { transform: translateX(28px); opacity: 0; pointer-events: none; }
@@ -3201,8 +3227,7 @@ textarea:focus { outline: 2px solid var(--accent); }
   .panel { --bg: #1c1c22; --fg: #ececf1; --soft: #2c2c35; --line: #3b3b46; --dim: #a5a5b3; --accent: #a7a0ff; --bad: #ffb4ab; --bar: #2a2a33; --chip: #353252; --chip-on: #433f68; }
 }
 @media (pointer: coarse) {
-  .launcher { height: 44px; border-radius: 22px; font-size: 15px; }
-  .launcher.icon { width: 44px; height: 44px; padding: 11px; }
+  .launcher { width: 44px; height: 44px; padding: 11px; }
   .text { padding: 11px 10px; font-size: 15px; }
   .head { padding-top: 14px; }
   .head::before { content: ''; position: absolute; top: 6px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--dim); opacity: .5; }
@@ -3228,6 +3253,7 @@ textarea:focus { outline: 2px solid var(--accent); }
 @media (prefers-reduced-motion: reduce) {
   .panel, .panel.closing { --away: none; --fade: 0; animation-duration: .12s; }
   .levels { transition: none; }
+  .dot, .line { animation: none; }
 }
 `;
 
