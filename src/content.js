@@ -49,7 +49,7 @@ let settings = {
   model: 'qwen3:8b',
   sourceLang: 'auto',
   progressStyle: 'bar',
-  autoTranslate: false,
+  autoTranslate: true,
   shortcutTranslate: 'Alt+KeyA',
   shortcutToggle: 'Alt+KeyZ',
   shortcutChat: 'Alt+KeyX',
@@ -1432,7 +1432,7 @@ function settlePageButton() {
 
 // 버튼을 보여주고, 한동안 가만히 있으면 다시 숨긴다
 function pageButtonIdleSec() {
-  return settings.pageButtonIdleSec === undefined ? 2 : settings.pageButtonIdleSec;
+  return settings.pageButtonIdleSec === undefined ? 3 : settings.pageButtonIdleSec;
 }
 
 function wakePageButton() {
@@ -2941,7 +2941,7 @@ function callChatLauncher() {
     if (isPointingAtButtons()) { callChatLauncher(); return; }
     chatLauncherCalled = false;
     renderChatLauncher();
-  }, (pageButtonIdleSec() || 2) * 1000);
+  }, (pageButtonIdleSec() || 3) * 1000);
 }
 
 function renderChatLauncher() {

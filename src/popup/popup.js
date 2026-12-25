@@ -22,7 +22,7 @@ const DEFAULT_SETTINGS = {
   model: 'qwen3:8b',
   maxSegmentChars: 0,
   nodeFallback: true,
-  filterEnabled: true,       // LLM-based pre-filter for non-translatable units
+  filterEnabled: false,      // LLM-based pre-filter for non-translatable units
   contextEnabled: true,      // document-wide context block (metadata + LLM brief)
   maxConcurrentRequests: 1,  // 전역 동시 LLM 요청 수 (서버 병렬 설정과 맞출 것)
   sourceLang: 'auto',
@@ -32,12 +32,12 @@ const DEFAULT_SETTINGS = {
   reasoningEffort: 'none',   // 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   progressStyle: 'bar',      // 'bar' | 'none' — 페이지 하단 진행 막대 (content script가 소비)
   saveTranslations: true,    // 번역을 저장해 두고 같은 글에 다시 쓴다 (options에서 편집)
-  autoTranslate: false,      // 새로 나타난 글 자동 번역 (options에서 편집, content가 소비)
+  autoTranslate: true,       // 새로 나타난 글 자동 번역 (options에서 편집, content가 소비)
   shortcutTranslate: 'Alt+KeyA', // 번역/취소. 빈 문자열이면 끔
   shortcutToggle: 'Alt+KeyZ',    // 원문 ↔ 번역
   shortcutChat: 'Alt+KeyX',      // 질문하기
   pageButton: 'auto',           // 'auto'(외국어 페이지에만) | 'on' | 'off'
-  pageButtonIdleSec: 2,         // 가만히 있으면 버튼을 숨기기까지의 초. 0 = 숨기지 않음
+  pageButtonIdleSec: 3,         // 가만히 있으면 버튼을 숨기기까지의 초. 0 = 숨기지 않음
   selectionTranslate: true,  // 글을 선택하면 번역 버튼을 띄운다 (content가 소비)
   chatButton: true,          // 페이지 구석의 질문 버튼 (content가 소비)
   chatPresets: ['세 줄로 요약해줘', '쉽게 설명해줘', '핵심 용어를 설명해줘'], // 질문 창에 미리 두는 질문 (content가 소비)

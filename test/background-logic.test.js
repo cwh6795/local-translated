@@ -1014,7 +1014,7 @@ function runSessionWith(duringTranslate, { state = {}, stored = {}, units = [{ i
   const box = { state, messages: [], tabMessages: [], written: [], translated: [] };
   const sessions = new Map();
   const updateTranslationState = (mutate) => { box.state = mutate({ ...box.state }); };
-  const names = ['createSession', 'cancelSession', 'cleanupTab', 'entryStatus', 'reportError', 'restoreEntry', 'handleStartTranslate'];
+  const names = ['createSession', 'cancelSession', 'cleanupTab', 'entryStatus', 'reportError', 'restoreEntry', 'leftToTranslate', 'handleStartTranslate'];
   const injected = {
     sessions,
     updateTranslationState,
@@ -1024,7 +1024,8 @@ function runSessionWith(duringTranslate, { state = {}, stored = {}, units = [{ i
     console: { log() {}, error() {} },
     settings: {},
     loadSettings: () => {},
-    normalizeSettings: (s) => ({ ...s, ...stored, filterEnabled: false }),
+    normalizeSettings: (s) => ({ ...s, filterEnabled: false, ...stored }),
+    filterUnits: (units) => ({ filtered: units, skipped: [] }),
     llmSemaphore: { setLimit() {} },
     effectiveMaxConcurrent: () => 1,
     reportProgress: () => {},
@@ -1089,14 +1090,15 @@ test('부분 적용 후 사용자 취소: done과 undoable은 그대로 유지�
 test('저장된 번역: 같은 글은 모델 없이 채우고, 새 글만 번역해 저장한다', () => {
   const units = [{ id: 'a', text: 'Old' }, { id: 'b', text: 'New' }, { id: 'c', text: 'var x' }];
   const saved = [['Old', '옛글'], ['var x', null]];
-  const some = runSessionWith(() => {}, { units, saved });
+  const stored = { filterEnabled: true }; // '필요 없음' 판단(null)은 전처리를 켰을 때만 쓴다
+  const some = runSessionWith(() => {}, { units, saved, stored });
   assert.strictEqual(some.translated.join(), 'b');
   assert.strictEqual(JSON.stringify(some.written), '[{"text":"New","translated":"번역"}]');
   assert.strictEqual(some.state[7].saved, 1);
   assert.strictEqual(some.state[7].segments, 2);
   assert.ok(some.tabMessages.includes('saved-applied'));
 
-  const all = runSessionWith(() => {}, { units: [units[0], units[2]], saved });
+  const all = runSessionWith(() => {}, { units: [units[0], units[2]], saved, stored });
   assert.strictEqual(all.state[7].status, 'done');
   assert.ok(!all.checked && all.translated.length === 0, '전부 저장돼 있으면 서버가 꺼져 있어도 된다');
 
@@ -1180,7 +1182,7 @@ function runAutoTranslate(translate, { cancel = false, saved } = {}) {
       return translate(reps, onGroup, session, tabId);
     },
   };
-  const names = ['createSession', 'dedupeUnits', 'fanOutTranslations', 'reportProgress', 'handleAutoTranslate'];
+  const names = ['createSession', 'dedupeUnits', 'fanOutTranslations', 'reportProgress', 'leftToTranslate', 'handleAutoTranslate'];
   const body = names.map(extract).join('\n').replace(/\bawait /g, '').replace(/\basync /g, '')
     + '\nreturn { reportProgress, handleAutoTranslate };';
   const keys = Object.keys(injected);
@@ -1487,6 +1489,14 @@ test('배선: 짧은 글도 2분은 기다리고, 시간 초과를 알아볼 수
   const fn = extract('callChatCompletions');
   assert.ok(fn.includes('Math.min(600000, 120000 + totalChars * 500)'));
   assert.ok(fn.includes('lastError = isTimeout ?'));
+});
+
+test('leftToTranslate: 전처리를 끄면 예전의 "번역 필요 없음" 판단을 쓰지 않는다', () => {
+  const left = new Function(extract('leftToTranslate') + '\nreturn leftToTranslate;')();
+  const units = [{ id: 1, text: 'a' }, { id: 2, text: 'b' }, { id: 3, text: 'c' }];
+  const ids = (filterEnabled) => left(units, new Set([1]), new Map([['a', '가'], ['b', null]]), { filterEnabled }).map((u) => u.id).join();
+  assert.strictEqual(ids(true), '3');
+  assert.strictEqual(ids(false), '2,3');
 });
 
 test('배선: 번역을 쓰는 중에는 조각이 올 때마다 제한 시간을 다시 센다', () => {

@@ -30,17 +30,17 @@ const DEFAULT_SETTINGS = {
   reasoningEffort: 'none',
   maxSegmentChars: 0,
   nodeFallback: true,
-  filterEnabled: true,
+  filterEnabled: false,
   contextEnabled: true,
   maxConcurrentRequests: 1,
   progressStyle: 'bar',      // content script 전용 표시 설정 (background는 소비 안 함, 3파일 일치용)
   saveTranslations: true,    // 번역을 저장해 두고 같은 글에 다시 쓴다
-  autoTranslate: false,      // 번역을 마친 페이지에서 새로 나타난 글을 이어서 번역
+  autoTranslate: true,       // 번역을 마친 페이지에서 새로 나타난 글을 이어서 번역
   shortcutTranslate: 'Alt+KeyA', // 번역/취소. 빈 문자열이면 끔
   shortcutToggle: 'Alt+KeyZ',    // 원문 ↔ 번역
   shortcutChat: 'Alt+KeyX',      // 질문하기
   pageButton: 'auto',           // 'auto'(외국어 페이지에만) | 'on' | 'off'
-  pageButtonIdleSec: 2,         // 가만히 있으면 버튼을 숨기기까지의 초. 0 = 숨기지 않음
+  pageButtonIdleSec: 3,         // 가만히 있으면 버튼을 숨기기까지의 초. 0 = 숨기지 않음
   selectionTranslate: true,  // 글을 선택하면 번역 버튼을 띄운다 (content가 소비)
   chatButton: true,          // 페이지 구석의 질문 버튼 (content가 소비)
   chatPresets: ['세 줄로 요약해줘', '쉽게 설명해줘', '핵심 용어를 설명해줘'], // 질문 창에 미리 두는 질문 (content가 소비)
@@ -556,8 +556,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
         savedCount = applied.size;
         appliedCount += savedCount;
       }
-      // null = 전처리에서 번역할 필요가 없다고 판단했던 글
-      pending = units.filter((u) => !applied.has(u.id) && saved.get(u.text) !== null);
+      pending = leftToTranslate(units, applied, saved, mergedSettings);
       console.log(`[LM Translate Background] Saved translations: ${savedCount} applied, ${pending.length} left`);
     }
 
@@ -813,7 +812,7 @@ async function handleAutoTranslate(tabId, units) {
         const statuses = await chrome.tabs.sendMessage(tabId, { action: 'inject-units', results });
         for (const s of (statuses || [])) if (s.status === 'ok') applied.add(s.id);
       }
-      targets = units.filter((u) => !applied.has(u.id) && saved.get(u.text) !== null);
+      targets = leftToTranslate(units, applied, saved, autoSettings);
     }
     if (autoSettings.filterEnabled !== false && targets.length > 0) {
       const { filtered, skipped } = await filterUnits(targets, autoSettings, session, tabId);
@@ -937,6 +936,11 @@ async function readSaved({ db, host }, texts) {
   }
   writeSaved({ db, host }, old);
   return found;
+}
+
+// null = 전처리가 번역할 필요가 없다고 판단했던 글. 전처리를 끄면 그 판단도 쓰지 않는다
+function leftToTranslate(units, applied, saved, settings) {
+  return units.filter((u) => !applied.has(u.id) && (settings.filterEnabled === false || saved.get(u.text) !== null));
 }
 
 function writeSaved({ db, host }, entries) {

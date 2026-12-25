@@ -575,11 +575,11 @@ popup                                     options (넓은 화면)
   "reasoningEffort": "none",
   "maxSegmentChars": 0,
   "nodeFallback": true,
-  "filterEnabled": true,
+  "filterEnabled": false,
   "contextEnabled": true,
   "maxConcurrentRequests": 1,
   "progressStyle": "bar",
-  "autoTranslate": false,
+  "autoTranslate": true,
   "shortcutTranslate": "Alt+KeyA",
   "shortcutToggle": "Alt+KeyZ",
   "shortcutChat": "Alt+KeyX",
@@ -603,11 +603,11 @@ popup                                     options (넓은 화면)
 | `reasoningEffort` | `none` | reasoning 모델 설정 (`none`, `low`, `medium`, `high`) |
 | `maxSegmentChars` | 0 | 세그먼트당 최대 글자 수 (0 = 1500, 하한 300) |
 | `nodeFallback` | `true` | 마커 검증 실패 시 노드별 폴백 (false = 마커 벗긴 평문 주입) |
-| `filterEnabled` | `true` | 번역 전 LLM 전처리 — 비번역 단위(JS 코드·식별자 등) YES/NO 분류로 제거 |
+| `filterEnabled` | `false` | 번역 전 LLM 전처리 — 비번역 단위(JS 코드·식별자 등) YES/NO 분류로 제거 |
 | `contextEnabled` | `true` | 문맥 주입 — 문서 전역 컨텍스트(메타데이터+브리프)를 모든 요청에 주입 (fail-open) |
 | `maxConcurrentRequests` | `1` | 전역 동시 LLM 요청 수. `effectiveMaxConcurrent()`가 1~16 클램프. 1(기본) = FIFO 순차로 기존과 동등, 서버가 병렬 추론을 지원할 때만 올릴 것 |
 | `progressStyle` | `bar` | 페이지 하단 진행 막대 — `bar`(표시) / `none`(숨김). content.js만 소비하며, `none`이어도 세션 keepalive는 그대로 동작 |
-| `autoTranslate` | `false` | 번역한 페이지에서 새로 나타난 글을 화면 근처에 왔을 때 이어서 번역 |
+| `autoTranslate` | `true` | 번역한 페이지에서 새로 나타난 글을 화면 근처에 왔을 때 이어서 번역 |
 | `shortcutTranslate` | `Alt+KeyA` | 번역/취소 단축키 (빈 문자열 = 끔) |
 | `shortcutToggle` | `Alt+KeyZ` | 원문 ↔ 번역 전환 단축키 |
 | `shortcutChat` | `Alt+KeyX` | 질문하기 단축키 |
@@ -692,7 +692,7 @@ popup                                     options (넓은 화면)
 | 블록 단위 + 마커 | DOM 구조 보존, 서식 100% | textNode 직접 교체 — 프레임워크 연결 끊어질 수 있음 |
 | WeakSet for translated | GC 자동 정리, 프레임워크 노드 교체 대응 | data-translated attribute — DOM 오염 |
 | Undo: 스냅샷 | 원본 자식 노드 완전 복원 | data-original attribute — 구조 변경 대응 불가 |
-| 자동 번역 (`autoTranslate`, 기본 꺼짐) | 무한 스크롤·더보기로 나타난 글을 화면 근처에서 이어서 번역 | 글이 계속 나타나는 페이지에서는 LLM 요청이 이어짐 — 끄는 조건은 `CLAUDE.md` "자동 번역" 참고 |
+| 자동 번역 (`autoTranslate`, 기본 켜짐) | 무한 스크롤·더보기로 나타난 글을 화면 근처에서 이어서 번역 | 글이 계속 나타나는 페이지에서는 LLM 요청이 이어짐 — 끄는 조건은 `CLAUDE.md` "자동 번역" 참고 |
 | 배치 단위 프로그레시브 | UX 좋음 (실시간 피드백) | 전체 후 한 번 — 사용자 대기 시간 김 |
 | 누락 항목 재요청 | LLM이 가끔 줄 건너뜀 대응 | 실패 시 전체 재시도 — 비효율적 |
 | `file://` 제외 | Safari content script 주입 안 됨 | — |

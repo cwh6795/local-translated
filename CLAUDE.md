@@ -122,7 +122,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
      - 그래서 **`unit.nodes`의 부모가 블록이 아닐 수 있다.** 블록이 필요하면 `unit.block`을 쓸 것. 감싼 요소는 `translatedNodes`에 없으므로 번역 여부는 `translatedPart`로 판단한다
    각 단위는 `unitMap`에 `{nodes, markers, text, host, block, …}`로 저장하고 `unit_<id>_<random>` ID 부여. 공백/마커뿐인 조각은 버리고, `shouldSkipUnit()`(마커 벗긴 평문 기준)이 **번역할 글자가 없는 조각**(`•`·숫자·이모지뿐 — `countAllLetters() === 0`), **유닛 전체가 비번역 형식인 조각**(URL·`data:` URI·이메일·`@유저명`·숫자+단위·시간 — kiss-translator BUILTIN_SKIP_PATTERNS에서 선별한 `^...$` 앵커드 정규식이라 문장 속 URL은 안 걸림), **이미 한국어인 조각**도 버림 — 후자는 `isAlreadyKorean()`(글자 중 한글 비율 ≥ 30%, 최소 길이 가드 없음)이 WeakSet이 못 잡는 두 경우를 받아냄: 사이트가 노드를 복제해 기번역 텍스트가 새 노드로 재등장(Reddit 무한스크롤), 사이트가 처음부터 한국어로 준 UI 문자열("답글 달기"). kiss-translator의 "감지 언어 == 타깃 → 스킵"과 같은 메커니즘.
 1.5. `background.js#checkServer()` — 서버에 `GET /v1/models`로 먼저 물어본다. 닿지 않으면 바로 실패시키고(안 그러면 전처리·분석·번역이 차례로 재시도한 뒤에야 실패), 8초 안에 답이 없을 뿐이면 안내만 하고 계속한다(추론 중에 다른 요청에 답하지 못하는 서버가 있음)
-2. `background.js#filterUnits()` — **번역 전 LLM 전처리** (`settings.filterEnabled`, 기본 true): 추출된 단위를 `packUnits`로 그룹핑해 같은 모델에 "번역할 내용인가?" YES/NO 분류를 요청 (`temperature: 0`, `reasoning_effort`는 설정값, 타임아웃은 `prepTimeout()` — `apiTimeout` 설정값, 없으면 30초·생각을 켰으면 90초). **그룹 요청은 전부 동시 발사**(`Promise.allSettled(groups.map(runFilterGroup))`) — 그룹 인덱스 `g` 기반으로 `allDecisions`에 병합하므로 완료 순서와 무관하게 정확. 서버로 나가는 실제 동시 요청 총량은 §4의 전역 세마포어가 별도로 제한(아래 "동시 요청 세마포어" 참고). 응답 파싱은 순수 함수 `parseFilterDecisions(rawResponse, groupSize)` — 비매칭 라인(프리앰블/빈 줄)은 파싱 예산을 소모하지 않고, 범위 밖 인덱스는 버리고, 모델이 응답을 반복하면 첫 블록이 이김. **fail-open 원칙**: 미분류·파싱 불가·그룹 요청 실패·타임아웃 전부 YES(번역함)로 처리 — 최악의 경우가 "불필요한 번역"이지 "번역 누락"이 아니도록(병렬 발사로 바뀌어도 무변경). 단, 사용자 취소(`AbortError` + `session.cancelled`)는 fail-open 대상이 아니라 삼키지 않고 전파 — `allSettled`라 여러 그룹이 동시에 취소로 던져도 `rejected` 첫 건만 rethrow해 unhandled rejection 없이 즉시 중단. NO로 분류된 단위는 번역 요청에서 제외. 진행 표시는 필터 진입 즉시 "처리 중 · 번역할 글 고르기", 그룹 완료마다 뒤에 g/G(percent 0 고정 — 메인 진행률 바가 두 번 도는 것 방지, 아래 "진행률 보고 시점" 참고). LLM 왕복이 통째로 한 번 더 도는 구조라 큰 페이지에선 전처리 시간이 체감될 수 있음(병렬 발사·세마포어 상향으로 완화 가능)
+2. `background.js#filterUnits()` — **번역 전 LLM 전처리** (`settings.filterEnabled`, **기본 false** — 2026-12-25에 껐다. 페이지 글을 한 번 더 읽히느라 첫 번역이 늦고, 규칙(`shouldSkipUnit`)이 이미 대부분을 거른다. 효과를 켜고 끄며 잰 적은 없다): 추출된 단위를 `packUnits`로 그룹핑해 같은 모델에 "번역할 내용인가?" YES/NO 분류를 요청 (`temperature: 0`, `reasoning_effort`는 설정값, 타임아웃은 `prepTimeout()` — `apiTimeout` 설정값, 없으면 30초·생각을 켰으면 90초). **그룹 요청은 전부 동시 발사**(`Promise.allSettled(groups.map(runFilterGroup))`) — 그룹 인덱스 `g` 기반으로 `allDecisions`에 병합하므로 완료 순서와 무관하게 정확. 서버로 나가는 실제 동시 요청 총량은 §4의 전역 세마포어가 별도로 제한(아래 "동시 요청 세마포어" 참고). 응답 파싱은 순수 함수 `parseFilterDecisions(rawResponse, groupSize)` — 비매칭 라인(프리앰블/빈 줄)은 파싱 예산을 소모하지 않고, 범위 밖 인덱스는 버리고, 모델이 응답을 반복하면 첫 블록이 이김. **fail-open 원칙**: 미분류·파싱 불가·그룹 요청 실패·타임아웃 전부 YES(번역함)로 처리 — 최악의 경우가 "불필요한 번역"이지 "번역 누락"이 아니도록(병렬 발사로 바뀌어도 무변경). 단, 사용자 취소(`AbortError` + `session.cancelled`)는 fail-open 대상이 아니라 삼키지 않고 전파 — `allSettled`라 여러 그룹이 동시에 취소로 던져도 `rejected` 첫 건만 rethrow해 unhandled rejection 없이 즉시 중단. NO로 분류된 단위는 번역 요청에서 제외. 진행 표시는 필터 진입 즉시 "처리 중 · 번역할 글 고르기", 그룹 완료마다 뒤에 g/G(percent 0 고정 — 메인 진행률 바가 두 번 도는 것 방지, 아래 "진행률 보고 시점" 참고). LLM 왕복이 통째로 한 번 더 도는 구조라 큰 페이지에선 전처리 시간이 체감될 수 있음(병렬 발사·세마포어 상향으로 완화 가능)
 2.5. `background.js#buildContextBlock()` — (필터 통과한 단위 대상) 문서 전역 컨텍스트 블록을 **페이지당 1회** 조립. 같은 페이지의 재번역 세션(동적 콘텐츠 추가 번역)은 탭별 캐시 `contextCache`(tabId → `{url, block}`)에서 첫 세션의 블록을 그대로 재사용해 브리프 왕복을 생략 — 재생성하면 샘플이 새 유닛 몇 개뿐이라 글로서리가 첫 세션과 어긋나는 세션 간 드리프트가 생김(gemma-4-e2b 실측: 1차 9개·2차 5개 글로서리가 서로 다르게 나옴). 캐시 저장은 브리프 층 성공 시에만(메타만으로 강등된 세션은 캐시 안 함 → 다음 세션이 재시도), 무효화는 `cleanupTab()`(탭 닫힘/페이지 이동)에 편승하고 URL 불일치(SPA 이동)면 캐시를 무시하고 새로 생성해 덮어씀. 두 층: **메타데이터 층**(`chrome.tabs.get`으로 title+hostname, 조회 실패 시 층 생략) + **브리프 층**(같은 모델에 LLM 1왕복 — `buildBriefSample()`이 유닛 평문(마커 벗김)을 앞에서부터 누적 1500자까지 모아 샘플로 보내고, 응답을 `parseBrief()`가 Genre/Tone 라인 필수·글로서리 최대 15개로 파싱해 재조립, 재조립 결과가 800자 넘으면 통째 폐기해 null. 반복 응답은 첫 블록이 이김 — 첫 Genre/Tone 이후 라인 시작에 Genre/Tone이 재등장하면 수집 중단(`parseFilterDecisions`와 같은 원칙, gemma-4-e2b가 temp 0에서 브리프를 통째로 반복하는 퇴행 실측), 같은 term 글로서리는 첫 등장만 유지). `filterUnits()`와 동형 **fail-open**: 브리프 요청 실패·응답 파싱 불가는 메타데이터 층만으로 강등, 사용자 취소(`AbortError` + `session.cancelled`)는 전파해 즉시 중단. 브리프 요청 직전에 "처리 중 · 문서 분석"을 씀(percent 0 고정) — 브리프가 끝나면 §4 진입 시점에 "생각 중 · 0/N"으로 즉시 교체됨(아래 "진행률 보고 시점" 참고). `composeContextBlock()`이 두 층 다 없으면 null 반환 — 이하 파이프라인은 컨텍스트 없이 기존과 동일하게 흐름(off 시 무회귀). 결과(non-null이면)는 이후 메인 패스·§8 폴백 회복 패스 양쪽 모든 그룹 요청의 시스템 프롬프트에 동일하게 주입됨(`buildSystemPrompt()`, 아래 "시스템 프롬프트 설계" 참고). `settings.contextEnabled`(기본 true)가 false면 이 단계는 즉시 null 반환하고 건너뜀
 3. `background.js#detectLanguage()` — (필터 통과한) 첫 단위 텍스트로 휴리스틱 언어 감지(유니코드 범위 비율). `sourceLang: 'auto'`일 때만 사용. 로직은 이전과 동일
 4. `background.js#translateItems()` — batch/full 공통 루프 (블록 단위든 §8의 폴백 노드 세그먼트든 `{id, text}` 형태면 동일하게 처리). 메인 패스는 호출 전에 `dedupeUnits()`로 **직렬화 문자열이 완전히 같은 유닛을 대표 1개로 축약**하고(마커 포함 원문 비교 — 마커 번호가 유닛별 ordinal이라 구조+텍스트가 같으면 문자열도 동일, 구조가 다르면 안 묶여 마커 검증도 안전), 호출 후 `fanOutTranslations()`로 대표 번역을 중복 유닛에 복사(대표 누락 시 중복도 원문 유지). 문맥 주입은 전역 컨텍스트 방식으로 도입되어 dedup 규칙 유지 — 그룹별 상이 문맥(슬라이딩 윈도우 등) 도입 시 재검토:
@@ -161,7 +161,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 - **페이지를 열었다고 저절로 적용하지 않는다** — 번역 버튼을 눌렀을 때만이다(사용자 결정). 자동 번역은 이미 버튼을 누른 페이지라 함께 쓴다
 - 페이지가 아니라 글 단위라, 일부만 바뀐 페이지도 바뀐 글만 새로 번역한다. 40자 미만은 사이트마다 뜻이 달라 같은 사이트에서만 쓴다(`savedKey`). 모델을 바꿔도 저장된 것을 쓴다
-- 페이지에 제대로 적용된(`'ok'`) 번역만 저장한다. 전처리에서 제외된 글은 `null`로 저장해 다시 묻지 않는다. 서식 복구(§8)를 거친 글은 저장하지 않는다
+- 페이지에 제대로 적용된(`'ok'`) 번역만 저장한다. 전처리에서 제외된 글은 `null`로 저장해 다시 묻지 않는다(전처리를 끄면 무시하고 번역한다 — `leftToTranslate`). 서식 복구(§8)를 거친 글은 저장하지 않는다
 - 저장소를 못 열거나 3초 안에 답이 없으면 저장 없이 번역한다. 개인정보 보호 창에서는 읽지도 쓰지도 않는다
 - 30일 동안 쓰지 않은 것과 50MB를 넘는 것(오래된 순)은 하루 한 번 지운다(`trimSaved`)
 - `storage.local`이 아닌 이유: iOS 27.3 시뮬레이터에서 10MB에 막혔고, IndexedDB는 200MB까지 들어갔으며 Safari를 다시 켜도 남았다. 문단 2만 개가 약 13MB. macOS와 실제 아이폰은 재지 않았다
@@ -169,7 +169,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 ### 자동 번역 (`autoTranslate`)
 
-2026-12-24 추가, 기본 꺼짐. **번역 버튼을 한 번 누른 페이지에서만** 새로 나타난 글을 이어서 번역한다. 수동 번역이 끝나면(또는 남은 글이 없으면) background가 `auto-arm`을 보내고, 이후 "무엇을·언제"는 전부 `content.js`가 정한다. 켜짐 상태(`auto` 객체)도 content에만 있어 문서가 사라지면 함께 사라진다.
+2026-12-24 추가, 기본 켜짐(2026-12-25부터). **번역 버튼을 한 번 누른 페이지에서만** 새로 나타난 글을 이어서 번역한다. 수동 번역이 끝나면(또는 남은 글이 없으면) background가 `auto-arm`을 보내고, 이후 "무엇을·언제"는 전부 `content.js`가 정한다. 켜짐 상태(`auto` 객체)도 content에만 있어 문서가 사라지면 함께 사라진다.
 
 흐름: `MutationObserver` → 바뀐 블록만 `extractUnits(root, …)` → 화면 위아래 한 화면 이내에 올 때까지 대기(`IntersectionObserver`) → `auto-translate` → 기존 `inject-units`로 적용 → `auto-result`
 
@@ -201,7 +201,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 2026-12-24 추가. 페이지 우하단에 뜨는 버튼(`#lm-translate-button`). 44px 동그라미에 그림(`PAGE_ICONS`)으로 **누르면 할 일**을 보여준다: 번역 전 번역 그림(文A), 번역 후 되돌리기 화살표(원문)/번역 그림 전환. 누른 직후부터 번역이 끝날 때까지는 번역 그림에 테두리가 돌고(`lm-busy`) 누르면 취소된다 — `×`나 글자(`가`·`A`)가 아니라 이 모양을 사용자가 골랐다. 취소하면 `번역이 취소되었습니다.` 안내가 뜬다. 그림이 바뀔 때는 돌면서 바뀌고, 그림이 그대로인 번역 시작·적용 전 취소에는 살짝 비튼다(`twistPageButton`). 세 그림(`pageButtonArt`)은 늘 들어 있고 `data-icon`과 `lm-busy`로 보일 것만 고른다 — 갈아끼우면 움직임이 사라진다. 뜻은 `aria-label`과 툴팁에 글자로 남는다. 값은 `'auto'`(외국어 페이지에만, 기본. 언어는 `lang`이 아니라 실제 글로 판단 — `looksKorean`) / `'on'` / `'off'`. 번역 중의 `취소`도 똑같이 숨는다.
 
-- **숨김은 `pageButtonHidden` 하나이고 질문 버튼도 함께 따른다**: 아래로 스크롤하거나 `pageButtonIdleSec`(기본 2초, 0 = 안 숨김) 동안 가만히 있으면(`wakePageButton`의 타이머) 오른쪽으로 흐려진다. 위로 스크롤, 화면 톡 치기, 마우스를 오른쪽 아래로 가져가기(`onPagePointer`)로 다시 나온다
+- **숨김은 `pageButtonHidden` 하나이고 질문 버튼도 함께 따른다**: 아래로 스크롤하거나 `pageButtonIdleSec`(기본 3초, 0 = 안 숨김) 동안 가만히 있으면(`wakePageButton`의 타이머) 오른쪽으로 흐려진다. 위로 스크롤, 화면 톡 치기, 마우스를 오른쪽 아래로 가져가기(`onPagePointer`)로 다시 나온다
 
 - **터치는 `touchend`에서 직접 처리하고 `preventDefault`** — `click`만 쓰면 iOS가 두 번 톡 치기를 페이지 확대로 처리하고, 그 판정을 기다리느라 반응도 늦다. `touch-action: manipulation`으로는 안 막혔다(iOS 27.3 시뮬레이터)
 - 누른 직후(`pageButtonPending`)부터 테두리가 돈다 — 쉬던 background가 깨어나는 데 몇 초 걸려 눌렸는지 알 수 없었다. 응답이 없으면 10초 뒤 멈춘다
@@ -356,17 +356,17 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
   reasoningEffort: 'none',   // 'none'(화면에는 off)|'low'|'medium'|'high'|'xhigh'|'max'
   maxSegmentChars: 0,        // 0 = 1500, 하한 300으로 클램프. 블록 절단/패킹 공통 예산 (batchSize 은퇴 후 대체)
   nodeFallback: true,        // true = 마커 검증 실패 단위를 노드별 레거시 경로로 회복(서식 보존), false = 마커만 벗긴 평문 주입(번역만 보존)
-  filterEnabled: true,       // true = 번역 전 LLM 전처리 — 비번역 단위(JS 코드·식별자 등)를 YES/NO 분류로 제외 (파이프라인 §2, fail-open)
+  filterEnabled: false,      // true = 번역 전 LLM 전처리 — 비번역 단위(JS 코드·식별자 등)를 YES/NO 분류로 제외 (파이프라인 §2, fail-open)
   contextEnabled: true,      // true = 문맥 주입 — 문서 전역 컨텍스트(메타데이터+브리프)를 모든 요청에 주입 (파이프라인 §2.5, fail-open)
   maxConcurrentRequests: 1,  // 전역 동시 LLM 요청 수. effectiveMaxConcurrent()가 1~16 클램프. 1(기본) = FIFO 순차로 기존과 동등. 서버가 병렬 추론을 지원할 때만 올릴 것 (LM Studio 병렬 설정 / vLLM / Ollama num_parallel)
   progressStyle: 'bar',      // 'bar'(하단 막대) | 'none'(숨김). content.js만 소비 — 아래 "페이지 진행률 표시기" 참고
   saveTranslations: true,    // 번역을 저장해 두고 같은 글에 다시 쓴다 — 위 "저장된 번역" 참고
-  autoTranslate: false,      // true = 번역한 페이지에서 새로 나타난 글을 이어서 번역 — 위 "자동 번역" 참고
+  autoTranslate: true,       // true = 번역한 페이지에서 새로 나타난 글을 이어서 번역 — 위 "자동 번역" 참고
   shortcutTranslate: 'Alt+KeyA', // 위 "단축키" 참고. '' = 끔
   shortcutToggle: 'Alt+KeyZ',
   shortcutChat: 'Alt+KeyX',
   pageButton: 'auto',        // 'auto'(외국어 페이지에만) | 'on' | 'off' — 위 "페이지 버튼" 참고
-  pageButtonIdleSec: 2,      // 가만히 있으면 버튼을 숨기기까지의 초. 0 = 숨기지 않음
+  pageButtonIdleSec: 3,      // 가만히 있으면 버튼을 숨기기까지의 초. 0 = 숨기지 않음
   selectionTranslate: true,  // 글을 선택하면 번역 버튼 표시 — 위 "선택 번역" 참고
   chatButton: true,          // 페이지 구석의 질문 버튼 — 위 "질문하기" 참고
   chatPresets: ['세 줄로 요약해줘', '쉽게 설명해줘', '핵심 용어를 설명해줘'], // 질문 창에 미리 두는 질문
@@ -449,7 +449,7 @@ translationState = {
 
 ## 알려진 이슈 / 미해결
 
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 55개, `test/content-logic.test.js` 79개, `test/background-logic.test.js` 138개, `test/options-logic.test.js` 38개, 총 310개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 55개, `test/content-logic.test.js` 79개, `test/background-logic.test.js` 139개, `test/options-logic.test.js` 38개, 총 311개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**
