@@ -2040,9 +2040,11 @@ function readableText(root, image) {
 // ── 사진에 질문하기 ──
 
 const IMAGE_BUTTON_ID = 'lm-image-button';
+const IMAGE_BUTTON_IDLE_MS = 2000;
 const IMAGE_PICK_ID = 'lm-image-pick';
 const IMAGE_MARK = '[IMAGE]';
 let hoveredImage = null;
+let imageButtonIdleTimer = null;
 let stopPicking = null; // 사진을 고르는 중이면 그만두는 함수
 
 function setupImageButton() {
@@ -2054,7 +2056,17 @@ function setupImageButton() {
     const attached = !!img && chatOpen && !!chatQuote && chatQuote.image === (img.currentSrc || img.src);
     if (img && !attached) showImageButton(img); else hideImageButton();
   }, { passive: true });
+  document.addEventListener('mousemove', wakeImageButton, { capture: true, passive: true });
   document.addEventListener('scroll', hideImageButton, { capture: true, passive: true });
+}
+
+// 마우스를 멈추고 사진을 보는 동안에는 비켜 준다 (버튼을 가리키는 중에는 CSS가 보이게 둔다)
+function wakeImageButton() {
+  const el = hoveredImage && document.getElementById(IMAGE_BUTTON_ID);
+  if (!el) return;
+  clearTimeout(imageButtonIdleTimer);
+  el.classList.remove('lm-idle');
+  imageButtonIdleTimer = setTimeout(() => el.classList.add('lm-idle'), IMAGE_BUTTON_IDLE_MS);
 }
 
 // 사진 위에 투명한 요소를 덮어 두는 사이트가 많아 바로 아래까지 본다
@@ -2076,13 +2088,16 @@ function showImageButton(img) {
   withoutObserving(() => {
     const el = makeSelectionUi('button', '', () => askAboutImage(img));
     el.id = IMAGE_BUTTON_ID;
-    el.textContent = '질문';
+    const label = document.createElement('span');
+    label.textContent = '질문하기';
+    el.append(label, chatIcon());
     el.setAttribute('aria-label', '이 사진에 질문하기');
     document.body.appendChild(el);
-    // 사진이 화면 밖으로 나가 있어도 보이는 부분의 오른쪽 위에
-    el.style.left = `${Math.min(box.right, document.documentElement.clientWidth) - el.offsetWidth - 8}px`;
+    // 사진이 화면 밖으로 나가 있어도 보이는 부분의 오른쪽 위에. right로 잡아야 글자가 왼쪽으로 펼쳐진다
+    el.style.right = `${Math.max(document.documentElement.clientWidth - box.right, 0) + 8}px`;
     el.style.top = `${Math.max(box.top, 0) + 8}px`;
   });
+  wakeImageButton();
 }
 
 function hideImageButton() {
