@@ -264,27 +264,21 @@ function hasNonInlineContent(el, classify) {
   return false;
 }
 
-// pair 후보 요소의 텍스트가 전부 번역 기록에 있으면 경계 취급 —
-// 노드별 폴백이 텍스트 노드만 WeakSet에 기록하므로, 요소 단위로 스킵 판정을 보완.
-// 요소 자체에 플래그를 찍지 않는 이유: 나중에 같은 요소에 동적 추가된 새 텍스트가
-// 부당하게 스킵되면 안 됨 — 이 판정은 "현재 내용물 전부 번역됨"일 때만 참
-function isFullyTranslatedElement(el, isTranslated) {
-  let sawText = false;
-  let allTranslated = true;
+// 요소 안의 글이 이미 번역됐는지: 'all' | 'some' | 'none'. 번역할 글자가 없는 글(각주 번호 등)은 세지 않는다.
+// 감싼 요소는 두고 안쪽 글만 바꾸므로(peelRun) 요소 자신은 번역 기록에 없을 수 있다.
+// 요소에 표시를 남기지 않는 이유: 나중에 같은 요소에 추가된 새 글은 번역해야 한다
+function translatedPart(el, isTranslated) {
+  let done = false;
+  let left = false;
   function walk(node) {
     for (let c = node.firstChild; c; c = c.nextSibling) {
-      if (!allTranslated) return;
-      if (c.nodeType === 3) {
-        if (c.textContent.trim() === '') continue;
-        sawText = true;
-        if (!isTranslated(c)) allTranslated = false;
-      } else if (c.nodeType === 1) {
-        walk(c);
-      }
+      if (isTranslated(c)) { if (hasVisibleText(c)) done = true; continue; }
+      if (c.nodeType === 3) { if (countAllLetters(c.textContent) > 0) left = true; }
+      else if (c.nodeType === 1 && hasVisibleText(c)) walk(c);
     }
   }
   walk(el);
-  return sawText && allTranslated;
+  return !done ? 'none' : left ? 'some' : 'all';
 }
 
 // 트리를 걸으며 연속된 인라인/텍스트 형제를 묶음(run)으로 수집.
@@ -304,8 +298,9 @@ function collectRuns(root, ctx) {
       if (cls === 'skip') { flush(); continue; }
       if (cls === 'inline') {
         if (ctx.isProtected(child)) { current.push({ kind: 'void', el: child }); continue; }
-        if (isFullyTranslatedElement(child, ctx.isTranslated)) { flush(); continue; }
-        if (ctx.hasNonInline(child) || ctx.isOversized(child)) { flush(); visit(child); continue; }
+        const part = translatedPart(child, ctx.isTranslated);
+        if (part === 'all') { flush(); continue; }
+        if (part === 'some' || ctx.hasNonInline(child) || ctx.isOversized(child)) { flush(); visit(child); continue; }
         current.push({ kind: 'pair', el: child });
         continue;
       }
@@ -339,8 +334,63 @@ function hasVisibleText(node) {
   return false;
 }
 
+// ── 마커 줄이기: 바꿀 필요 없는 껍데기와 아이콘은 제자리에 둔다 ──
+
+function itemNode(item) {
+  return item.kind === 'text' ? item.node : item.el;
+}
+
+function childItems(el, isProtected) {
+  const items = [];
+  for (let c = el.firstChild; c; c = c.nextSibling) {
+    if (c.nodeType === 3) items.push({ kind: 'text', node: c });
+    else if (c.nodeType === 1) items.push({ kind: isProtected(c) ? 'void' : 'pair', el: c });
+  }
+  return items;
+}
+
+// 각주 번호 [1]
+function isFootnoteMark(text) {
+  return /^\s*\[[^\[\]]+\]\s*$/.test(text) && countAllLetters(text) === 0;
+}
+
+// 글자는 없어도 문장의 일부일 수 있는 것 — 수식, 설명이 있는 그림, 코드, 입력칸
+function holdsContent(el, isProtected) {
+  const tag = el.tagName.toUpperCase();
+  if (tag === 'IMG') return !!(el.getAttribute('alt') || '').trim();
+  if (tag === 'SVG') return false;
+  if (tag === 'MATH' || tag === 'MJX-CONTAINER' || isProtected(el)) return true;
+  for (let c = el.firstChild; c; c = c.nextSibling) {
+    if (c.nodeType === 1 && holdsContent(c, isProtected)) return true;
+  }
+  return false;
+}
+
+// 문장 양 끝에 있으면 모델에게 보내지 않고 제자리에 두어도 되는 것 — 공백, 아이콘, 각주 번호.
+// 숫자는 남긴다. "3 replies"에서 3을 빼면 번역의 어순이 틀어진다
+function isEdgeNoise(item, isProtected) {
+  if (item.kind === 'text') return item.node.textContent.trim() === '';
+  if (hasVisibleText(item.el)) return !isProtected(item.el) && isFootnoteMark(item.el.textContent);
+  return !holdsContent(item.el, isProtected);
+}
+
+// 양 끝을 덜어 내고, 글이 한 요소에 다 들어 있으면 그 안으로 들어간다.
+// host는 남은 items의 부모 (안으로 들어가지 않았으면 처음 받은 값)
+function peelRun(items, host, isProtected) {
+  let from = 0;
+  let to = items.length;
+  while (from < to && isEdgeNoise(items[from], isProtected)) from++;
+  while (to > from && isEdgeNoise(items[to - 1], isProtected)) to--;
+  const rest = items.slice(from, to);
+  if (rest.length === 1 && rest[0].kind === 'pair' && hasVisibleText(rest[0].el)) {
+    return peelRun(childItems(rest[0].el, isProtected), rest[0].el, isProtected);
+  }
+  return { host, items: rest };
+}
+
 // run을 LLM용 마커 문자열로 직렬화. 번호는 단위 안 등장 순서.
-// markers[n] = { kind, el } — 주입 시 번호로 원본 요소를 찾는 신원 정보
+// markers[n] = { kind, el, host, nodes } — 주입 시 번호로 원본 요소를 찾는 신원 정보.
+// 겹겹이 싸인 요소는 마커 하나로 보낸다: el은 통째로 옮길 바깥 요소, host는 글이 바뀌는 안쪽 요소
 function serializeRun(run, isProtected) {
   const markers = [];
   function serializeElement(el, kind) {
@@ -357,11 +407,19 @@ function serializeRun(run, isProtected) {
       markers.push({ kind: 'void', el });
       return '<' + tag + n + '/>';
     }
-    markers.push({ kind: 'pair', el });
+    const { host, items } = peelRun(childItems(el, isProtected), el, isProtected);
+    // 번역할 글자가 없으면 통째로 자리만 표시한다 — 각주 번호, 여러 요소로 쪼개진 숫자(가격 등), 코드만 감싼 링크
+    const text = el.textContent;
+    const noText = items.every((i) => i.kind === 'void' || !hasVisibleText(itemNode(i)));
+    if (noText || (countAllLetters(text) === 0 && (items.length > 1 || isFootnoteMark(text)))) {
+      markers.push({ kind: 'void', el });
+      return '<' + tag + n + '/>';
+    }
+    markers.push({ kind: 'pair', el, host, nodes: items.map(itemNode) });
     let inner = '';
-    for (let child = el.firstChild; child; child = child.nextSibling) {
-      if (child.nodeType === 3) inner += normalizeWhitespace(child.textContent);
-      else if (child.nodeType === 1) inner += serializeElement(child, isProtected(child) ? 'void' : 'pair');
+    for (const item of items) {
+      if (item.kind === 'text') inner += normalizeWhitespace(item.node.textContent);
+      else inner += serializeElement(item.el, item.kind);
     }
     return '<' + tag + n + '>' + inner + '</' + tag + n + '>';
   }
@@ -492,22 +550,42 @@ function stripMarkers(text) {
 // ── 블록 단위 주입 / Undo ────────────────────────────────
 
 // 검증 통과한 마커 트리를 실제 노드 나열로 재조립.
-// pair는 원본 요소 실체 재사용(리스너/프레임워크 연결 보존). 스냅샷은 여기서
+// pair는 원본 요소 실체 재사용(리스너/프레임워크 연결 보존). 스냅샷과 자리(places)는 여기서
 // 찍지 않음 — injectUnit이 DOM 변형 전에 전체 마커 요소를 한 번에 미리 찍어둠
 // (지연 촬영하면 번역이 원래 중첩과 다르게 재배치할 때 appendChild의 자동
 // 재부모교체로 인해 아직 안 찍은 조상 스냅샷이 이미 자식을 잃은 상태로 찍혀버림)
-function buildNodesFromTree(children, markers, makeTextNode) {
+function buildNodesFromTree(children, markers, places, makeTextNode) {
   const out = [];
   for (const c of children) {
     if (c.kind === 'text') { out.push(makeTextNode(c.text)); continue; }
     const el = markers[c.num].el;
-    if (c.kind === 'void') { out.push(el); continue; }
-    const newChildren = buildNodesFromTree(c.children, markers, makeTextNode);
-    while (el.firstChild) el.removeChild(el.firstChild);
-    for (const nc of newChildren) el.appendChild(nc);
     out.push(el);
+    if (c.kind === 'void') continue;
+    const { host, nodes, anchor } = places[c.num];
+    const newChildren = buildNodesFromTree(c.children, markers, places, makeTextNode);
+    for (const n of nodes) if (n.parentNode === host) host.removeChild(n);
+    for (const nc of newChildren) host.insertBefore(nc, anchor);
   }
   return out;
+}
+
+// pair 마커에서 갈아 끼울 노드들과 넣을 자리. 그사이 사이트가 안쪽을 새로 그렸으면 전부 바꾼다
+function markerPlace({ kind, host, nodes }) {
+  if (kind === 'void') return null;
+  if (nodes.some((n) => n.parentNode !== host)) {
+    return { host, nodes: Array.prototype.slice.call(host.childNodes), anchor: null };
+  }
+  return { host, nodes, anchor: nodes[nodes.length - 1].nextSibling };
+}
+
+// 단위의 노드들이 아직 한자리에 있으면 그대로. 사이트가 감싼 요소 안을 같은 글로
+// 새로 그렸으면 새 노드로 바꿔 준다. 사라졌으면 null
+function liveNodes(unit) {
+  const first = unit.nodes[0];
+  if (first && first.isConnected && unit.nodes.every((n) => n.parentNode === first.parentNode)) return unit.nodes;
+  if (!unit.host || !unit.host.isConnected) return null;
+  const nodes = peelRun(childItems(unit.host, isProtectedInline), unit.host, isProtectedInline).items.map(itemNode);
+  return nodes.length > 0 && siblingsText(nodes) === unit.source ? nodes : null;
 }
 
 // 단위 하나를 번역 결과로 교체. plain=true면 검증 없이 마커 벗긴 평문 주입.
@@ -521,26 +599,28 @@ function injectUnit(unit, translated, plain) {
     if (!validateAgainstMarkers(tree, unit.markers)) return 'invalid';
     newTreeChildren = tree.children;
   }
-  const first = unit.nodes[0];
-  if (!first || !first.isConnected) return 'gone';
-  const parent = first.parentNode;
-  for (const n of unit.nodes) {
-    if (n.parentNode !== parent) return 'gone'; // 프레임워크가 일부를 옮김 — 건드리지 않음
-  }
-  const anchor = unit.nodes[unit.nodes.length - 1].nextSibling;
+  // 모델에게 보낼 때 뗀 양 끝 공백 — 없으면 제자리에 둔 옆 글자와 붙는다
+  if (unit.lead) newTreeChildren.unshift({ kind: 'text', text: ' ' });
+  if (unit.tail) newTreeChildren.push({ kind: 'text', text: ' ' });
+  const nodes = liveNodes(unit);
+  if (!nodes) return 'gone';
+  const parent = nodes[0].parentNode;
+  const anchor = nodes[nodes.length - 1].nextSibling;
   // DOM 변형 전에 재사용될 마커 요소 전부를 한 번에 스냅샷 — 이후 어떤 재부모교체가
   // 일어나도 각 요소의 "진짜 원본 자식" 기록은 이미 확보돼 있어 순서 무관하게 안전.
   // plain 모드는 마커 요소를 재사용하지 않고(벗겨서 평문 텍스트 노드로만 주입) undo도
-  // unit.nodes 원본 실체 복귀만으로 충분하므로 스냅샷 자체가 불필요 — 낭비 방지
-  const snapshots = plain ? [] : unit.markers.map((m) => ({
-    el: m.el,
-    children: Array.prototype.slice.call(m.el.childNodes),
+  // 원본 노드 실체 복귀만으로 충분하므로 스냅샷 자체가 불필요 — 낭비 방지
+  const places = plain ? [] : unit.markers.map(markerPlace);
+  const snapshots = places.filter(Boolean).map(({ host }) => ({
+    el: host,
+    children: Array.prototype.slice.call(host.childNodes),
   }));
-  const inserted = buildNodesFromTree(newTreeChildren, unit.markers, (t) => document.createTextNode(t));
-  for (const n of unit.nodes) parent.removeChild(n);
+  const originalNext = nodes.map((n) => n.nextSibling);
+  const inserted = buildNodesFromTree(newTreeChildren, unit.markers, places, (t) => document.createTextNode(t));
+  for (const n of nodes) if (n.parentNode === parent) parent.removeChild(n);
   for (const n of inserted) parent.insertBefore(n, anchor);
   for (const n of inserted) translatedNodes.add(n);
-  unitUndoRecords.push({ parent, originalNodes: unit.nodes, insertedNodes: inserted, snapshots });
+  unitUndoRecords.push({ parent, originalNodes: nodes, originalNext, insertedNodes: inserted, snapshots });
   return 'ok';
 }
 
@@ -574,11 +654,15 @@ function hideUnitRecord(r) {
   if (r.translated) return; // 이미 원문. 재사용 요소는 양쪽 목록에 다 있어 아래 검사로는 못 거른다
   const alive = r.insertedNodes.filter((n) => n.parentNode === r.parent);
   if (alive.length === 0) return;
-  const anchor = alive[alive.length - 1].nextSibling;
+  let next = alive[alive.length - 1].nextSibling;
   r.translated = r.snapshots.map((s) => ({ el: s.el, children: Array.prototype.slice.call(s.el.childNodes) }));
   for (const n of alive) r.parent.removeChild(n);
   setChildrenOf(r.snapshots);
-  for (const n of r.originalNodes) r.parent.insertBefore(n, anchor);
+  // 뒤에서부터 원래 이웃 앞에 — 글 사이에 낀 주석(사이트 프레임워크의 자리 표시)과의 순서를 지킨다
+  for (let i = r.originalNodes.length - 1; i >= 0; i--) {
+    const neighbor = r.originalNext[i];
+    next = r.parent.insertBefore(r.originalNodes[i], neighbor && neighbor.parentNode === r.parent ? neighbor : next);
+  }
   r.originalText = siblingsText(r.originalNodes);
 }
 
@@ -618,6 +702,10 @@ function computeDisplayReal(el) {
   }
 }
 
+function isProtectedInline(el) {
+  return PROTECTED_INLINE_TAGS.has(el.tagName.toUpperCase());
+}
+
 // 인자 없이 부르면 페이지 전체(수동 번역). 자동 번역은 바뀐 블록과 추가 제외 조건을 넘긴다
 function extractUnits(root = document.body, options = {}) {
   const maxLen = getMaxSegmentChars();
@@ -625,7 +713,7 @@ function extractUnits(root = document.body, options = {}) {
   const isSeen = options.isSeen || (() => false);
   const ctx = {
     classify,
-    isProtected: (el) => PROTECTED_INLINE_TAGS.has(el.tagName.toUpperCase()),
+    isProtected: isProtectedInline,
     hasNonInline: (el) => hasNonInlineContent(el, classify),
     isOversized: (el) => measureItem({ kind: 'pair', el }) > maxLen,
     isTranslated: (node) => translatedNodes.has(node) || isSeen(node),
@@ -635,7 +723,8 @@ function extractUnits(root = document.body, options = {}) {
   for (const run of runs) {
     const prepared = splitOversizedTextItems(run, maxLen, (node, len) => splitDomTextNode(node, len));
     for (const piece of cutRun(prepared, maxLen, measureItem)) {
-      const { text, markers } = serializeRun(piece, ctx.isProtected);
+      const { host, items } = peelRun(piece, null, ctx.isProtected);
+      const { text, markers } = serializeRun(items, ctx.isProtected);
       const trimmed = text.trim();
       const plain = stripMarkers(trimmed).trim();
       if (!trimmed || plain === '') continue; // 공백/마커뿐인 조각 제외
@@ -643,10 +732,16 @@ function extractUnits(root = document.body, options = {}) {
       // 두 경우를 받아냄: 사이트가 노드를 복제해 기번역 텍스트가 새 노드로 재등장 / 처음부터 한국어인 UI 문자열
       if (shouldSkipUnit(plain)) continue;
       const id = `unit_${translationId}_${Math.random().toString(36).slice(2, 8)}`;
+      const nodes = items.map(itemNode);
       unitMap.set(id, {
-        nodes: piece.map((item) => item.kind === 'text' ? item.node : item.el),
+        nodes,
         markers,
         text: trimmed,
+        lead: /^\s/.test(text),
+        tail: /\s$/.test(text),
+        host, // 감싼 요소 안으로 들어갔을 때만
+        source: siblingsText(nodes),
+        block: itemNode(piece[0]).parentElement, // 글이 속한 블록 — nodes의 부모는 안쪽 요소일 수 있다
       });
       units.push({ id, text: trimmed });
     }
@@ -2741,7 +2836,7 @@ function outermostRoots(roots) {
 }
 
 function unitRawText(unit) {
-  return unit.nodes.map((n) => n.textContent).join('\u0000');
+  return siblingsText(unit.nodes);
 }
 
 // 자동 번역은 편집 영역을 건드리지 않는다 — 사용자가 쓰고 있는 글이 번역되면 안 된다
@@ -2951,7 +3046,7 @@ function forgetUnit(id) {
 }
 
 function waitUntilVisible(id, unit) {
-  let el = unit.nodes[0].parentElement;
+  let el = unit.block;
   // display:contents 등 상자가 없는 요소는 관찰해도 신호가 안 온다
   while (el && el.getClientRects().length === 0) el = el.parentElement;
   if (!el) { unitMap.delete(id); return; }
@@ -2986,6 +3081,16 @@ function discardStaleUnit(id, unit) {
   if (unit.spot && unit.spot.isConnected) scheduleAutoScan(unit.spot);
 }
 
+// 단위의 글이나, 그 글을 블록까지 감싼 요소 중 가장 늦게 바뀐 시각
+function lastTouchedAt(unit, touchedAt) {
+  let latest = Math.max(...unit.nodes.map((n) => touchedAt.get(n) || 0));
+  for (let el = unit.nodes[0].parentElement; el; el = el.parentElement) {
+    latest = Math.max(latest, touchedAt.get(el) || 0);
+    if (el === unit.block) break;
+  }
+  return latest;
+}
+
 function flushAuto() {
   if (!auto || auto.inFlight || showingOriginal) return;
   const now = Date.now();
@@ -3005,8 +3110,7 @@ function flushAuto() {
       discardStaleUnit(id, unit);
       continue;
     }
-    const touched = Math.max(...unit.nodes.map((n) => auto.touchedAt.get(n) || 0),
-      auto.touchedAt.get(unit.nodes[0].parentElement) || 0);
+    const touched = lastTouchedAt(unit, auto.touchedAt);
     const readyAt = Math.min(touched + AUTO.SETTLE_MS,
       (auto.pendingSince.get(unit.spot) || now) + AUTO.SETTLE_MAX_MS);
     if (readyAt > now) { settleIn = Math.min(settleIn, readyAt - now); continue; }

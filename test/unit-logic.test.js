@@ -73,6 +73,9 @@ const silentConsole = { log() {}, warn() {}, error() {} };
 
 // ── Fake DOM (collectRuns/serialize/inject 로직 테스트용) ──
 
+// 마커를 줄이는 함수들 — serializeRun이 쓴다
+const PEEL = ['childItems', 'itemNode', 'isFootnoteMark', 'holdsContent', 'isEdgeNoise', 'peelRun', 'countAllLetters', 'countUnicodeRange'];
+
 function makeText(text) {
   return {
     nodeType: 3, parentNode: null, nextSibling: null,
@@ -204,7 +207,7 @@ test('hasNonInlineContent: 카드 링크(<a>안의 <div>) 감지', () => {
 });
 
 test('collectRuns: 평범한 문단 → 인라인들이 한 묶음', () => {
-  const { collectRuns } = load(['collectRuns', 'isFullyTranslatedElement']);
+  const { collectRuns } = load(['collectRuns', 'translatedPart', 'hasVisibleText', 'countAllLetters', 'countUnicodeRange']);
   const p = makeEl('p', [makeText('Click '), makeEl('a', [makeText('here')]), makeText(' now.')]);
   const runs = collectRuns(p, makeCtx());
   assert.strictEqual(runs.length, 1);
@@ -215,7 +218,7 @@ test('collectRuns: 평범한 문단 → 인라인들이 한 묶음', () => {
 });
 
 test('collectRuns: 혼합 컨테이너 — 컨테이너가 연속을 끊어 3단위로 분리', () => {
-  const { collectRuns } = load(['collectRuns', 'isFullyTranslatedElement']);
+  const { collectRuns } = load(['collectRuns', 'translatedPart', 'hasVisibleText', 'countAllLetters', 'countUnicodeRange']);
   const div = makeEl('div', [
     makeText('Posted yesterday.'),
     makeEl('p', [makeText('The update is out.')]),
@@ -229,7 +232,7 @@ test('collectRuns: 혼합 컨테이너 — 컨테이너가 연속을 끊어 3단
 });
 
 test('collectRuns: 카드 링크는 컨테이너로 재귀', () => {
-  const { collectRuns } = load(['collectRuns', 'isFullyTranslatedElement']);
+  const { collectRuns } = load(['collectRuns', 'translatedPart', 'hasVisibleText', 'countAllLetters', 'countUnicodeRange']);
   const card = makeEl('a', [
     makeEl('h3', [makeText('Title')]),
     makeEl('p', [makeText('Summary')]),
@@ -239,7 +242,7 @@ test('collectRuns: 카드 링크는 컨테이너로 재귀', () => {
 });
 
 test('collectRuns: 보호 요소는 void 아이템으로 묶음에 포함', () => {
-  const { collectRuns } = load(['collectRuns', 'isFullyTranslatedElement']);
+  const { collectRuns } = load(['collectRuns', 'translatedPart', 'hasVisibleText', 'countAllLetters', 'countUnicodeRange']);
   const p = makeEl('p', [makeText('Run '), makeEl('code', [makeText('npm i')]), makeText(' now.')]);
   const runs = collectRuns(p, makeCtx());
   assert.strictEqual(runs.length, 1);
@@ -247,7 +250,7 @@ test('collectRuns: 보호 요소는 void 아이템으로 묶음에 포함', () =
 });
 
 test('collectRuns: skip 요소와 번역된 노드는 묶음 경계', () => {
-  const { collectRuns } = load(['collectRuns', 'isFullyTranslatedElement']);
+  const { collectRuns } = load(['collectRuns', 'translatedPart', 'hasVisibleText', 'countAllLetters', 'countUnicodeRange']);
   const done = makeText('already translated');
   const div = makeEl('div', [
     makeText('before'),
@@ -262,7 +265,7 @@ test('collectRuns: skip 요소와 번역된 노드는 묶음 경계', () => {
 });
 
 test('collectRuns: 과대 인라인 요소는 컨테이너로 강등', () => {
-  const { collectRuns } = load(['collectRuns', 'isFullyTranslatedElement']);
+  const { collectRuns } = load(['collectRuns', 'translatedPart', 'hasVisibleText', 'countAllLetters', 'countUnicodeRange']);
   const bigEm = makeEl('em', [makeText('HUGE')]);
   const p = makeEl('p', [makeText('Intro.'), bigEm, makeText('Closing.')]);
   const runs = collectRuns(p, makeCtx({ isOversized: (el) => el === bigEm }));
@@ -271,7 +274,7 @@ test('collectRuns: 과대 인라인 요소는 컨테이너로 강등', () => {
 });
 
 test('collectRuns: 이미 전부 번역된 인라인 요소는 경계 취급 (노드별 폴백 재번역 방지)', () => {
-  const { collectRuns } = load(['collectRuns', 'isFullyTranslatedElement']);
+  const { collectRuns } = load(['collectRuns', 'translatedPart', 'hasVisibleText', 'countAllLetters', 'countUnicodeRange']);
   const innerTextNode = makeText('여기');
   const p = makeEl('p', [makeText('New sibling text. '), makeEl('a', [innerTextNode])]);
   const runs = collectRuns(p, makeCtx({ isTranslated: (n) => n === innerTextNode }));
@@ -294,7 +297,7 @@ test('normalizeWhitespace: 연속 공백/줄바꿈 → 스페이스 1개', () =>
 
 test('serializeRun: 숫자가 든 태그(h2)도 그대로 돌아오면 검증을 통과한다', () => {
   const { serializeRun, parseMarkerString, validateAgainstMarkers } = load(
-    ['serializeRun', 'normalizeWhitespace', 'hasVisibleText', 'parseMarkerString', 'validateAgainstMarkers']);
+    ['serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL, 'parseMarkerString', 'validateAgainstMarkers']);
   const run = ['h2', 'x-card2-v3'].map((tag) => ({ kind: 'pair', el: makeEl(tag, [makeText('Overview')]) }));
   const { text, markers } = serializeRun(run, () => false);
   assert.strictEqual(text, '<h0>Overview</h0><x-card-v1>Overview</x-card-v1>');
@@ -302,7 +305,7 @@ test('serializeRun: 숫자가 든 태그(h2)도 그대로 돌아오면 검증을
 });
 
 test('serializeRun: 마커 번호는 등장 순서, 속성 미포함, 텍스트 정규화', () => {
-  const { serializeRun, normalizeWhitespace } = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText']);
+  const { serializeRun, normalizeWhitespace } = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL]);
   const a = makeEl('a', [makeText('here')], { href: '/docs' });
   const b = makeEl('b', [makeText('more')]);
   const run = [
@@ -320,7 +323,7 @@ test('serializeRun: 마커 번호는 등장 순서, 속성 미포함, 텍스트 
 });
 
 test('serializeRun: 보호 요소는 self-closing, 내용 미노출', () => {
-  const fns = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText']);
+  const fns = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL]);
   const code = makeEl('code', [makeText('npm install')]);
   const run = [
     { kind: 'text', node: makeText('Run ') },
@@ -333,7 +336,7 @@ test('serializeRun: 보호 요소는 self-closing, 내용 미노출', () => {
 });
 
 test('serializeRun: 중첩 인라인 재귀 직렬화 + 내부 보호 요소', () => {
-  const fns = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText']);
+  const fns = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL]);
   const inner = makeEl('b', [makeText('the docs')]);
   const codeEl = makeEl('code', [makeText('x')]);
   const a = makeEl('a', [makeText('see '), inner, makeText(' and '), codeEl]);
@@ -344,7 +347,7 @@ test('serializeRun: 중첩 인라인 재귀 직렬화 + 내부 보호 요소', (
 });
 
 test('serializeRun: 텍스트 없는 pair 요소(아이콘 등)는 void로 자동 강등', () => {
-  const fns = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText']);
+  const fns = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL]);
   const icon = makeEl('i', []);
   const run = [{ kind: 'pair', el: icon }, { kind: 'text', node: makeText(' Home') }];
   const { text, markers } = fns.serializeRun(run, () => false);
@@ -560,7 +563,7 @@ test('hasVisibleText: script/style 서브트리는 보이는 텍스트가 아님
 });
 
 test('serializeRun: script만 품은 인라인 요소는 void로 강등 — JS 미노출 (faceplate-loader 회귀)', () => {
-  const fns = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText']);
+  const fns = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL]);
   const loader = makeEl('faceplate-loader', [makeText(' '), makeEl('script', [makeText('SML.load(["B0gCrsHjsR"]);')])]);
   const { text, markers } = fns.serializeRun([{ kind: 'pair', el: loader }], () => false);
   assert.strictEqual(text, '<faceplate-loader0/>');
@@ -568,12 +571,12 @@ test('serializeRun: script만 품은 인라인 요소는 void로 강등 — JS �
   assert.ok(text.indexOf('SML.load') === -1, 'JS 코드는 LLM에 노출 금지');
 });
 
-test('serializeRun: 보이는 텍스트 있는 요소 안의 script 자식은 void로 직렬화', () => {
-  const fns = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText']);
+test('serializeRun: 보이는 텍스트 있는 요소 안의 script 자식은 보내지 않는다', () => {
+  const fns = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL]);
   const a = makeEl('a', [makeText('Hello '), makeEl('script', [makeText('evil();')])]);
   const { text, markers } = fns.serializeRun([{ kind: 'pair', el: a }], () => false);
-  assert.strictEqual(text, '<a0>Hello <script1/></a0>');
-  assert.strictEqual(markers[1].kind, 'void');
+  assert.strictEqual(text, '<a0>Hello </a0>');
+  assert.strictEqual(markers.length, 1);
   assert.ok(text.indexOf('evil') === -1);
 });
 
@@ -589,9 +592,10 @@ function buildUnit(fns, parent, isProtected) {
 
 function loadInjectFns(translatedNodes, unitUndoRecords) {
   return load(
-    ['collectRuns', 'isFullyTranslatedElement', 'serializeRun', 'normalizeWhitespace', 'hasVisibleText', 'parseMarkerString',
-     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'injectUnit'],
+    ['collectRuns', 'translatedPart', 'serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL, 'parseMarkerString',
+     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'markerPlace', 'liveNodes', 'injectUnit', 'siblingsText'],
     {
+      isProtectedInline: () => false,
       console: silentConsole,
       translatedNodes,
       unitUndoRecords,
@@ -599,6 +603,116 @@ function loadInjectFns(translatedNodes, unitUndoRecords) {
     }
   );
 }
+
+// ── 마커 줄이기 ──────────────────────────────────────────
+
+function peeledUnit(fns, block) {
+  const { host, items } = fns.peelRun(fns.childItems(block, () => false), null, () => false);
+  const { text, markers } = fns.serializeRun(items, () => false);
+  const nodes = items.map(fns.itemNode);
+  return { nodes, markers, text: text.trim(), host, source: fns.siblingsText(nodes), lead: /^\s/.test(text), tail: /\s$/.test(text) };
+}
+
+function loadPeelFns(records = [], translatedNodes = new WeakSet()) {
+  return load(
+    ['serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL, 'parseMarkerString', 'validateAgainstMarkers',
+     'stripMarkers', 'buildNodesFromTree', 'markerPlace', 'liveNodes', 'injectUnit', 'siblingsText', 'setChildrenOf',
+     'hideUnitRecord', 'showUnitRecord', 'collectRuns', 'translatedPart'],
+    { console: silentConsole, translatedNodes, unitUndoRecords: records, isProtectedInline: () => false,
+      document: { createTextNode: (t) => makeText(t) } });
+}
+
+test('마커 줄이기: 글을 통째로 감싼 요소와 아이콘은 보내지 않고 그대로 둔다', () => {
+  const records = [];
+  const fns = loadPeelFns(records);
+  const icon = makeEl('svg');
+  const label = makeEl('span', [makeText('Comments ')]);
+  const a = makeEl('a', [icon, label, makeEl('i')]);
+  const p = makeEl('p', [makeText('\n '), a, makeText(' ')]);
+  const unit = peeledUnit(fns, p);
+  assert.strictEqual(unit.text, 'Comments');
+  assert.strictEqual(fns.injectUnit(unit, '댓글', false), 'ok');
+  assert.strictEqual(label.textContent, '댓글 ', '옆 글자와 붙지 않게 공백 유지');
+  assert.strictEqual(a.childNodes[0], icon);
+  assert.strictEqual(a.childNodes.length, 3);
+  fns.hideUnitRecord(records[0]);
+  assert.strictEqual(label.textContent, 'Comments ');
+  fns.showUnitRecord(records[0]);
+  assert.strictEqual(label.textContent, '댓글 ');
+});
+
+test('마커 줄이기: 겹겹이 싸인 요소는 마커 하나로 보내고, 겹친 구조는 지킨다', () => {
+  const records = [];
+  const fns = loadPeelFns(records);
+  const inner = makeEl('span', [makeText('here')]);
+  const icon = makeEl('svg');
+  const a = makeEl('a', [inner, icon]);
+  const p = makeEl('p', [makeText('Click '), a, makeText(' now')]);
+  const unit = peeledUnit(fns, p);
+  assert.strictEqual(unit.text, 'Click <a0>here</a0> now');
+  assert.strictEqual(fns.injectUnit(unit, '지금 <a0>여기</a0>를 클릭', false), 'ok');
+  assert.strictEqual(p.textContent, '지금 여기를 클릭');
+  assert.strictEqual(inner.parentNode, a);
+  assert.strictEqual(inner.textContent, '여기');
+  assert.strictEqual(a.childNodes[1], icon);
+  fns.hideUnitRecord(records[0]);
+  assert.strictEqual(p.textContent, 'Click here now');
+});
+
+test('원문 ↔ 번역: 글 사이에 낀 주석 노드의 순서도 원래대로', () => {
+  const records = [];
+  const fns = loadPeelFns(records);
+  const comment = Object.assign(makeText(''), { nodeType: 8 });
+  const p = makeEl('p', [makeText('One '), comment, makeEl('b', [makeText('two')])]);
+  const before = p.childNodes.slice();
+  assert.strictEqual(fns.injectUnit(peeledUnit(fns, p), '하나 <b0>둘</b0>', false), 'ok');
+  fns.hideUnitRecord(records[0]);
+  assert.ok(before.every((n, i) => p.childNodes[i] === n));
+});
+
+test('마커 줄이기: 각주 번호는 자리만 표시하고, 숫자와 코드는 문장에 남긴다', () => {
+  const fns = loadPeelFns();
+  const note = () => makeEl('sup', [makeEl('a', [makeEl('span', [makeText('[')]), makeText('1'), makeEl('span', [makeText(']')])])]);
+  const p = makeEl('p', [makeText('One.'), note(), makeText(' Two.'), note()]);
+  assert.strictEqual(peeledUnit(fns, p).text, 'One.<sup0/> Two.');
+  const count = makeEl('p', [makeEl('b', [makeText('3')]), makeText(' replies')]);
+  assert.strictEqual(peeledUnit(fns, count).text, '<b0>3</b0> replies');
+  const code = makeEl('code', [makeText('npm i')]);
+  const isCode = (el) => el === code;
+  const use = makeEl('p', [makeText('Use '), code]);
+  assert.strictEqual(fns.peelRun(fns.childItems(use, isCode), null, isCode).items.length, 2, '어순이 바뀔 수 있어 남긴다');
+  const link = { kind: 'pair', el: makeEl('a', [makeEl('b', [code])]) };
+  assert.strictEqual(fns.serializeRun([link], isCode).text, '<a0/>', '코드만 감싼 링크는 하나로');
+  const math = makeEl('p', [makeText('where n is '), makeEl('span', [makeEl('img', [], { alt: 'x^2' })])]);
+  assert.strictEqual(peeledUnit(fns, math).text, 'where n is <span0/>');
+});
+
+test('마커 줄이기: 감싼 요소를 남겨도 번역한 글을 다시 번역하지 않고, 덧붙은 새 글만 고른다', () => {
+  const translatedNodes = new WeakSet();
+  const fns = loadPeelFns([], translatedNodes);
+  const span = makeEl('span', [makeText('Hello '), makeEl('b', [makeText('you')])]);
+  const p = makeEl('p', [span, makeEl('sup', [makeText('[2]')])]);
+  assert.strictEqual(fns.injectUnit(peeledUnit(fns, p), '안녕 <b0>너</b0>', false), 'ok');
+  assert.strictEqual(fns.translatedPart(p, (n) => translatedNodes.has(n)), 'all');
+  const added = makeText(' More text');
+  span.appendChild(added);
+  const runs = fns.collectRuns(p, makeCtx({ isTranslated: (n) => translatedNodes.has(n) }));
+  assert.ok(runs.some((run) => run.length === 1 && run[0].node === added));
+  assert.ok(!runs.some((run) => run.some((item) => item.el === span)));
+});
+
+test('마커 줄이기: 기다리는 동안 사이트가 같은 글로 새로 그려도 적용하고, 다른 글이면 두지 않는다', () => {
+  const fns = loadPeelFns();
+  const span = makeEl('span', [makeText('Hello')]);
+  const p = makeEl('p', [span]);
+  const unit = peeledUnit(fns, p);
+  const redraw = (text) => { span.childNodes[0].isConnected = false; span.textContent = text; };
+  redraw('Hello');
+  assert.strictEqual(fns.injectUnit(unit, '안녕', false), 'ok');
+  assert.strictEqual(p.textContent, '안녕');
+  redraw('Bye');
+  assert.strictEqual(fns.injectUnit(unit, '안녕', false), 'gone');
+});
 
 test('injectUnit: 어순 교차 번역 — 링크가 올바른 원본 요소에 씌워짐', () => {
   const translatedNodes = new WeakSet();
@@ -654,12 +768,13 @@ test('원문 ↔ 번역: 원본 노드 실체가 원래 순서로 돌아오고, 
   const translatedNodes = new WeakSet();
   const records = [];
   const fns = load(
-    ['collectRuns', 'isFullyTranslatedElement', 'serializeRun', 'normalizeWhitespace', 'hasVisibleText', 'parseMarkerString',
-     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'injectUnit', 'siblingsText', 'setChildrenOf', 'hideUnitRecord', 'showUnitRecord'],
+    ['collectRuns', 'translatedPart', 'serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL, 'parseMarkerString',
+     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'markerPlace', 'liveNodes', 'injectUnit', 'siblingsText', 'setChildrenOf', 'hideUnitRecord', 'showUnitRecord'],
     {
       console: silentConsole,
       translatedNodes,
       unitUndoRecords: records,
+      isProtectedInline: () => false,
       unitMap: new Map(),
       document: { createTextNode: (t) => makeText(t) },
     }
@@ -699,12 +814,13 @@ test('원문 ↔ 번역: 원본과 다른 중첩으로 재배치된 번역도 �
   const translatedNodes = new WeakSet();
   const records = [];
   const fns = load(
-    ['collectRuns', 'isFullyTranslatedElement', 'serializeRun', 'normalizeWhitespace', 'hasVisibleText', 'parseMarkerString',
-     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'injectUnit', 'siblingsText', 'setChildrenOf', 'hideUnitRecord', 'showUnitRecord'],
+    ['collectRuns', 'translatedPart', 'serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL, 'parseMarkerString',
+     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'markerPlace', 'liveNodes', 'injectUnit', 'siblingsText', 'setChildrenOf', 'hideUnitRecord', 'showUnitRecord'],
     {
       console: silentConsole,
       translatedNodes,
       unitUndoRecords: records,
+      isProtectedInline: () => false,
       unitMap: new Map(),
       document: { createTextNode: (t) => makeText(t) },
     }
