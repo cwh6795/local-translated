@@ -1768,7 +1768,7 @@ const CHATS_KEY = 'chats';             // { "<chatId>": chat }
 const CHAT_PAGE_PREFIX = 'chatPage:';  // 페이지 본문은 커서 대화마다 따로 저장
 const CHAT_MAX = 20;                   // iOS는 닫힌 탭을 알려주지 않을 수 있어 개수로도 제한한다
 const CHAT_REPLY_TOKENS = 4096;
-const CHAT_THINK_TOKENS = { low: 4096, medium: 8192, high: 16384 }; // 생각에 쓰라고 더 주는 몫
+const CHAT_THINK_TOKENS = { low: 4096, medium: 8192, high: 16384, xhigh: 24576, max: 32768 }; // 생각에 쓰라고 더 주는 몫
 const CHAT_PAGE_MAX_TOKENS = 60000;    // 모델이 더 읽을 수 있어도 로컬에서는 너무 오래 걸린다
 const CHAT_UNKNOWN_CONTEXT = 16000;    // 서버가 한도를 알려주지 않을 때
 const CHAT_IDLE_MS = 600000;
@@ -2207,10 +2207,15 @@ async function streamAnswer(chat, turn, config, request, controller, touch) {
     err.tooLong = /context|too long|maximum.*tokens|n_ctx|exceed/i.test(message);
     return err;
   };
-  const response = await postChat(`${config.serverUrl.replace(/\/+$/, '')}/v1/chat/completions`, {
+  const effort = config.reasoningEffort || 'none';
+  const body = {
     model: config.model, messages: request.messages, max_tokens: request.maxTokens, temperature: 0.3,
-    stream: true, reasoning_effort: config.reasoningEffort || 'none',
-  }, config, controller.signal);
+    stream: true, reasoning_effort: effort,
+  };
+  const response = await postChat(`${config.serverUrl.replace(/\/+$/, '')}/v1/chat/completions`, body, config, controller.signal);
+  if (effort !== 'none' && body.reasoning_effort !== effort) {
+    turn.note = `${turn.note} 이 모델은 ${effort}를 지원하지 않아 ${body.reasoning_effort}로 답했어요.`.trim();
+  }
   if (!response.ok) throw fail(`서버 오류 (HTTP ${response.status}) ${(await response.text()).slice(0, 200)}`);
 
   const reader = response.body.getReader();
@@ -2266,6 +2271,14 @@ function visibleAnswer(raw) {
 
 // 'none'도 반드시 보낸다 — 빼면 reasoning 모델은 자기 기본값(대개 가장 깊은 생각)으로 돈다.
 // 이 값을 모르는 서버는 400으로 거절하므로 그때만 빼고 다시 보낸다
+// 지원하는 단계는 모델과 서버마다 다르고 미리 알 방법도 제각각이다. 거절당하면 가까운 아래 단계부터,
+// 아래가 다 안 되면 위 단계를 시도한다. 실제로 보낸 단계는 body에 남는다
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+function otherEfforts(effort) {
+  const at = EFFORTS.indexOf(effort);
+  return at < 0 ? [] : [...EFFORTS.slice(0, at).reverse(), ...EFFORTS.slice(at + 1)];
+}
+
 async function postChat(apiUrl, body, settings, signal) {
   const send = () => fetch(apiUrl, {
     method: 'POST',
@@ -2273,10 +2286,20 @@ async function postChat(apiUrl, body, settings, signal) {
     body: JSON.stringify(body),
     signal,
   });
-  const response = await send();
-  if (response.status !== 400 || body.reasoning_effort !== 'none') return response;
-  delete body.reasoning_effort;
-  return send();
+  const others = otherEfforts(body.reasoning_effort);
+  for (;;) {
+    const response = await send();
+    if (response.ok) return response;
+    if (body.reasoning_effort === 'none') {
+      if (response.status !== 400) return response;
+      delete body.reasoning_effort;
+      return send();
+    }
+    // 상태 코드는 서버마다 다르다(400, 422, 모델 템플릿이 거절하면 500) — 이유를 읽어 판단한다
+    if (others.length === 0 || !/effort|reasoning|think/i.test(await response.clone().text())) return response;
+    console.warn(`[LM Translate Background] reasoning_effort ${body.reasoning_effort} rejected, trying ${others[0]}`);
+    body.reasoning_effort = others.shift();
+  }
 }
 
 // 전처리·문서 분석의 제한 시간. 생각을 켠 모델은 30초 안에 못 끝내 결과를 통째로 버리게 된다

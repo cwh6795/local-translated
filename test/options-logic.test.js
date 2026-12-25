@@ -420,6 +420,8 @@ test('popup Reasoning 선택: 고를 수 있는 값이 설정 페이지와 같�
   };
   assert.strictEqual(values('popup/popup.html'), values('options/options.html'));
   assert.ok(values('popup/popup.html').includes('"none"'));
+  const dial = readFile('content.js').match(/const CHAT_EFFORTS = (\[.*\]);/)[1].replace(/'/g, '"');
+  assert.strictEqual(JSON.parse(dial).map(([v]) => `value="${v}"`).join(), values('popup/popup.html'), '질문 창 다이얼도 같다');
 });
 
 test('popup 모델 선택: 저장·목록 해석이 options와 같다', () => {

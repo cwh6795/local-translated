@@ -225,7 +225,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 - 여는 곳: 팝업 버튼, `⌥X`, 질문 버튼(`chatButton`: 모든 페이지의 오른쪽 아래, 번역 버튼 위에 뜨는 아이콘. 첫 글자가 나오기 전에는 `생각 중…`, 그 뒤에는 `답변 중…`이다. 그동안에도 번역 버튼과 함께 숨고, `답변 중…`이나 `답변 완료`로 바뀌면 숨어 있던 질문 버튼만 나왔다가(`callChatLauncher`) 같은 시간 뒤에 숨는다. 터치 기기에서 글을 선택하면 그 자리에 선택 버튼이 뜨므로 숨긴다), 글 선택 시 `질문하기`(`#lm-ask-button`), 선택 번역 말풍선. 창은 저절로 뜨지 않고 버튼 글자만 `생각 중…` → `답변 중…` → `답변 완료` → `대화`로 바뀐다
 - 미리 둔 질문(`chatPresets`, 문자열 배열)은 입력칸 위의 버튼이고 누르면 바로 보낸다. 직접 쓰는 중, 답을 기다리는 중, 이전 페이지의 대화를 보는 중에는 숨긴다. 붙인 글·사진은 보내면 떼어 낸다(대화에 남아 있어 이어서 물을 수 있다). 빈 배열은 '버튼 없음'이므로 기본값으로 되돌리지 말 것
-- **생각 다이얼**(`buildEffortDial`, 2026-12-25): 입력칸 왼쪽의 `생각 끔/낮음/중간/높음`. 위아래로 끌면 드럼처럼 돌고 톡 치기·휠·화살표 키로도 바뀐다. **그 페이지의 질문에만** 쓰고 설정은 바꾸지 않는다(`chatEffort`, 새로 고치거나 다른 페이지로 가면 설정값). 번역은 빠르게, 질문은 깊게 쓰기 위함이다. 질문마다 `turn.effort`로 저장되어 background가 다시 살아나도 유지되고, '다시 묻기'는 지금 다이얼 값을 쓴다. 생각에 쓸 토큰은 `CHAT_THINK_TOKENS`만큼 더 주되 모델이 읽을 수 있는 양의 25%를 넘지 않는다
+- **생각 다이얼**(`buildEffortDial`, 2026-12-25): 입력칸 왼쪽의 `off/low/medium/high/xhigh/max`(팝업·설정의 Reasoning과 같은 목록). 위아래로 끌면 드럼처럼 돌고 톡 치기·휠·화살표 키로도 바뀐다. **그 페이지의 질문에만** 쓰고 설정은 바꾸지 않는다(`chatEffort`, 새로 고치거나 다른 페이지로 가면 설정값). 번역은 빠르게, 질문은 깊게 쓰기 위함이다. 질문마다 `turn.effort`로 저장되어 background가 다시 살아나도 유지되고, '다시 묻기'는 지금 다이얼 값을 쓴다. 생각에 쓸 토큰은 `CHAT_THINK_TOKENS`만큼 더 주되 모델이 읽을 수 있는 양의 25%를 넘지 않는다
 - **사진 질문**: 데스크톱은 사진에 마우스를 올리면 오른쪽 위에 뜨는 작은 유리 아이콘(`#lm-image-button` — `paintGlass`가 뒤의 사진을 캔버스에 휘어 그린다. Safari 27은 `backdrop-filter: url()`을 무시하고 `-apple-visual-effect`도 웹페이지에서는 안 된다. 2초간 마우스를 멈추면 사진을 가리지 않게 사라진다), 터치 기기는 창 안의 `사진 고르기`(`startImagePick` — 창을 내리고 다음에 누른 사진을 크기와 상관없이 받는다. 버튼은 페이지에 사진이 없어도 보인다). 인용과 같은 자리(`chatQuote.image`)를 쓰고 질문 버튼은 `imagePresets`로 바뀐다. 사진 설명과 주변 글(`textAroundImage`)을 함께 보낸다
   - 사진은 **background가 주소로 직접 받는다**(`loadPageImage`). 페이지의 canvas·fetch는 다른 서버의 사진에서 막히고, 확장의 fetch는 CORS 허용이 없어도 된다(macOS Safari 27.2 실측, iOS 미확인). `captureVisibleTab`도 되지만 쓰지 않는다. 받을 때 API 토큰을 보내지 말 것
   - 긴 변 1280px JPEG로 바꿔 보내고, 같은 사진은 대화에 한 번만 싣는다. 사진을 못 보는 모델이라고 서버가 알려주면(`readsImages`) 보내지 않고 안내한다
@@ -347,7 +347,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
   translationMode: 'batch',  // 'batch'|'full'
   maxTokens: 0,              // 0 = 자동 계산 (아래 참고)
   apiTimeout: 0,             // 0 = 자동 계산
-  reasoningEffort: 'none',   // 'none'|'low'|'medium'|'high'
+  reasoningEffort: 'none',   // 'none'(화면에는 off)|'low'|'medium'|'high'|'xhigh'|'max'
   maxSegmentChars: 0,        // 0 = 1500, 하한 300으로 클램프. 블록 절단/패킹 공통 예산 (batchSize 은퇴 후 대체)
   nodeFallback: true,        // true = 마커 검증 실패 단위를 노드별 레거시 경로로 회복(서식 보존), false = 마커만 벗긴 평문 주입(번역만 보존)
   filterEnabled: true,       // true = 번역 전 LLM 전처리 — 비번역 단위(JS 코드·식별자 등)를 YES/NO 분류로 제외 (파이프라인 §2, fail-open)
@@ -375,6 +375,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - `maxTokens`/`apiTimeout` 자동 계산: `autoMaxTokens = max(2048, 1024 + totalChars*20)`, `autoTimeout = min(600000, 120000 + totalChars*500)` (2~10분. 바닥이 20초였을 땐 생각하는 모델로 짧은 글을 번역하면 반드시 시간 초과였다)
 - `reasoningEffort`: OpenAI 표준 필드명 `reasoning_effort`를 body에 그대로 추가만 함. **모델별 분기 로직 없음 — 의도적임.** vLLM/Ollama의 OpenAI 호환 엔드포인트는 이 필드를 받아서 서버가 알아서 모델별로 내부 변환(vLLM: `enable_thinking` 자동 주입, Ollama: 내부 `think` 필드로 매핑)해줌. LiteLLM 소스를 직접 까본 결과, LiteLLM도 self-hosted 모델(Ollama/vLLM 경유)에 대해서는 모델별 매핑 코드를 안 짜고 그냥 이 필드를 통과시키기만 함 — 그러니 이 프로젝트도 모델명으로 분기하는 대신 표준 필드만 통과시키는 걸로 결정함.
 - **`'none'`도 항상 명시해서 보낸다** (`postChat`, 2026-12-24). 예전엔 번역 요청에서만 필드를 뺐는데, 그러면 reasoning 모델이 자기 기본값(예: muse-glimmer는 `xhigh`)으로 돈다. 이 값을 모르는 서버가 400을 주면 필드를 빼고 한 번 더 보낸다
+- **지원하는 단계는 모델마다 다르다** — 목록은 모델과 상관없이 여섯 단계를 모두 보여주고, 서버가 effort를 이유로 거절하면 가까운 아래 단계부터, 아래가 다 안 되면 위 단계로 다시 보낸다(`otherEfforts`). 모델 이름으로 나누지 않는다. 상태 코드도 서버마다 달라 거절 문구를 본다. 질문하기는 바꿔 답했다고 답 아래에 알린다. 예: Qwen4(llama.cpp)는 `low`·`high`·`xhigh`만 받는다(2026-12-25 실측)
 - **LM Studio는 `none`을 받고도 무시할 수 있다**(2026-12-24 실측): 끄기를 지원하는 inkling-2-mini도 계속 생각했고, muse-glimmer-1.5는 `low`~`xhigh`만 지원한다. `low`는 LM Studio에서도 통하므로 느리면 `low`를 권할 것. 모델별 허용값은 `GET /api/v1/models`의 `capabilities.reasoning.allowed_options`
 - **LM Studio는 이 필드를 안정적으로 지원 안 함** (공식 문서 미기재, gpt-oss 한정 지원도 API 값이 무시되고 UI 설정값이 우선되는 미해결 버그 있음 — `lmstudio-bug-tracker#988`). 지금 당장은 켜도 눈에 띄는 효과가 없을 수 있음. vLLM/Ollama로 백엔드를 바꾸면 그때부터 제대로 작동하는 "미래 배선"으로 넣어둔 것.
 - **평소 쓰는 모델은 Qwen4-35B(llama.cpp)이고 실행 설정·샘플링 권장값·측정은 `docs/qwen4-local.md`에 있다.** 한국어에 중국어·영어를 섞던 문제(2026-12-24, LoRA 없이 `none`에서 질문하기 6/6·페이지 번역 4/6)는 한국어 보정 LoRA로 크게 줄었다(한자 0, 다른 조각은 번역 줄의 2~3%에 남음). 샘플링 값을 바꿔도 나아지지 않았다. 확장에 한자 감지·재번역은 넣지 않기로 했다. `none`은 llama.cpp에서 실제로 생각을 끈다

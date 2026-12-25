@@ -662,19 +662,24 @@ test('effectiveMaxConcurrent: 미설정/0/음수 → 1, 상한 16 클램프', ()
 });
 
 test('reasoning_effort: none도 보내고, 거절(400)당하면 빼고 다시 보낸다', () => {
-  const run = (statuses, effort) => {
+  const run = (statuses, effort, why = 'reasoning_effort "x" is not supported') => {
     const sent = [];
     // 동기 러너라 await를 걷어내고 실행한다
-    const postChat = new Function('fetch', 'buildApiHeaders',
+    const postChat = new Function('fetch', 'buildApiHeaders', 'otherEfforts', 'console',
       extract('postChat').replace(/await /g, '') + '\nreturn postChat;')(
-      (u, o) => { sent.push(JSON.parse(o.body).reasoning_effort || '없음'); return { status: statuses[sent.length - 1] }; },
-      () => ({}));
+      (u, o) => { sent.push(JSON.parse(o.body).reasoning_effort || '없음'); return { status: statuses[sent.length - 1], ok: statuses[sent.length - 1] === 200, clone: () => ({ text: () => why }) }; },
+      () => ({}), load(['otherEfforts'], { EFFORTS: ['low', 'medium', 'high', 'xhigh', 'max'] }).otherEfforts, { warn() {} });
     postChat('u', { reasoning_effort: effort }, {}, null);
     return sent;
   };
   assert.strictEqual(run([200], 'none').join(), 'none');
   assert.strictEqual(run([400, 200], 'none').join(), 'none,없음');
-  assert.strictEqual(run([400], 'low').join(), 'low', '사용자가 고른 값은 몰래 빼지 않는다');
+  assert.strictEqual(run([400, 400, 400, 400, 400], 'low').join(), 'low,medium,high,xhigh,max', '전부 안 되면 몰래 빼지 않고 거절을 알린다');
+  assert.strictEqual(run([400, 200], 'max').join(), 'max,xhigh', '모르는 단계면 하나 낮춘다');
+  assert.strictEqual(run([400, 200], 'medium').join(), 'medium,low');
+  assert.strictEqual(run([422, 500, 200], 'medium').join(), 'medium,low,high', '아래가 안 되면 위로. 상태 코드는 서버마다 다르다');
+  assert.strictEqual(run([500], 'none').join(), 'none');
+  assert.strictEqual(run([400], 'max', 'context too long').join(), 'max', '다른 이유의 거절은 그대로 알린다');
   assert.strictEqual(src.split("reasoning_effort: settings.reasoningEffort || 'none'").length - 1, 3, '세 요청이 같은 설정을 따른다');
 });
 

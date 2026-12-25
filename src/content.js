@@ -2588,8 +2588,8 @@ function buildChatUi() {
 // 번역은 빠르게, 질문은 깊게 쓰고 싶을 때를 위한 것. 위로 끌면 깊어진다.
 // 톡 치면 한 칸씩, 휠과 화살표 키로도 돌아간다
 
-const CHAT_EFFORTS = [['none', '끔'], ['low', '낮음'], ['medium', '중간'], ['high', '높음']];
-const DIAL_STEP = 26; // 한 칸을 넘기는 데 끄는 거리(px)
+const CHAT_EFFORTS = [['none', 'off'], ['low', 'low'], ['medium', 'medium'], ['high', 'high'], ['xhigh', 'xhigh'], ['max', 'max']];
+const DIAL_STEP = 20; // 한 칸을 넘기는 데 끄는 거리(px)
 
 function currentChatEffort() {
   if (chatEffort && chatEffort.url === chatPageUrl()) return chatEffort.value;
@@ -3045,9 +3045,10 @@ textarea {
   flex: 1; min-width: 0; height: 38px; max-height: 120px; padding: 8px 11px; resize: none; border: 1px solid var(--line);
   border-radius: 10px; background: var(--bg); line-height: 20px; outline-offset: -1px;
 }
+textarea::placeholder { white-space: nowrap; }
 textarea:focus { outline: 2px solid var(--accent); }
 .dial {
-  position: relative; flex: none; width: 46px; height: 38px; cursor: ns-resize; touch-action: none;
+  position: relative; flex: none; width: 56px; height: 38px; cursor: ns-resize; touch-action: none;
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; border-radius: 10px;
 }
 .dial:focus-visible { outline: 2px solid var(--accent); }
@@ -3057,7 +3058,7 @@ textarea:focus { outline: 2px solid var(--accent); }
 }
 .turning .drum { height: 104px; box-shadow: 0 4px 18px rgba(0,0,0,.22); }
 .dial-name { position: absolute; z-index: 1; top: 0; left: 0; right: 0; padding-top: 4px; background: var(--bg); color: var(--dim); font-size: 10px; line-height: 12px; text-align: center; }
-.level { position: absolute; top: calc(50% - 5px); left: 0; right: 0; font-size: 13px; font-weight: 600; line-height: 20px; text-align: center; transition: transform .2s ease, opacity .2s ease; }
+.level { position: absolute; top: calc(50% - 5px); left: 0; right: 0; font-size: 12.5px; font-weight: 600; line-height: 20px; text-align: center; transition: transform .2s ease, opacity .2s ease; }
 .held .level { transition: none; }
 .changed .level { color: var(--accent); }
 .send { flex: none; height: 38px; padding: 0 14px; border-radius: 10px; background: #4338ca; color: #fff; font-weight: 600; }
@@ -3075,10 +3076,10 @@ textarea:focus { outline: 2px solid var(--accent); }
   .presets { max-height: 104px; }
   .preset { padding: 9px 14px; border-radius: 20px; font-size: 15px; }
   textarea { font-size: 16px; height: 44px; padding: 11px 12px; }
-  .dial { width: 48px; height: 44px; }
+  .dial { height: 44px; }
   .dial-name { padding-top: 5px; }
-  .level { font-size: 14px; }
-  .send { height: 44px; font-size: 16px; }
+  .form { gap: 6px; padding: 0 12px; }
+  .send { height: 44px; padding: 0 11px; font-size: 16px; }
 }
 @media (pointer: coarse) and (max-width: 600px) {
   .panel {

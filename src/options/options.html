@@ -205,12 +205,14 @@
         <div class="field">
           <label for="reasoningEffort">Reasoning Effort</label>
           <select id="reasoningEffort">
-            <option value="none">끔</option>
-            <option value="low">Low</option>
-            <option value="medium">Medium</option>
-            <option value="high">High</option>
+            <option value="none">off</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+            <option value="xhigh">xhigh</option>
+            <option value="max">max</option>
           </select>
-          <span class="hint">OpenAI 표준 <code>reasoning_effort</code> 필드를 번역·전처리·문서 분석에 모두 보냅니다. '끔'이 통하지 않는 모델도 있습니다(LM Studio에서 확인). 끔인데도 느리면 Low로 바꿔 보세요.</span>
+          <span class="hint">OpenAI 표준 <code>reasoning_effort</code> 필드를 번역·전처리·문서 분석에 모두 보냅니다. 모델이 지원하지 않는 단계면 가까운 단계로 바꿔 보냅니다(아래 단계부터). off가 통하지 않는 모델도 있습니다(LM Studio에서 확인). off인데도 느리면 low로 바꿔 보세요.</span>
         </div>
       </section>
 

@@ -1340,9 +1340,9 @@ test('생각 다이얼: 고른 값은 그 페이지에서만 쓰고, 다른 페�
 });
 
 test('생각 다이얼: 위로 끌면 깊어지고 끝에서 멈춘다', () => {
-  const { dialPosition } = load(['dialPosition'], { DIAL_STEP: 26 });
-  assert.strictEqual(dialPosition(0, -52, 4), 2);
-  assert.strictEqual(dialPosition(2, 26, 4), 1);
+  const { dialPosition } = load(['dialPosition'], { DIAL_STEP: 20 });
+  assert.strictEqual(dialPosition(0, -40, 4), 2);
+  assert.strictEqual(dialPosition(2, 20, 4), 1);
   assert.strictEqual(Math.round(dialPosition(0, -999, 4)), 3);
   assert.strictEqual(Math.round(dialPosition(3, 999, 4)), 0);
 });

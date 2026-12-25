@@ -29,7 +29,7 @@ const DEFAULT_SETTINGS = {
   translationMode: 'batch',  // 'batch' | 'full'
   maxTokens: 0,              // 0 = auto-calculate
   apiTimeout: 0,             // 0 = auto-calculate
-  reasoningEffort: 'none',   // 'none' | 'low' | 'medium' | 'high'
+  reasoningEffort: 'none',   // 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   progressStyle: 'bar',      // 'bar' | 'circle' | 'none' — 페이지 진행률 표시기 (content script가 소비)
   saveTranslations: true,    // 번역을 저장해 두고 같은 글에 다시 쓴다 (options에서 편집)
   autoTranslate: false,      // 새로 나타난 글 자동 번역 (options에서 편집, content가 소비)
