@@ -2088,12 +2088,10 @@ function showImageButton(img) {
   withoutObserving(() => {
     const el = makeSelectionUi('button', '', () => askAboutImage(img));
     el.id = IMAGE_BUTTON_ID;
-    const label = document.createElement('span');
-    label.textContent = '질문하기';
-    el.append(label, chatIcon());
+    el.append(chatIcon());
     el.setAttribute('aria-label', '이 사진에 질문하기');
     document.body.appendChild(el);
-    // 사진이 화면 밖으로 나가 있어도 보이는 부분의 오른쪽 위에. right로 잡아야 글자가 왼쪽으로 펼쳐진다
+    // 사진이 화면 밖으로 나가 있어도 보이는 부분의 오른쪽 위에
     el.style.right = `${Math.max(document.documentElement.clientWidth - box.right, 0) + 8}px`;
     el.style.top = `${Math.max(box.top, 0) + 8}px`;
   });

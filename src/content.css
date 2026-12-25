@@ -302,7 +302,7 @@
 }
 
 /* 번역을 맡긴 글. 페이지 DOM은 그대로 두고 칠만 한다 */
-/* 사진을 가리지 않게 작은 유리 아이콘으로 두고, 가리키면 왼쪽으로 펼친다 */
+/* 사진을 가리지 않게 작은 유리 아이콘으로 둔다 */
 #lm-image-button {
   position: fixed;
   display: flex;
@@ -327,12 +327,9 @@
   background: rgba(24, 24, 30, 0.58);
 }
 
-#lm-image-button > * {
+#lm-image-button > svg {
   all: initial;
   pointer-events: none;
-}
-
-#lm-image-button > svg {
   display: block;
   width: 18px;
   height: 18px;
@@ -340,21 +337,6 @@
   stroke: #ffffff;
   stroke-width: 1.9;
   stroke-linejoin: round;
-}
-
-#lm-image-button > span {
-  max-width: 0;
-  overflow: hidden;
-  opacity: 0;
-  font: 600 13px/32px -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
-  color: #ffffff;
-  transition: max-width 0.25s ease, padding 0.25s ease, opacity 0.2s ease;
-}
-
-#lm-image-button:hover > span {
-  max-width: 72px;
-  padding: 0 6px 0 5px;
-  opacity: 1;
 }
 
 #lm-image-pick {
