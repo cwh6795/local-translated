@@ -543,6 +543,17 @@ function injectUnit(unit, translated, plain) {
   return 'ok';
 }
 
+// 방금 바뀐 글을 서서히 나타나게 한다. Web Animations라 페이지의 style·class를 건드리지 않는다
+function fadeInUnit({ parent, insertedNodes }) {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  // 글자는 직접 움직일 수 없어 감싼 요소를 쓴다. 다른 글도 든 요소면 바뀐 요소만
+  const alone = Array.from(parent.childNodes).every((n) => insertedNodes.includes(n) || !n.textContent.trim());
+  const targets = alone ? [parent] : insertedNodes.filter((n) => n.nodeType === 1);
+  for (const el of targets) {
+    if (el.animate) el.animate([{ opacity: 0.1, offset: 0 }], { duration: 450, easing: 'ease-out' });
+  }
+}
+
 // ── 원문 ↔ 번역 전환 (단위 하나) ─────────────────────────
 // 양쪽 노드 실체를 모두 기록에 들고 있어 LLM 없이 오갈 수 있다
 
@@ -3168,7 +3179,11 @@ function setupMessageHandler() {
           const status = injectUnit(unit, translated, !!plain);
           if (status === 'ok' && !plain) rememberTranslation(unit.text, translated);
           // 원문을 보는 중에 도착한 자동 번역 — 적용해 두되 화면은 원문으로 유지
-          if (status === 'ok' && showingOriginal) hideUnitRecord(unitUndoRecords[unitUndoRecords.length - 1]);
+          if (status === 'ok') {
+            const record = unitUndoRecords[unitUndoRecords.length - 1];
+            if (showingOriginal) hideUnitRecord(record);
+            else fadeInUnit(record);
+          }
           return { id, status };
         })); });
         console.log(`[LM Translate] inject-units: ${JSON.stringify(statuses.map((s) => s.status))}`);

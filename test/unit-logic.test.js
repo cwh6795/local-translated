@@ -755,6 +755,21 @@ test('extractFallbackNodes: 단위 서브트리의 텍스트 노드를 legacy �
   assert.strictEqual(fns.extractFallbackNodes('없는id').length, 0);
 });
 
+test('fadeInUnit: 글을 혼자 감싼 요소만 움직이고, 다른 글이 섞여 있으면 바뀐 요소만', () => {
+  const run = (others, reduce) => {
+    const moved = [];
+    const node = (name, type, text) => ({ nodeType: type, textContent: text, animate: () => moved.push(name) });
+    const inserted = [node('글자', 3, '번역'), node('링크', 1, '링크')];
+    const parent = { childNodes: [...inserted, ...others], animate: () => moved.push('부모') };
+    load(['fadeInUnit'], { window: { matchMedia: () => ({ matches: !!reduce }) } })
+      .fadeInUnit({ parent, insertedNodes: inserted });
+    return moved.join();
+  };
+  assert.strictEqual(run([{ textContent: ' \n' }]), '부모');
+  assert.strictEqual(run([{ textContent: '다른 글' }]), '링크');
+  assert.strictEqual(run([], true), '', '동작 줄이기를 켠 사용자');
+});
+
 test('readingRank: 보이는 본문 먼저, 메뉴와 접힌 글은 나중에', () => {
   const { readingRank } = load(['readingRank']);
   const view = { width: 1000, height: 800 };
