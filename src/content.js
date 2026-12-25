@@ -2041,6 +2041,7 @@ function readableText(root, image) {
 
 const IMAGE_BUTTON_ID = 'lm-image-button';
 const IMAGE_BUTTON_IDLE_MS = 2000;
+const IMAGE_BUTTON_SIZE = 36; // content.css와 같게
 const IMAGE_PICK_ID = 'lm-image-pick';
 const IMAGE_MARK = '[IMAGE]';
 let hoveredImage = null;
@@ -2089,13 +2090,85 @@ function showImageButton(img) {
     const el = makeSelectionUi('button', '', () => askAboutImage(img));
     el.id = IMAGE_BUTTON_ID;
     el.append(chatIcon());
+    const canvas = document.createElement('canvas');
     el.setAttribute('aria-label', '이 사진에 질문하기');
     document.body.appendChild(el);
     // 사진이 화면 밖으로 나가 있어도 보이는 부분의 오른쪽 위에
-    el.style.right = `${Math.max(document.documentElement.clientWidth - box.right, 0) + 8}px`;
-    el.style.top = `${Math.max(box.top, 0) + 8}px`;
+    const left = Math.min(box.right, document.documentElement.clientWidth) - IMAGE_BUTTON_SIZE - 8;
+    const top = Math.max(box.top, 0) + 8;
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+    try {
+      paintGlass(canvas, img, left, top, IMAGE_BUTTON_SIZE);
+      el.prepend(canvas);
+      el.classList.add('lm-glass');
+    } catch (err) { /* 그릴 수 없는 사진 — CSS의 흐린 유리로 남는다 */ }
   });
   wakeImageButton();
+}
+
+// Safari는 backdrop-filter로 배경을 휘게 하지 못한다(url()을 받고도 무시 — Safari 27 확인).
+// 버튼 뒤는 늘 사진이므로 그 부분을 캔버스에 옮겨 그리며 가장자리를 렌즈처럼 휜다.
+// 픽셀을 읽지 않으므로 다른 서버의 사진이어도 된다
+function paintGlass(canvas, img, left, top, size) {
+  const ratio = Math.max(2, window.devicePixelRatio || 1);
+  const n = Math.round(size * ratio);
+  const c = n / 2;
+  const flat = document.createElement('canvas');
+  flat.width = flat.height = canvas.width = canvas.height = n;
+  const at = paintedImageBox(img);
+  flat.getContext('2d').drawImage(img, (at.x - left) * ratio, (at.y - top) * ratio, at.width * ratio, at.height * ratio);
+
+  const g = canvas.getContext('2d');
+  // 바깥 원부터 안쪽으로 겹쳐 그린다. 원마다 확대율이 달라 배경이 휘어 보인다
+  for (let r = c; r > 0; r--) {
+    const zoom = 1 / glassBend(r / c);
+    g.save();
+    g.beginPath();
+    g.arc(c, c, r, 0, Math.PI * 2);
+    g.clip();
+    g.setTransform(zoom, 0, 0, zoom, c - c * zoom, c - c * zoom);
+    g.drawImage(flat, 0, 0);
+    g.restore();
+  }
+  g.beginPath();
+  g.arc(c, c, c, 0, Math.PI * 2);
+  g.fillStyle = 'rgba(18, 18, 26, 0.34)'; // 밝은 사진에서도 흰 아이콘이 보이게
+  g.fill();
+  const shine = g.createLinearGradient(0, 0, n, n);
+  [[0, 0.95], [0.35, 0.2], [0.65, 0.12], [1, 0.7]].forEach(([stop, alpha]) => shine.addColorStop(stop, `rgba(255, 255, 255, ${alpha})`));
+  g.beginPath();
+  g.arc(c, c, c - ratio * 0.6, 0, Math.PI * 2);
+  g.lineWidth = ratio * 1.2;
+  g.strokeStyle = shine;
+  g.stroke();
+}
+
+// 중심에서의 거리(0~1)마다 배경을 얼마나 안쪽에서 가져올지. 가운데는 그대로, 가장자리는 되비친다
+function glassBend(distance) {
+  const edge = Math.max(0, (distance - 0.45) / 0.55);
+  return 1 - 0.5 * edge * edge;
+}
+
+// 사진이 화면에 실제로 그려지는 자리 — object-fit이 있으면 요소의 자리와 다르다
+function paintedImageBox(img) {
+  const box = img.getBoundingClientRect();
+  const style = getComputedStyle(img);
+  const px = (name) => parseFloat(style[name]) || 0;
+  const x = box.left + px('borderLeftWidth') + px('paddingLeft');
+  const y = box.top + px('borderTopWidth') + px('paddingTop');
+  const w = box.right - px('borderRightWidth') - px('paddingRight') - x;
+  const h = box.bottom - px('borderBottomWidth') - px('paddingBottom') - y;
+  if (!style.objectFit || style.objectFit === 'fill') return { x, y, width: w, height: h };
+  const contain = Math.min(w / img.naturalWidth, h / img.naturalHeight);
+  const scale = {
+    cover: Math.max(w / img.naturalWidth, h / img.naturalHeight), contain, none: 1, 'scale-down': Math.min(1, contain),
+  }[style.objectFit];
+  const width = img.naturalWidth * scale;
+  const height = img.naturalHeight * scale;
+  const [ox, oy] = (style.objectPosition || '50% 50%').split(' ');
+  const offset = (value, room) => (/%$/.test(value) ? (room * parseFloat(value)) / 100 : parseFloat(value) || 0);
+  return { x: x + offset(ox, w - width), y: y + offset(oy, h - height), width, height };
 }
 
 function hideImageButton() {

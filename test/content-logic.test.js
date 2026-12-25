@@ -1167,6 +1167,25 @@ test('자동 번역 진행률: 적용된 만큼 차고, 끝나면 내리되 수�
   assert.strictEqual(env.log.join(), '25,50,hide');
 });
 
+test('사진 버튼의 유리: 사진이 실제로 그려진 자리를 찾고, 가운데는 휘지 않는다', () => {
+  const at = (objectFit, objectPosition) => {
+    const { paintedImageBox } = load(['paintedImageBox'], {
+      getComputedStyle: () => ({ objectFit, objectPosition, borderLeftWidth: '10px', borderTopWidth: '0px' }),
+    });
+    const b = paintedImageBox({
+      naturalWidth: 400, naturalHeight: 100, getBoundingClientRect: () => ({ left: 0, top: 0, right: 210, bottom: 100 }),
+    });
+    return [b.x, b.y, b.width, b.height].join();
+  };
+  assert.strictEqual(at('fill'), '10,0,200,100');
+  assert.strictEqual(at('cover', '50% 50%'), '-90,0,400,100');
+  assert.strictEqual(at('contain', '0% 100%'), '10,50,200,50');
+  assert.strictEqual(at('none', '5px 0px'), '15,0,400,100');
+  const { glassBend } = load(['glassBend']);
+  assert.strictEqual(glassBend(0.3), 1);
+  assert.strictEqual(glassBend(1), 0.5);
+});
+
 test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는 숨기고, 누르면 그 질문을 보낸다', () => {
   const sent = [];
   const run = (over) => {
