@@ -1403,6 +1403,17 @@ test('fadeOut: 서서히 없애고, 두 번 불러도 한 번만, 사라지는 �
   assert.ok(readContentCss().includes(`opacity ${later[0][1] / 1000}s`), 'CSS와 같은 시간');
 });
 
+test('질문 창: 터치 기기에서는 키보드를 저절로 띄우지 않는다', () => {
+  const focused = (touch) => {
+    let n = 0;
+    load(['focusChatInput'], { isTouchDevice: () => touch, chatUi: { input: { focus: () => { n++; } } } }).focusChatInput();
+    return n;
+  };
+  assert.strictEqual(focused(true), 0);
+  assert.strictEqual(focused(false), 1);
+  assert.strictEqual(src.split('input.focus(').length - 1, 1, '입력칸 포커스는 focusChatInput으로만');
+});
+
 test('sendQuestion: 보내면 붙인 사진을 떼고, 실패하면 그대로 둔다', () => {
   let message;
   // 바깥 변수(chatQuote)가 바뀌는지 봐야 해서 load 대신 직접 평가한다

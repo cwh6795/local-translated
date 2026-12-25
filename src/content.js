@@ -2043,7 +2043,12 @@ function openChat(mode, quote) {
   const last = chatUi.body.lastElementChild;
   if (last) chatUi.body.scrollTop += last.getBoundingClientRect().top - chatUi.body.getBoundingClientRect().top - 14;
   fitChatToKeyboard(); // 지난번에 키보드가 있던 자리가 남아 있을 수 있다
-  // 터치 기기는 입력칸을 눌러야 키보드가 올라온다 — 창과 키보드가 함께 올라오면 창이 중간에 한 번 더 튄다
+  focusChatInput();
+}
+
+// 터치 기기는 입력칸을 직접 눌러야 키보드가 올라온다 — 미리 둔 질문을 누를 수도 있고,
+// 창과 키보드가 함께 올라오면 창이 중간에 한 번 더 튄다
+function focusChatInput() {
   if (!isTouchDevice()) chatUi.input.focus({ preventScroll: true });
 }
 
@@ -2638,7 +2643,7 @@ function buildChatUi() {
   ui.dropQuote = dropQuote;
   ui.quoteImages = chatEl('div', 'quote-images');
   ui.quote.append(ui.quoteImages, ui.quoteText, dropQuote);
-  ui.elsewhere = chatButton('elsewhere', '이 페이지에 질문하기', () => { chatCurrent = null; renderChat(); ui.input.focus(); });
+  ui.elsewhere = chatButton('elsewhere', '이 페이지에 질문하기', () => { chatCurrent = null; renderChat(); focusChatInput(); });
   const form = chatEl('div', 'form');
   ui.input = chatEl('textarea');
   ui.input.rows = 1;
