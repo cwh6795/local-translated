@@ -1344,10 +1344,6 @@ function pageButtonLabel(running, translated, original, pending) {
   return translated && !original ? '원문' : '번역';
 }
 
-// 버튼에 보이는 한 글자 — 누르면 보게 될 것(가 = 한국어, A = 원문)이고, 번역 중에는 취소
-function pageButtonGlyph(label) {
-  return { 원문: 'A', 취소: '×', '취소 중': '×' }[label] || '가';
-}
 
 function renderPageButton() {
   const translated = hasTranslation();
@@ -1369,11 +1365,10 @@ function renderPageButton() {
     }
     const label = pageButtonLabel(manualRunning, translated, showingOriginal, pageButtonPending !== null);
     const shortcut = translated && !manualRunning ? settings.shortcutToggle : settings.shortcutTranslate;
-    el.textContent = pageButtonGlyph(label);
+    el.textContent = label === '원문' ? 'A' : '가'; // 누르면 보게 될 것. 번역 중에는 '가'에 테두리가 돌고, 누르면 취소된다
     el.setAttribute('aria-label', label);
     el.title = shortcut ? `${label} (${shortcutText(shortcut)})` : label;
-    el.classList.toggle('lm-cancel', manualRunning);
-    el.classList.toggle('lm-pending', pageButtonPending !== null);
+    el.classList.toggle('lm-busy', manualRunning || pageButtonPending !== null);
     el.classList.toggle('lm-hidden', pageButtonHidden);
   });
   renderChatLauncher();

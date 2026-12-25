@@ -197,12 +197,12 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 ### 페이지 버튼 (`pageButton`)
 
-2026-12-24 추가. 페이지 우하단에 뜨는 버튼(`#lm-translate-button`). 44px 동그라미에 한 글자(`pageButtonGlyph`)로 **누르면 보게 될 것**을 보여준다: 번역 전 `가`(번역), 번역 중 `×`(취소), 번역 후 `A`(원문)/`가`(번역) 전환. 뜻은 `aria-label`과 툴팁에 글자로 남는다. 값은 `'auto'`(외국어 페이지에만, 기본. 언어는 `lang`이 아니라 실제 글로 판단 — `looksKorean`) / `'on'` / `'off'`. 번역 중의 `취소`도 똑같이 숨는다.
+2026-12-24 추가. 페이지 우하단에 뜨는 버튼(`#lm-translate-button`). 44px 동그라미에 한 글자로 **누르면 보게 될 것**을 보여준다: 번역 전 `가`, 번역 후 `A`(원문)/`가`(번역) 전환. 누른 직후부터 번역이 끝날 때까지는 `가`에 테두리가 돌고(`lm-busy`) 누르면 취소된다 — `×`로 바꿨다가 사용자가 도는 `가`가 낫다고 했다. 취소하면 `번역이 취소되었습니다.` 안내가 뜬다. 뜻은 `aria-label`과 툴팁에 글자로 남는다. 값은 `'auto'`(외국어 페이지에만, 기본. 언어는 `lang`이 아니라 실제 글로 판단 — `looksKorean`) / `'on'` / `'off'`. 번역 중의 `취소`도 똑같이 숨는다.
 
 - **숨김은 `pageButtonHidden` 하나이고 질문 버튼도 함께 따른다**: 아래로 스크롤하거나 `pageButtonIdleSec`(기본 2초, 0 = 안 숨김) 동안 가만히 있으면(`wakePageButton`의 타이머) 오른쪽으로 흐려진다. 위로 스크롤, 화면 톡 치기, 마우스를 오른쪽 아래로 가져가기(`onPagePointer`)로 다시 나온다
 
 - **터치는 `touchend`에서 직접 처리하고 `preventDefault`** — `click`만 쓰면 iOS가 두 번 톡 치기를 페이지 확대로 처리하고, 그 판정을 기다리느라 반응도 늦다. `touch-action: manipulation`으로는 안 막혔다(iOS 27.3 시뮬레이터)
-- 누른 직후(`pageButtonPending`)에는 테두리가 돈다 — 쉬던 background가 깨어나는 데 몇 초 걸려 눌렸는지 알 수 없었다. 응답이 없으면 10초 뒤 멈춘다
+- 누른 직후(`pageButtonPending`)부터 테두리가 돈다 — 쉬던 background가 깨어나는 데 몇 초 걸려 눌렸는지 알 수 없었다. 응답이 없으면 10초 뒤 멈춘다
 - 버튼을 바꾸는 코드는 `renderPageButton()` 하나이고 `withoutObserving()` 안에서 돈다
 
 **알려주는 메시지는 모양이 하나다**(2026-12-25): `#lm-translate-notice`, `#lm-selection-toast`, 설정 화면의 `.save-toast` 모두 진한 검정·실패는 빨강(`#a81c1c`)·모서리 22px·14px 굵게·아래 가운데이고, 안내와 선택 번역 알림이 함께 뜨면 위아래로 쌓인다. 버튼(`번역 중… ×`, 사진 고르기, 질문 버튼)과 말풍선은 이 규칙에 들지 않는다.

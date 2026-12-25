@@ -818,7 +818,7 @@ test('페이지 버튼: 언어는 lang보다 실제 글을 믿는다', () => {
   assert.strictEqual(looksKorean([], '', '한국어 제목'), true);
 });
 
-test('페이지 버튼: 누르면 할 일을 한 글자로 보여주고 그대로 한다', () => {
+test('페이지 버튼: 누르면 할 일을 알려주고 그대로 한다', () => {
   const { pageButtonLabel } = load(['pageButtonLabel']);
   assert.strictEqual(pageButtonLabel(false, false, false), '번역');
   assert.strictEqual(pageButtonLabel(true, true, false), '취소');
@@ -827,8 +827,16 @@ test('페이지 버튼: 누르면 할 일을 한 글자로 보여주고 그대�
 
   assert.strictEqual(pageButtonLabel(false, false, false, true), '시작 중');
   assert.strictEqual(pageButtonLabel(true, false, false, true), '취소 중');
-  const { pageButtonGlyph } = load(['pageButtonGlyph']);
-  assert.strictEqual(['번역', '시작 중', '취소', '취소 중', '원문'].map(pageButtonGlyph).join(' '), '가 가 × × A');
+
+  const look = (running, translated, original, pending) => {
+    const el = { on: {}, setAttribute() {}, classList: { toggle: (c, v) => { el.on[c] = v; } } };
+    load(['renderPageButton', 'pageButtonLabel'], {
+      settings: {}, manualRunning: running, showingOriginal: original, pageButtonPending: pending ? 1 : null, pageButtonHidden: false, PAGE_BUTTON_ID: 'b',
+      hasTranslation: () => translated, shouldShowPageButton: () => true, isKoreanPage: () => false, withoutObserving: (f) => f(), pageUi: () => el, renderChatLauncher: () => {},
+    }).renderPageButton();
+    return el.textContent + (el.on['lm-busy'] ? '…' : '');
+  };
+  assert.strictEqual([look(false, false, false), look(false, false, false, true), look(true, true, false), look(false, true, false), look(false, true, true)].join(' '), '가 가… 가… A 가');
 
   const tap = (running, translated, isTrusted = true) => {
     const did = [];
