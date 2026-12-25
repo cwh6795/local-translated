@@ -174,7 +174,9 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 흐름: `MutationObserver` → 바뀐 블록만 `extractUnits(root, …)` → 화면 위아래 한 화면 이내에 올 때까지 대기(`IntersectionObserver`) → `auto-translate` → 기존 `inject-units`로 적용 → `auto-result`
 
 - 이미 번역해 둔 페이지에서 설정을 켜면 그 자리에서 시작한다(`setupSettingsSync`)
-- **꺼짐**: 번역 취소 / 페이지 이동(SPA 포함) / 설정 끔 / 팝업의 '끄기' / 서버 실패 연속 2번. 사유는 `autoStopReason`
+- **꺼짐**: 번역 취소 / 페이지 이동(SPA 포함) / 설정 끔 / 사용자가 끔(도는 페이지 버튼, `⌥A`, 팝업의 '끄기') / 서버 실패 연속 2번. 사유는 `autoStopReason`
+- **페이지 버튼도 함께 돈다**(`isAutoBusy`, 2026-12-25): 하단 막대와 같은 때에 켜지고 꺼져서 묶음 사이에 깜빡이지 않는다. 돌 때 누르면 그 묶음만이 아니라 **자동 번역 자체를 끈다**(`cancelAuto`) — 묶음만 취소하면 다음 글에서 곧바로 다시 돈다. 돌기 시작하고 1초 안에 누르면 원문 보기로 본다(화살표를 누르려던 것)
+- **다시 켜기**(`resumeAuto`): 안내의 '다시 켜기', 팝업의 '다시 켜기', 그리고 원문을 봤다가 **번역으로 돌아올 때 저절로**. 안내는 곧 사라져 기회를 놓치면 켤 수 없기 때문이다. 사용자가 껐거나 서버 실패로 꺼진 경우만이고, 설정이 꺼져 있거나 다른 페이지로 갔으면 켜지 않는다
 - **쉼**(꺼지지 않음): 원문을 보는 중 / 탭이 가려짐 / 10분간 조작 없음
 - SPA 이동 판정(`isRouteChange`)은 주소 변경 + (방문 기록 증가 또는 클릭·Enter 직후). 스크롤에 맞춰 `replaceState`만 하는 사이트에서 꺼지지 않게 하기 위함
 - **우리가 DOM을 바꾸는 코드는 반드시 `withoutObserving()` 안에서** — 안 그러면 주입·텍스트 분할을 사이트의 새 글로 보고 중복 추출한다
@@ -185,11 +187,11 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - **수동 번역 도중에 나타난 글은 그 번역에 끼워 넣는다**(2026-12-25). `extract-units` 때 이미 새 글 찾기를 켜 두고(`startAuto`), 찾은 글을 `joinManualTranslation` → background의 `session.addItems`로 넘긴다. 메인 번역 단계에서만 받고, 그 밖에는 거절되어 3초 뒤 다시 시도한다. 추가분도 전처리를 거친다(`dropUntranslatable`). 취소·실패하면 `hideProgress`의 `keepAuto: false`로 함께 꺼진다
 - 글이 추가되면 전체가 늘어 **퍼센트가 되감기고**, 그 이유를 `+6` 배지(`showAdded`)로 2초간 알린다. 사용자가 고른 방식이므로 숫자를 멈춰 두는 쪽으로 바꾸지 말 것
 
-메시지: background → content `auto-arm`, `auto-result {ok}` / popup → content `get-auto-state`, `auto-stop` / content → background `auto-translate {units, join}`(즉시 `{accepted}` 응답, `join`이면 진행 중인 수동 번역에 끼워 넣기), `auto-cancel` / content → popup `auto-state {active, reason}`
+메시지: background → content `auto-arm`, `auto-result {ok}` / popup → content `get-auto-state`, `auto-stop`, `auto-resume` / content → background `auto-translate {units, join}`(즉시 `{accepted}` 응답, `join`이면 진행 중인 수동 번역에 끼워 넣기), `auto-cancel` / content → popup `auto-state {active, reason, canResume}`
 
 ### 단축키 (`shortcutTranslate`, `shortcutToggle`, `shortcutChat`)
 
-기본 `⌥A` 번역/취소, `⌥Z` 원문 ↔ 번역, `⌥X` 질문하기. 값은 `'Alt+KeyA'` 꼴이고 빈 문자열이면 꺼짐. content script가 `keydown`(capture)을 직접 받는다 — 설정 화면에서 자유롭게 바꾸기 위함이고, 대신 content script가 없는 화면에서는 동작하지 않는다.
+기본 `⌥A` 번역/취소(자동 번역으로 버튼이 도는 중이면 자동 번역 끄기), `⌥Z` 원문 ↔ 번역, `⌥X` 질문하기. 값은 `'Alt+KeyA'` 꼴이고 빈 문자열이면 꺼짐. content script가 `keydown`(capture)을 직접 받는다 — 설정 화면에서 자유롭게 바꾸기 위함이고, 대신 content script가 없는 화면에서는 동작하지 않는다.
 
 - 글자(`event.key`)가 아니라 **키 위치(`event.code`)** 로 비교 — 한글 입력 상태와 `⌥` 특수문자에 영향받지 않음
 - 입력창·편집 영역에서는 무시(`⌥`+글자가 특수문자 입력이라서), 페이지가 만든 가짜 키 입력(`isTrusted: false`)도 무시
@@ -444,7 +446,7 @@ translationState = {
 
 ## 알려진 이슈 / 미해결
 
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 55개, `test/content-logic.test.js` 77개, `test/background-logic.test.js` 137개, `test/options-logic.test.js` 35개, 총 304개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 55개, `test/content-logic.test.js` 79개, `test/background-logic.test.js` 137개, `test/options-logic.test.js` 35개, 총 306개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**

@@ -274,12 +274,13 @@ test('원문 ↔ 번역: 번역하지 못한 노드는 건드리지 않는다', 
 
 // ── 단축키 ───────────────────────────────────────────────
 
-function pressKey(over, settings = { shortcutTranslate: 'Alt+KeyA', shortcutToggle: 'Alt+KeyZ' }) {
+function pressKey(over, settings = { shortcutTranslate: 'Alt+KeyA', shortcutToggle: 'Alt+KeyZ' }, autoBusy = false) {
   const box = { sent: [], toggled: 0, prevented: false };
   const fns = load(['shortcutFromEvent', 'isTypingTarget', 'onShortcutKey', 'isChatHost'], {
     settings, CHAT_HOST_ID: 'lm-chat',
     toggleView: () => { box.toggled++; },
     requestToggle: () => box.sent.push('toggle-translate'),
+    isAutoBusy: () => autoBusy, cancelAuto: () => box.sent.push('cancel-auto'),
   });
   fns.onShortcutKey({ isTrusted: true, altKey: true, code: 'KeyA', target: 'BODY',
     composedPath: () => [{ tagName: typeof over.target === 'string' ? over.target : 'BODY', isContentEditable: !!over.editable }],
@@ -292,6 +293,7 @@ test('단축키: 설정한 키만 받고, 받은 키는 페이지로 넘기지 �
   assert.strictEqual(a.sent.join(), 'toggle-translate', '한글 입력 상태에서도 키 위치로 인식');
   assert.ok(a.prevented);
   assert.strictEqual(pressKey({ code: 'KeyZ' }).toggled, 1);
+  assert.strictEqual(pressKey({}, undefined, true).sent.join(), 'cancel-auto', '자동 번역 중이면 버튼과 똑같이 끈다');
   assert.strictEqual(pressKey({ target: { id: 'lm-chat' } }).sent.length, 0, '질문을 쓰는 중에는 번역하지 않는다');
   const other = pressKey({ shiftKey: true });
   assert.ok(other.sent.length === 0 && !other.prevented, '조합이 다르면 무시');
@@ -723,6 +725,7 @@ test('자동 번역: 서버 실패가 연속 2번이면 끄고, 성공하면 다
   const mk = () => {
     const env = { stopped: null, unitMap: new Map([['u', {}]]), auto: { failures: 0, queue: new Set(), inFlight: null } };
     const { finish } = new Function('AUTO', 'env', `
+      const resumeAuto = () => {};
       let auto = env.auto; const unitMap = env.unitMap;
       const clearTimeout = () => {}, stopSessionKeepalive = () => {}, renderAutoProgress = () => {}, progressState = { visible: false }, showPageNotice = (text) => { env.notice = text; }, pruneUndoRecords = () => {}, scheduleAutoFlush = () => {};
       const stopAuto = (r) => { env.stopped = r; };
@@ -746,6 +749,42 @@ test('자동 번역: 원문을 보는 동안은 쉰다', () => {
   for (const name of ['runAutoScan', 'flushAuto']) {
     assert.ok(/if \([^\n]*showingOriginal\) return;/.test(extract(name)), `${name} — 원문을 새 글로 보고 다시 번역하면 안 됨`);
   }
+});
+
+test('자동 번역: 꺼도 번역을 다시 보면 켜지고, 기다리던 글을 잊지 않는다', () => {
+  const run = (over = {}, route = '/a') => {
+    const env = { auto: { route: { key: '/a', historyLength: 1 }, queue: new Set(['q']), waiting: new Map([['el', ['w1', 'w2']]]), mutations: { disconnect() {} }, visibility: { disconnect() {} } },
+      unitMap: new Map([['q', 1], ['w1', 1], ['w2', 1], ['done', 1]]), started: 0, settings: { autoTranslate: true }, ...over };
+    const api = new Function('env', 'route', `
+      let auto = env.auto, autoStopReason = null, autoStopRoute = null, showingOriginal = false, manualRunning = false;
+      const { unitMap, settings } = env, AUTO_ACTIVITY_EVENTS = [], AUTO = { NAV_CLICK_MS: 2000 }, history = { length: 1 };
+      const document = { removeEventListener() {} }, noop = () => {}, clearTimeout = noop, renderAutoProgress = noop, renderPageButton = noop,
+        reportAutoState = noop, scheduleAutoFlush = noop, fadeOut = noop, pageUi = noop, pageKey = () => route, hasTranslation = () => true;
+      const showOriginal = () => { showingOriginal = true; }, showTranslation = () => { showingOriginal = false; }, keepScrollPosition = (fn) => fn();
+      const startAuto = () => { env.started++; auto = {}; };
+      ${['stopAuto', 'isRouteChange', 'canResumeAuto', 'resumeAuto', 'toggleView'].map(extract).join('\n')}
+      return { stopAuto, toggleView, resumeAuto };`)(env, route);
+    return { env, ...api };
+  };
+  const a = run();
+  a.stopAuto('user');
+  assert.strictEqual(Array.from(a.env.unitMap.keys()).join(), 'done', '남겨 두면 다시 켤 때 이미 다룬 글로 보고 건너뛴다');
+  a.toggleView();
+  assert.strictEqual(a.env.started, 0, '원문을 보는 동안은 꺼진 채');
+  a.toggleView();
+  assert.strictEqual(a.env.started, 1);
+  const link = run();
+  link.stopAuto('user'); link.toggleView(); link.resumeAuto();
+  assert.strictEqual(link.env.started, 1, '원문을 보던 중 다시 켜기 — 번역으로 돌아가면서 한 번만 켠다');
+  const started = (r, reason) => { r.stopAuto(reason); r.toggleView(); r.toggleView(); return r.env.started; };
+  assert.strictEqual(started(run({ settings: { autoTranslate: false } }), 'user'), 0, '설정을 끈 경우');
+  assert.strictEqual(started(run({}, '/b'), 'user'), 1, '스크롤에 맞춰 주소만 고쳐 쓰는 사이트');
+  assert.strictEqual(started(run(), 'restart'), 0, '번역 전체를 취소한 경우');
+});
+
+test('배선: 수동 번역이 끝나면 막대를 내린 뒤 버튼을 그린다 (자동 번역 중으로 보고 계속 돌지 않게)', () => {
+  const handler = src.slice(src.indexOf("case 'hideProgress'"), src.indexOf("case 'auto-arm'"));
+  assert.ok(handler.indexOf('hideProgressBar') < handler.indexOf('settlePageButton()'));
 });
 
 // ── 페이지 버튼 ─────────────────────────────────────────
@@ -780,23 +819,26 @@ test('페이지 버튼: 누르면 할 일을 알려주고 그대로 한다', () 
   assert.strictEqual(pageButtonLabel(false, false, false, true), '시작 중');
   assert.strictEqual(pageButtonLabel(true, false, false, true), '취소 중');
 
-  const look = (running, translated, original, pending) => {
+  const look = (running, translated, original, pending, autoBusy) => {
     const el = { on: {}, dataset: {}, replaceChildren() {}, setAttribute() {}, classList: { toggle: (c, v) => { el.on[c] = v; } } };
     load(['renderPageButton', 'pageButtonLabel'], {
+      isAutoBusy: () => !!autoBusy, autoBusySince: 0,
       settings: {}, manualRunning: running, PAGE_ICONS: {}, svgIcon: () => null, showingOriginal: original, pageButtonPending: pending ? 1 : null, pageButtonHidden: false, PAGE_BUTTON_ID: 'b',
       hasTranslation: () => translated, shouldShowPageButton: () => true, isKoreanPage: () => false, withoutObserving: (f) => f(), pageUi: () => el, renderChatLauncher: () => {},
     }).renderPageButton();
     return el.dataset.icon + (el.on['lm-busy'] ? '…' : '');
   };
-  assert.strictEqual([look(false, false, false), look(false, false, false, true), look(true, true, false), look(false, true, false), look(false, true, true)].join(' '), 'translate translate… translate… original translate');
+  assert.strictEqual([look(false, false, false), look(false, false, false, true), look(true, true, false), look(false, true, false), look(false, true, true), look(false, true, false, false, true)].join(' '),
+    'translate translate… translate… original translate translate…');
 
-  const tap = (running, translated, isTrusted = true) => {
+  const tap = (running, translated, isTrusted = true, busyFor = null) => {
     const did = [];
     const { tap: go } = new Function('did', `
       let lastTapAt = 0, pageButtonPending = null; const setTimeout = () => 1, renderPageButton = () => {}, settlePageButton = () => {};
       const manualRunning = ${running};
       const hasTranslation = () => ${translated}, toggleView = () => did.push('toggle');
-      const requestToggle = () => did.push('toggle-translate');
+      const requestToggle = () => did.push('toggle-translate'), cancelAuto = () => did.push('cancel-auto');
+      const isAutoBusy = () => ${busyFor !== null}, autoBusySince = Date.now() - ${busyFor || 0};
       ${extract('onPageButtonTap')}
       return { tap: onPageButtonTap };`)(did);
     const event = { isTrusted, stopPropagation() {} };
@@ -807,6 +849,8 @@ test('페이지 버튼: 누르면 할 일을 알려주고 그대로 한다', () 
   assert.strictEqual(tap(true, true), 'toggle-translate', '번역 중이면 취소가 우선');
   assert.strictEqual(tap(false, true), 'toggle');
   assert.strictEqual(tap(false, false, false), '', '페이지가 만든 가짜 클릭');
+  assert.strictEqual(tap(false, true, true, 5000), 'cancel-auto', '자동 번역으로 도는 중이면 끈다');
+  assert.strictEqual(tap(false, true, true, 300), 'toggle', '화살표를 누르려는 순간 돌기 시작했으면 원문 보기');
 });
 
 test('번역 요청: 확장과 연결이 끊긴 페이지면 새로 고치라고 알린다', () => {
@@ -1172,7 +1216,7 @@ test('자동 번역 진행률: 적용된 만큼 차고, 끝나면 내리되 수�
     const withoutObserving = (fn) => fn();
     const updateProgressBar = (percent) => { progressState.visible = true; env.log.push(percent); };
     const hideProgressBar = () => { progressState.visible = false; env.log.push('hide'); };
-    const showAdded = (n) => env.log.push('+' + n);
+    const showAdded = (n) => env.log.push('+' + n), renderPageButton = () => {};
     ${extract('renderAutoProgress').replace(/\bauto\b/g, 'env.auto').replace(/\bmanualRunning\b/g, 'env.manualRunning')}
     return renderAutoProgress;`)(env);
   const fire = () => { const fn = env.timer; env.timer = null; if (fn) fn(); };
@@ -1205,7 +1249,7 @@ test('자동 번역 진행률: 글이 추가되면 배지를 띄우고 되감기
     const withoutObserving = (fn) => fn();
     const updateProgressBar = (percent) => { progressState.visible = true; env.log.push(Math.round(percent)); };
     const hideProgressBar = () => { progressState.visible = false; };
-    const showAdded = (n) => env.log.push('+' + n);
+    const showAdded = (n) => env.log.push('+' + n), renderPageButton = () => {};
     ${extract('renderAutoProgress').replace(/\bauto\b/g, 'env.auto')}
     return renderAutoProgress;`)(env);
   const first = { ids: ['a', 'b'], done: new Set(['a']) };

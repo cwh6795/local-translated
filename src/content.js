@@ -1143,6 +1143,7 @@ function viewState() {
 function toggleView() {
   if (manualRunning || !hasTranslation()) return;
   keepScrollPosition(showingOriginal ? showTranslation : showOriginal);
+  if (!showingOriginal) resumeAuto(); // 자동 번역을 껐더라도 번역을 다시 보면 켜진다
   renderPageButton();
 }
 
@@ -1232,7 +1233,8 @@ function onShortcutKey(event) {
   if (!event.isTrusted || event.repeat || isTypingTarget(event.composedPath()[0]) || isChatHost(event.target)) return;
   const pressed = shortcutFromEvent(event);
   if (pressed === settings.shortcutTranslate) {
-    requestToggle();
+    if (isAutoBusy()) cancelAuto();
+    else requestToggle();
   } else if (pressed === settings.shortcutToggle) {
     toggleView();
   } else if (pressed === settings.shortcutChat) {
@@ -1304,12 +1306,12 @@ function longTexts(root) {
   return texts;
 }
 
-function pageButtonLabel(running, translated, original, pending) {
+function pageButtonLabel(running, translated, original, pending, autoBusy) {
   if (pending) return running ? '취소 중' : '시작 중';
   if (running) return '취소';
+  if (autoBusy) return '자동 번역 끄기';
   return translated && !original ? '원문' : '번역';
 }
-
 
 // 누르면 할 일: 번역(文A) 또는 원문으로 되돌리기
 const PAGE_ICONS = {
@@ -1317,8 +1319,12 @@ const PAGE_ICONS = {
   original: 'M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
 };
 
+let autoBusySince = 0; // 버튼이 자동 번역 때문에 돌기 시작한 시각. 0 = 안 도는 중
+
 function renderPageButton() {
   const translated = hasTranslation();
+  const autoBusy = isAutoBusy();
+  autoBusySince = autoBusy ? autoBusySince || Date.now() : 0;
   const show = shouldShowPageButton(settings.pageButton, isKoreanPage(), translated);
   withoutObserving(() => {
     let el = pageUi(PAGE_BUTTON_ID);
@@ -1335,8 +1341,8 @@ function renderPageButton() {
       el.addEventListener('touchend', onPageButtonTouchEnd, { passive: false });
       document.body.appendChild(el);
     }
-    const label = pageButtonLabel(manualRunning, translated, showingOriginal, pageButtonPending !== null);
-    const shortcut = translated && !manualRunning ? settings.shortcutToggle : settings.shortcutTranslate;
+    const label = pageButtonLabel(manualRunning, translated, showingOriginal, pageButtonPending !== null, autoBusy);
+    const shortcut = translated && !manualRunning && !autoBusy ? settings.shortcutToggle : settings.shortcutTranslate;
     const icon = label === '원문' ? 'original' : 'translate'; // 번역 중에는 번역 그림에 테두리가 돌고, 누르면 취소된다
     if (el.dataset.icon !== icon) {
       el.dataset.icon = icon;
@@ -1344,7 +1350,7 @@ function renderPageButton() {
     }
     el.setAttribute('aria-label', label);
     el.title = shortcut ? `${label} (${shortcutText(shortcut)})` : label;
-    el.classList.toggle('lm-busy', manualRunning || pageButtonPending !== null);
+    el.classList.toggle('lm-busy', manualRunning || autoBusy || pageButtonPending !== null);
     el.classList.toggle('lm-hidden', pageButtonHidden);
   });
   renderChatLauncher();
@@ -1355,7 +1361,9 @@ function onPageButtonTap(event) {
   const now = Date.now();
   if (!event.isTrusted || now - lastTapAt < 600) return; // 두 번 톡 쳐서 시작하자마자 취소되는 것 방지
   lastTapAt = now;
-  if (!manualRunning && hasTranslation()) toggleView();
+  // 원문을 보려고 화살표를 누르는 순간 돌기 시작할 수 있다 — 바뀐 뒤 1초까지는 원문 보기로 본다
+  if (isAutoBusy() && now - autoBusySince >= 1000) cancelAuto();
+  else if (!manualRunning && hasTranslation()) toggleView();
   else {
     if (pageButtonPending !== null) return;
     pageButtonPending = setTimeout(settlePageButton, 10000);
@@ -1455,7 +1463,7 @@ function setupPageButton() {
 
 // 단축키·페이지 버튼으로 시작·취소한 번역의 안내 — 팝업이 닫혀 있어 보여줄 곳이 페이지뿐이다
 let noticeTimer = null;
-function showPageNotice(text, failed) {
+function showPageNotice(text, failed, action) { // action = { label, run } — 안내 옆의 버튼
   withoutObserving(() => {
     let el = pageUi('lm-translate-notice');
     if (!el) {
@@ -1467,9 +1475,19 @@ function showPageNotice(text, failed) {
     }
     el.textContent = text;
     el.classList.toggle('lm-failed', !!failed);
+    if (action) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = action.label;
+      button.addEventListener('click', (event) => {
+        event.stopPropagation();
+        if (event.isTrusted) action.run();
+      });
+      el.append(button);
+    }
   });
   clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => fadeOut(pageUi('lm-translate-notice')), failed ? 12000 : 4000);
+  noticeTimer = setTimeout(() => fadeOut(pageUi('lm-translate-notice')), failed ? 12000 : action ? 8000 : 4000);
 }
 
 // ── 선택 번역 ────────────────────────────────────────────
@@ -3249,6 +3267,7 @@ textarea:focus { outline: 2px solid var(--accent); }
 function setupRouteReset() {
   window.addEventListener('popstate', () => {
     stopAuto('navigation');
+    autoStopReason = 'navigation'; // 그 전에 꺼 두었더라도 다시 켜지 않는다
     originalMap.clear();
     unitMap.clear();
     unitUndoRecords = [];
@@ -3287,6 +3306,7 @@ const AUTO = {
 
 let auto = null;            // 켜져 있을 때만 객체. 꺼지면 null
 let autoStopReason = null;  // 마지막으로 꺼진 이유 — 팝업 표시용
+let autoStopRoute = null;   // 꺼질 때의 주소 — 다른 페이지로 간 뒤에는 다시 켜지 않는다
 const translationCache = new Map(); // 원문(마커 포함) → 번역. 같은 글이 다시 그려지면 LLM 없이 적용
 
 function rememberTranslation(text, translated) {
@@ -3400,6 +3420,9 @@ function stopAuto(reason) {
   const a = auto;
   auto = null;
   autoStopReason = reason;
+  autoStopRoute = a.route;
+  // 아직 안 보낸 글을 남겨 두면 다시 켤 때 이미 다룬 글로 보고 건너뛴다
+  [...a.queue, ...Array.from(a.waiting.values()).flat()].forEach((id) => unitMap.delete(id));
   renderAutoProgress();
   a.mutations.disconnect();
   a.visibility.disconnect();
@@ -3415,11 +3438,37 @@ function stopAuto(reason) {
     stopSessionKeepalive();
     try { chrome.runtime.sendMessage({ action: 'auto-cancel' }); } catch (err) { /* background 부재 */ }
   }
+  renderPageButton();
   reportAutoState();
 }
 
+// 페이지 버튼이 자동 번역 때문에 도는 중인가. 하단 막대와 함께 켜지고 꺼져서 묶음 사이에 깜빡이지 않는다
+function isAutoBusy() {
+  return !!auto && !manualRunning && !showingOriginal && progressState.visible;
+}
+
+// 사용자가 끔 — 이 묶음만 취소하면 다음 글에서 곧바로 다시 돈다
+function cancelAuto() {
+  stopAuto('user');
+  showPageNotice('자동 번역이 취소되었습니다.', false, { label: '다시 켜기', run: resumeAuto });
+}
+
+// 사용자가 껐거나 서버 문제로 꺼진 자동 번역만, 같은 페이지에서 다시 켤 수 있다
+function canResumeAuto() {
+  return !auto && !manualRunning && settings.autoTranslate === true && hasTranslation()
+    && (autoStopReason === 'user' || autoStopReason === 'server')
+    && !isRouteChange(autoStopRoute, { key: pageKey(), historyLength: history.length, sinceClick: Infinity });
+}
+
+function resumeAuto() {
+  if (!canResumeAuto()) return;
+  if (showingOriginal) { toggleView(); return; } // 번역으로 돌아가면서 켜진다
+  startAuto();
+  fadeOut(pageUi('lm-translate-notice'));
+}
+
 function autoState() {
-  return { action: 'auto-state', active: !!auto && !manualRunning, reason: autoStopReason };
+  return { action: 'auto-state', active: !!auto && !manualRunning, reason: autoStopReason, canResume: canResumeAuto() };
 }
 
 function reportAutoState() {
@@ -3724,18 +3773,22 @@ function renderAutoProgress() {
     const end = () => {
       if (manualRunning) return;
       if (a) a.finished = a.shownTotal = 0;
-      if (progressState.visible) withoutObserving(hideProgressBar);
+      if (!progressState.visible) return;
+      withoutObserving(hideProgressBar);
+      renderPageButton();
     };
     if (!progressState.visible) end();
     else autoProgressTimer = setTimeout(end, a && a.queue.size > 0 ? 3500 : 900);
     return;
   }
   const show = () => withoutObserving(() => {
+    const appearing = !progressState.visible;
     const total = a.finished + batch.ids.length + a.queue.size;
     const added = progressState.visible ? total - a.shownTotal : 0;
     a.shownTotal = total;
     updateProgressBar(((a.finished + batch.done.size) / total) * 100, '새 글 번역 중');
     if (added > 0) showAdded(added);
+    if (appearing) renderPageButton();
   });
   if (progressState.visible) show();
   else autoProgressTimer = setTimeout(show, 500);
@@ -3760,7 +3813,7 @@ function finishAutoBatch(batch, result) {
   auto.failures++;
   if (auto.failures >= AUTO.MAX_FAILURES) {
     stopAuto('server');
-    showPageNotice('서버 응답이 계속 실패해 자동 번역을 껐습니다', true);
+    showPageNotice('서버 응답이 계속 실패해 자동 번역을 껐습니다', true, { label: '다시 켜기', run: resumeAuto });
     return;
   }
   batch.ids.forEach((id) => { if (unitMap.has(id)) auto.queue.add(id); });
@@ -3910,9 +3963,9 @@ function setupMessageHandler() {
 
       case 'hideProgress':
         manualRunning = false;
-        settlePageButton();
         if (!message.keepAuto) stopAuto('restart'); // 취소·실패한 번역 — 도중에 켜 둔 자동 번역도 끈다
         withoutObserving(hideProgressBar);
+        settlePageButton(); // 막대를 내린 뒤에 — 먼저 그리면 자동 번역 중으로 보고 버튼이 계속 돈다
         stopSessionKeepalive(); // background가 finally에서 반드시 보내므로 모든 종료 경로가 여기로 온다
         sendResponse({ ok: true });
         return false;
@@ -3932,6 +3985,11 @@ function setupMessageHandler() {
 
       case 'auto-stop': // 팝업의 '끄기'
         stopAuto('user');
+        sendResponse(autoState());
+        return false;
+
+      case 'auto-resume': // 팝업의 '다시 켜기'
+        resumeAuto();
         sendResponse(autoState());
         return false;
 

@@ -119,6 +119,23 @@
   background: #a81c1c;
 }
 
+#lm-translate-notice > button {
+  all: initial;
+  margin: -12px -18px -12px 0;
+  padding: 12px 18px 12px 12px;
+  font: 600 14px/20px -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
+  color: #b9b1ff;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#lm-translate-notice.lm-failed > button {
+  color: #ffffff;
+  text-decoration: underline;
+}
+
 /* 안내·말풍선·버튼이 사라질 때 (content.js의 fadeOut) */
 .lm-leaving {
   opacity: 0 !important;

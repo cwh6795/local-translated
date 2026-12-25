@@ -170,14 +170,17 @@ function renderView(showingOriginal) {
   btnView.textContent = showingOriginal ? '번역 보기' : '원문 보기';
 }
 
-// 켜져 있을 때와, 사용자가 끄지 않았는데 꺼졌을 때만 보여준다
+let autoActive = false;
+// 켜져 있을 때와, 다시 켤 수 있을 때, 서버 문제로 꺼졌을 때 보여준다
 function renderAutoState(state) {
   const failed = !state.active && state.reason === 'server';
-  autoRow.hidden = !state.active && !failed;
-  btnAutoStop.hidden = !state.active;
+  autoActive = state.active;
+  autoRow.hidden = !state.active && !failed && !state.canResume;
+  btnAutoStop.hidden = !state.active && !state.canResume;
+  btnAutoStop.textContent = state.active ? '끄기' : '다시 켜기';
   autoText.textContent = failed
     ? '서버 응답이 계속 실패해 자동 번역을 껐습니다'
-    : '새로 나타나는 글을 자동 번역 중';
+    : state.active ? '새로 나타나는 글을 자동 번역 중' : '이 페이지의 자동 번역을 껐습니다';
 }
 
 // ── 설정 ────────────────────────────────────────────────
@@ -538,8 +541,10 @@ btnView.addEventListener('click', () => {
 
 btnAutoStop.addEventListener('click', () => {
   if (currentTabId === null) return;
-  chrome.tabs.sendMessage(currentTabId, { action: 'auto-stop' }, (state) => {
-    if (!chrome.runtime.lastError && state) renderAutoState(state);
+  chrome.tabs.sendMessage(currentTabId, { action: autoActive ? 'auto-stop' : 'auto-resume' }, (state) => {
+    if (chrome.runtime.lastError || !state) return;
+    renderAutoState(state);
+    restoreViewState(); // 원문을 보던 중 다시 켜면 번역으로 돌아온다
   });
 });
 
