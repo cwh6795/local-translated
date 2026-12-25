@@ -2605,11 +2605,11 @@ function dialPosition(from, dragged, count) {
 function buildEffortDial() {
   const el = chatEl('div', 'dial');
   el.tabIndex = 0;
-  el.title = '이 페이지의 질문에만 쓰는 생각 정도 — 위아래로 끌어서 바꾸기';
+  el.title = '이 페이지의 질문에만 쓰는 effort(생각하는 정도) — 위아래로 끌어서 바꾸기';
   for (const [name, value] of [['role', 'slider'], ['aria-label', '생각 정도'], ['aria-valuemin', 0], ['aria-valuemax', CHAT_EFFORTS.length - 1]]) el.setAttribute(name, value);
   const drum = chatEl('div', 'drum');
   const rows = CHAT_EFFORTS.map(([, label]) => chatEl('span', 'level', label));
-  drum.append(chatEl('span', 'dial-name', '생각'), ...rows);
+  drum.append(chatEl('span', 'dial-name', 'effort'), ...rows);
   el.append(drum);
 
   let level = 0;
@@ -2972,6 +2972,7 @@ button { border: 0; background: none; cursor: pointer; }
 .launcher.away:not(:focus-visible) { transform: translateX(28px); opacity: 0; pointer-events: none; }
 .panel {
   --bg: #fff; --fg: #1c1c22; --soft: #f1f1f6; --line: #dcdce4; --dim: #666675; --accent: #4338ca; --bad: #b3261e;
+  --bar: #f1f1f6; --chip: #e9e7fb; --chip-on: #dad6f7;
   visibility: visible; /* content.css가 선택 버튼과 겹칠 때 #lm-chat을 숨겨도 창은 남는다 */
   right: 16px; bottom: 16px; width: 400px; max-width: calc(100vw - 32px); height: min(600px, calc(100vh - 32px));
   display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: 14px;
@@ -2981,11 +2982,12 @@ button { border: 0; background: none; cursor: pointer; }
 .panel.closing { animation: panel-out .2s ease-in forwards; pointer-events: none; }
 @keyframes panel-in { from { opacity: var(--fade); transform: var(--away); } }
 @keyframes panel-out { to { opacity: var(--fade); transform: var(--away); } }
-.head { position: relative; display: flex; align-items: center; gap: 4px; padding: 8px; border-bottom: 1px solid var(--line); user-select: none; -webkit-user-select: none; }
+.head { position: relative; display: flex; align-items: center; gap: 4px; padding: 8px; background: var(--bar); border-bottom: 1px solid var(--line); user-select: none; -webkit-user-select: none; }
 .head, .head * { touch-action: none; } /* 끌어내리는 동안 페이지가 스크롤되지 않게 */
 .title { flex: 1; min-width: 0; padding: 0 6px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .text { flex: none; padding: 5px 8px; border-radius: 7px; color: var(--dim); font-size: 13px; white-space: nowrap; }
 .text:hover { background: var(--soft); }
+.head .text:hover { background: var(--line); }
 .body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px; }
 .empty { color: var(--dim); }
 .turn + .turn { margin-top: 20px; }
@@ -3036,11 +3038,12 @@ th { background: var(--soft); font-weight: 600; }
 .question-image { display: block; max-width: 100%; max-height: 120px; margin: 2px 0 6px auto; border-radius: 7px; }
 .presets { flex: none; display: flex; flex-wrap: wrap; gap: 6px; max-height: 92px; overflow-y: auto; margin: 0 14px 8px; }
 .preset {
-  max-width: 100%; padding: 5px 11px; border: 1px solid var(--line); border-radius: 15px; color: var(--accent);
+  max-width: 100%; padding: 6px 12px; border-radius: 15px; background: var(--chip); color: var(--fg);
   font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.preset:hover { background: var(--soft); }
-.preset.pick { border-style: dashed; color: var(--dim); }
+.preset:hover { background: var(--chip-on); }
+.preset.pick { background: var(--soft); }
+.preset.pick:hover { background: var(--line); }
 .form { display: flex; align-items: flex-end; gap: 8px; padding: 0 14px; }
 textarea {
   flex: 1; min-width: 0; height: 38px; max-height: 120px; padding: 8px 11px; resize: none; border: 1px solid var(--line);
@@ -3065,7 +3068,7 @@ textarea:focus { outline: 2px solid var(--accent); }
 .send { flex: none; height: 38px; padding: 0 14px; border-radius: 10px; background: #4338ca; color: #fff; font-weight: 600; }
 .hint { min-height: 12px; padding: 2px 14px; color: var(--bad); font-size: 13px; }
 @media (prefers-color-scheme: dark) {
-  .panel { --bg: #1c1c22; --fg: #ececf1; --soft: #2c2c35; --line: #3b3b46; --dim: #a5a5b3; --accent: #a7a0ff; --bad: #ffb4ab; }
+  .panel { --bg: #1c1c22; --fg: #ececf1; --soft: #2c2c35; --line: #3b3b46; --dim: #a5a5b3; --accent: #a7a0ff; --bad: #ffb4ab; --bar: #2a2a33; --chip: #353252; --chip-on: #433f68; }
 }
 @media (pointer: coarse) {
   .launcher { height: 44px; border-radius: 22px; font-size: 15px; }

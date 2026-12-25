@@ -2247,7 +2247,7 @@ async function streamAnswer(chat, turn, config, request, controller, touch) {
       }).catch(() => {});
     }
   }
-  if (!turn.answer) throw new Error(cut ? '모델이 생각만 하다가 답을 쓰지 못했습니다. 왼쪽 아래 다이얼로 생각을 낮춰서 다시 물어보세요.' : '모델이 답을 돌려주지 않았습니다.');
+  if (!turn.answer) throw new Error(cut ? '모델이 생각만 하다가 답을 쓰지 못했습니다. 왼쪽 아래 effort를 낮춰서 다시 물어보세요.' : '모델이 답을 돌려주지 않았습니다.');
   if (cut) turn.note = `${turn.note} 답이 길어 중간에 끊겼어요.`.trim();
 }
 
