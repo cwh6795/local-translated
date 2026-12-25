@@ -829,14 +829,14 @@ test('페이지 버튼: 누르면 할 일을 알려주고 그대로 한다', () 
   assert.strictEqual(pageButtonLabel(true, false, false, true), '취소 중');
 
   const look = (running, translated, original, pending) => {
-    const el = { on: {}, setAttribute() {}, classList: { toggle: (c, v) => { el.on[c] = v; } } };
+    const el = { on: {}, dataset: {}, replaceChildren() {}, setAttribute() {}, classList: { toggle: (c, v) => { el.on[c] = v; } } };
     load(['renderPageButton', 'pageButtonLabel'], {
-      settings: {}, manualRunning: running, showingOriginal: original, pageButtonPending: pending ? 1 : null, pageButtonHidden: false, PAGE_BUTTON_ID: 'b',
+      settings: {}, manualRunning: running, PAGE_ICONS: {}, svgIcon: () => null, showingOriginal: original, pageButtonPending: pending ? 1 : null, pageButtonHidden: false, PAGE_BUTTON_ID: 'b',
       hasTranslation: () => translated, shouldShowPageButton: () => true, isKoreanPage: () => false, withoutObserving: (f) => f(), pageUi: () => el, renderChatLauncher: () => {},
     }).renderPageButton();
-    return el.textContent + (el.on['lm-busy'] ? '…' : '');
+    return el.dataset.icon + (el.on['lm-busy'] ? '…' : '');
   };
-  assert.strictEqual([look(false, false, false), look(false, false, false, true), look(true, true, false), look(false, true, false), look(false, true, true)].join(' '), '가 가… 가… A 가');
+  assert.strictEqual([look(false, false, false), look(false, false, false, true), look(true, true, false), look(false, true, false), look(false, true, true)].join(' '), 'translate translate… translate… original translate');
 
   const tap = (running, translated, isTrusted = true) => {
     const did = [];

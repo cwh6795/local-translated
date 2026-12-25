@@ -1345,6 +1345,12 @@ function pageButtonLabel(running, translated, original, pending) {
 }
 
 
+// 누르면 할 일: 번역(文A) 또는 원문으로 되돌리기
+const PAGE_ICONS = {
+  translate: 'M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6',
+  original: 'M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
+};
+
 function renderPageButton() {
   const translated = hasTranslation();
   const show = shouldShowPageButton(settings.pageButton, isKoreanPage(), translated);
@@ -1365,7 +1371,11 @@ function renderPageButton() {
     }
     const label = pageButtonLabel(manualRunning, translated, showingOriginal, pageButtonPending !== null);
     const shortcut = translated && !manualRunning ? settings.shortcutToggle : settings.shortcutTranslate;
-    el.textContent = label === '원문' ? 'A' : '가'; // 누르면 보게 될 것. 번역 중에는 '가'에 테두리가 돌고, 누르면 취소된다
+    const icon = label === '원문' ? 'original' : 'translate'; // 번역 중에는 번역 그림에 테두리가 돌고, 누르면 취소된다
+    if (el.dataset.icon !== icon) {
+      el.dataset.icon = icon;
+      el.replaceChildren(svgIcon(PAGE_ICONS[icon]));
+    }
     el.setAttribute('aria-label', label);
     el.title = shortcut ? `${label} (${shortcutText(shortcut)})` : label;
     el.classList.toggle('lm-busy', manualRunning || pageButtonPending !== null);
@@ -2793,15 +2803,19 @@ function shortcutText(value) {
   return value.split('+').map((part) => symbols[part] || part.replace(/^(Key|Digit)/, '')).join('');
 }
 
-function chatIcon() {
+function svgIcon(d) {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('aria-hidden', 'true');
   const path = document.createElementNS(ns, 'path');
-  path.setAttribute('d', 'M6.5 4h11A3.5 3.5 0 0 1 21 7.5v6a3.5 3.5 0 0 1-3.5 3.5H12l-4.5 3.8V17h-1A3.5 3.5 0 0 1 3 13.5v-6A3.5 3.5 0 0 1 6.5 4z');
+  path.setAttribute('d', d);
   svg.append(path);
   return svg;
+}
+
+function chatIcon() {
+  return svgIcon('M6.5 4h11A3.5 3.5 0 0 1 21 7.5v6a3.5 3.5 0 0 1-3.5 3.5H12l-4.5 3.8V17h-1A3.5 3.5 0 0 1 3 13.5v-6A3.5 3.5 0 0 1 6.5 4z');
 }
 
 // 질문 버튼의 말풍선. 안쪽 그림은 다 넣어 두고 버튼의 클래스(thinking·writing·ready)로 하나만 보인다 —
