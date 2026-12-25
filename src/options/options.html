@@ -7,30 +7,37 @@
   <link rel="stylesheet" href="options.css">
 </head>
 <body>
-  <div class="layout">
+  <!-- 넓은 화면은 왼쪽 메뉴 + 오른쪽 내용, 좁은 화면은 메뉴에서 안으로 들어간다 (options.js의 섹션 전환) -->
+  <div class="layout home" id="layout">
     <nav class="sidebar">
-      <h1>🌐 Local Translate</h1>
+      <h1>설정</h1>
       <ul class="nav-list">
-        <li><button class="nav-item" data-section="translation">번역</button></li>
-        <li><button class="nav-item" data-section="server">서버</button></li>
-        <li><button class="nav-item" data-section="quality">번역 품질</button></li>
-        <li><button class="nav-item" data-section="performance">성능</button></li>
-        <li><button class="nav-item" data-section="display">표시</button></li>
+        <li><button class="nav-item" data-section="translation"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg></span><span class="nav-name">번역</span><span class="nav-value" id="navLang"></span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button></li>
+        <li><button class="nav-item" data-section="server"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12a3 3 0 0 1 0 8H6a3 3 0 0 1 0-8z"/><path d="M6 12h12a3 3 0 0 1 0 8H6a3 3 0 0 1 0-8z"/><path d="M7 8h.01M7 16h.01"/></svg></span><span class="nav-name">서버</span><span class="nav-value" id="navServer"></span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button></li>
       </ul>
-      <button class="btn-minor" id="resetDefaults" title="서버 정보는 유지됩니다">기본값으로 복원</button>
+      <ul class="nav-list">
+        <li><button class="nav-item" data-section="quality"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/></svg></span><span class="nav-name">번역 품질</span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button></li>
+        <li><button class="nav-item" data-section="performance"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.6 19a9 9 0 1 1 12.8 0"/><path d="M12 14l4-5"/></svg></span><span class="nav-name">성능</span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button></li>
+        <li><button class="nav-item" data-section="display"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><path d="M9 12a3 3 0 1 0 6 0a3 3 0 0 0-6 0"/></svg></span><span class="nav-name">표시</span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button></li>
+      </ul>
+      <button class="btn-reset" id="resetDefaults" title="서버 정보는 유지됩니다">기본값으로 복원</button>
+      <p class="note reset-note">서버 정보는 그대로 둡니다.</p>
     </nav>
 
     <main class="content">
+      <header class="page-head">
+        <button class="nav-back" id="navBack"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>설정</button>
+        <h2 id="pageTitle"></h2>
+      </header>
       <div class="save-toast" id="saveToast">저장됨 ✓</div>
 
-      <!-- 번역 -->
-      <section class="panel" id="panel-translation" hidden>
-        <h2>번역</h2>
-        <p class="panel-desc">원본 언어와 번역 모드는 팝업에서도 바꿀 수 있습니다. 한쪽에서 바꾸면 다른 쪽에도 즉시 반영됩니다.</p>
-
-        <div class="field">
-          <label for="sourceLang">원본 언어</label>
-          <select id="sourceLang">
+      <section class="panel" id="panel-translation" aria-labelledby="pageTitle" hidden>
+        <div class="group">
+          <div class="row">
+            <div class="name">
+              <label for="sourceLang">원본 언어</label>
+            </div>
+            <select id="sourceLang">
             <option value="auto">자동 감지</option>
             <option value="en">영어</option>
             <option value="ja">일본어</option>
@@ -39,172 +46,179 @@
             <option value="fr">프랑스어</option>
             <option value="es">스페인어</option>
           </select>
-          <span class="hint">자동 감지는 페이지 첫 단위의 문자 종류 비율로 판정합니다.</span>
-        </div>
-
-        <div class="field">
-          <label for="translationMode">번역 모드</label>
-          <select id="translationMode">
-            <option value="batch">Batch — 빠름, 요청당 글자 예산으로 나눠 보냄</option>
-            <option value="full">Full — 느림, 페이지 전체를 한 번에 보냄</option>
-          </select>
-          <span class="hint">Full은 문맥이 가장 넓지만 항목이 많으면 작은 모델에서 누락이 늘어납니다.</span>
-        </div>
-
-        <div class="field checkbox-field">
-          <label for="saveTranslations">
-            <input type="checkbox" id="saveTranslations">
-            <span>번역 저장</span>
-          </label>
-          <span class="hint">번역한 글을 이 기기에 저장해 두고, 다시 번역할 때 원문이 같으면 모델 없이 바로 보여줍니다. 바뀌거나 새로 생긴 글만 모델에 보냅니다. 30일 동안 쓰지 않은 것은 지우고, 최대 50MB까지 저장합니다. 개인정보 보호 창에서는 저장하지 않습니다.</span>
-          <div class="saved-row">
-            <button type="button" class="btn-minor" id="clearSaved" disabled>저장된 번역 지우기</button>
-            <span class="hint" id="savedCount"></span>
+          </div>
+          <div class="row">
+            <div class="name">
+              <label for="translationMode">번역 모드</label>
+              <p class="desc">Batch는 나눠 보내 빠르고, Full은 한 번에 보내 문맥이 넓습니다. <button type="button" class="more" aria-expanded="false">자세히</button><span class="more-text" hidden> Full은 느리고, 글이 많으면 작은 모델에서 누락이 늘어납니다.</span></p>
+            </div>
+            <select id="translationMode">
+              <option value="batch">Batch</option>
+              <option value="full">Full</option>
+            </select>
           </div>
         </div>
-
-        <div class="field checkbox-field">
-          <label for="autoTranslate">
-            <input type="checkbox" id="autoTranslate">
-            <span>새로 나타나는 글 자동 번역</span>
-          </label>
-          <span class="hint">번역 버튼을 한 번 누른 페이지에서, 무한 스크롤이나 더보기로 나타나는 글을 화면 근처에 왔을 때 이어서 번역합니다. 번역 취소·페이지 이동을 하거나 서버가 계속 실패하면 꺼지고, 원문이나 다른 탭을 보거나 10분간 조작이 없으면 쉽니다.</span>
+        <div class="group">
+          <div class="row">
+            <div class="name">
+              <label for="saveTranslations">번역 저장</label>
+              <p class="desc">같은 글은 모델 없이 바로 보여줍니다. <button type="button" class="more" aria-expanded="false">자세히</button><span class="more-text" hidden> 번역한 글을 이 기기에 저장해 두고, 바뀌거나 새로 생긴 글만 모델에 보냅니다. 30일 동안 쓰지 않은 것은 지우고, 최대 50MB까지 저장합니다. 개인정보 보호 창에서는 저장하지 않습니다.</span></p>
+            </div>
+            <input type="checkbox" role="switch" class="switch" id="saveTranslations">
+          </div>
+          <div class="row">
+            <div class="name">저장된 번역
+              <p class="desc" id="savedCount"></p>
+            </div>
+            <button type="button" class="btn-minor" id="clearSaved" disabled>지우기</button>
+          </div>
         </div>
-
-        <div class="field checkbox-field">
-          <label for="selectionTranslate">
-            <input type="checkbox" id="selectionTranslate">
-            <span>선택한 글 번역</span>
-          </label>
-          <span class="hint">글을 선택하고 번역 버튼을 누르면 밑줄이 남고, 다 되면 말풍선이나 알림으로 알려줍니다. 기다리는 동안 계속 읽어도 되고, 페이지의 글은 바뀌지 않습니다.</span>
+        <div class="group">
+          <div class="row">
+            <div class="name">
+              <label for="autoTranslate">새로 나타나는 글 자동 번역</label>
+              <p class="desc">번역한 페이지에서 이어서 번역합니다. <button type="button" class="more" aria-expanded="false">자세히</button><span class="more-text" hidden> 무한 스크롤이나 더보기로 나타나는 글이 화면 근처에 왔을 때 번역합니다. 번역을 취소하거나 다른 페이지로 가거나 서버가 계속 실패하면 꺼지고, 원문이나 다른 탭을 보거나 10분간 조작이 없으면 쉽니다.</span></p>
+            </div>
+            <input type="checkbox" role="switch" class="switch" id="autoTranslate">
+          </div>
+          <div class="row">
+            <div class="name">
+              <label for="selectionTranslate">선택한 글 번역</label>
+              <p class="desc">글을 선택하면 번역 버튼이 나타납니다. <button type="button" class="more" aria-expanded="false">자세히</button><span class="more-text" hidden> 누르면 밑줄이 남고, 다 되면 말풍선이나 알림으로 알려줍니다. 기다리는 동안 계속 읽어도 되고, 페이지의 글은 바뀌지 않습니다.</span></p>
+            </div>
+            <input type="checkbox" role="switch" class="switch" id="selectionTranslate">
+          </div>
         </div>
-
-        <div class="field">
-          <label for="shortcutTranslate">단축키 — 번역 / 취소</label>
-          <input type="text" id="shortcutTranslate" class="shortcut-input" readonly placeholder="없음">
+        <h3>단축키</h3>
+        <div class="group">
+          <div class="row">
+            <div class="name">
+              <label for="shortcutTranslate">번역 / 취소</label>
+            </div>
+            <input type="text" id="shortcutTranslate" class="shortcut-input" readonly placeholder="없음">
+          </div>
+          <div class="row">
+            <div class="name">
+              <label for="shortcutToggle">원문 ↔ 번역</label>
+            </div>
+            <input type="text" id="shortcutToggle" class="shortcut-input" readonly placeholder="없음">
+          </div>
+          <div class="row">
+            <div class="name">
+              <label for="shortcutChat">질문하기</label>
+            </div>
+            <input type="text" id="shortcutChat" class="shortcut-input" readonly placeholder="없음">
+          </div>
         </div>
-
-        <div class="field">
-          <label for="shortcutToggle">단축키 — 원문 ↔ 번역 전환</label>
-          <input type="text" id="shortcutToggle" class="shortcut-input" readonly placeholder="없음">
-        </div>
-
-        <div class="field">
-          <label for="shortcutChat">단축키 — 질문하기</label>
-          <input type="text" id="shortcutChat" class="shortcut-input" readonly placeholder="없음">
-          <span class="hint">칸을 누르고 원하는 키를 누르면 바뀝니다. ⌫를 누르면 꺼집니다. 입력창에 글을 쓰는 중에는 동작하지 않으며, ⌘ 조합은 Safari가 먼저 가져갈 수 있습니다.</span>
-        </div>
+        <p class="note">칸을 누르고 원하는 키를 누르면 바뀝니다. ⌫를 누르면 꺼집니다. <button type="button" class="more" aria-expanded="false">자세히</button><span class="more-text" hidden> 입력창에 글을 쓰는 중에는 동작하지 않으며, ⌘ 조합은 Safari가 먼저 가져갈 수 있습니다.</span></p>
       </section>
 
-      <!-- 서버 -->
-      <section class="panel" id="panel-server" hidden>
-        <h2>서버</h2>
-        <p class="panel-desc">번역은 전적으로 이 로컬 서버에서 처리됩니다. 클라우드 API는 쓰지 않습니다.</p>
-
-        <div class="field">
-          <label for="serverSelect">사용할 서버</label>
-          <div class="control-row">
+      <section class="panel" id="panel-server" aria-labelledby="pageTitle" hidden>
+        <div class="group">
+          <div class="row">
+            <div class="name">
+              <label for="serverSelect">사용할 서버</label>
+            </div>
             <select id="serverSelect"></select>
-            <button class="btn-minor" id="serverAdd">+ 추가</button>
-            <button class="btn-minor" id="serverRemove">삭제</button>
           </div>
-          <span class="hint">아래 이름·주소·토큰·모델은 여기서 고른 서버의 것입니다. 두 개 이상 등록하면 팝업에서도 바꿀 수 있습니다.</span>
-        </div>
-
-        <div class="field">
-          <label for="serverName">이름</label>
-          <input type="text" id="serverName" placeholder="예: 맥스튜디오 (비워두면 주소로 표시)" spellcheck="false" autocomplete="off">
-        </div>
-
-        <div class="field">
-          <label for="serverUrl">서버 주소</label>
-          <input type="text" id="serverUrl" placeholder="http://localhost:1234" spellcheck="false">
-          <span class="hint">로컬 LLM 서버 주소 (LM Studio, vLLM, Ollama 등). OpenAI 호환 <code>/v1</code> 엔드포인트를 제공해야 합니다.</span>
-        </div>
-
-        <div class="field">
-          <label for="apiToken">API 토큰</label>
-          <div class="token-row">
-            <input type="password" id="apiToken" placeholder="비워두면 인증 없이 요청" spellcheck="false" autocomplete="off">
-            <label class="token-reveal"><input type="checkbox" id="apiTokenReveal"><span>표시</span></label>
+          <div class="row buttons">
+            <button type="button" class="btn-minor" id="serverAdd">추가</button>
+            <button type="button" class="btn-minor" id="serverRemove">삭제</button>
           </div>
-          <span class="hint">인증이 필요한 서버(vLLM <code>--api-key</code>, 원격 게이트웨이 등)에 <code>Authorization: Bearer &lt;토큰&gt;</code>으로 함께 보냅니다. 비워두면 헤더 자체를 보내지 않습니다. 확장 프로그램 로컬 저장소에 평문으로 저장되니 이 기기를 쓰는 사람을 신뢰할 수 있을 때만 넣으세요.</span>
         </div>
-
-        <div class="field">
-          <label for="model">모델</label>
-          <select id="modelPicker" aria-label="모델 선택" hidden></select>
-          <input type="text" id="model" placeholder="qwen3:8b" spellcheck="false">
-          <div class="control-row conn-row">
-            <button class="btn-minor" id="connTest">연결 테스트</button>
-            <span class="conn-result" id="connResult" role="status"></span>
+        <h3>고른 서버의 정보</h3>
+        <div class="group">
+          <div class="row">
+            <div class="name">
+              <label for="serverName">이름</label>
+            </div>
+            <input type="text" id="serverName" placeholder="비워두면 주소로 표시" spellcheck="false" autocomplete="off">
           </div>
-          <span class="hint">서버에 연결되면 모델 목록을 자동으로 불러옵니다. 목록에 없는 이름은 '직접 입력'으로 넣을 수 있습니다.</span>
+          <div class="row">
+            <div class="name">
+              <label for="serverUrl">주소</label>
+            </div>
+            <input type="text" id="serverUrl" inputmode="url" placeholder="http://localhost:1234" spellcheck="false" autocapitalize="off" autocorrect="off">
+          </div>
+          <div class="row">
+            <div class="name">
+              <label for="apiToken">API 토큰</label>
+              <p class="desc">인증이 필요한 서버에만 넣으세요. <button type="button" class="more" aria-expanded="false">자세히</button><span class="more-text" hidden> vLLM의 <code>--api-key</code>나 원격 서버에 <code>Authorization: Bearer &lt;토큰&gt;</code>으로 보내고, 비워두면 보내지 않습니다. 이 기기에 암호화하지 않고 저장되니, 기기를 함께 쓰는 사람을 믿을 수 있을 때만 넣으세요.</span></p>
+            </div>
+            <input type="password" id="apiToken" placeholder="없음" spellcheck="false" autocomplete="off">
+            <label class="token-reveal"><input type="checkbox" id="apiTokenReveal"><span class="when-hidden">표시</span><span class="when-shown">가리기</span></label>
+          </div>
+          <div class="row">
+            <div class="name">
+              <label for="model">모델</label>
+            </div>
+            <div class="model-control">
+              <select id="modelPicker" aria-label="모델 선택" hidden></select>
+              <input type="text" id="model" placeholder="qwen3:8b" spellcheck="false" autocapitalize="off" autocorrect="off">
+            </div>
+          </div>
+        </div>
+        <div class="group">
+          <div class="row">
+            <div class="name">연결
+              <p class="conn-result" id="connResult" role="status"></p>
+            </div>
+            <button type="button" class="btn-minor" id="connTest">확인</button>
+          </div>
+        </div>
+        <p class="note">번역은 모두 이 서버에서 처리하고 클라우드 API는 쓰지 않습니다. <button type="button" class="more" aria-expanded="false">자세히</button><span class="more-text" hidden> LM Studio, vLLM, Ollama처럼 OpenAI 호환 <code>/v1</code> 주소를 제공하는 서버면 됩니다. 연결되면 모델 목록을 자동으로 불러옵니다.</span></p>
+      </section>
+
+      <section class="panel" id="panel-quality" aria-labelledby="pageTitle" hidden>
+        <div class="group">
+          <div class="row">
+            <div class="name">
+              <label for="maxSegmentChars">요청당 글자 수</label>
+              <p class="desc">한 번에 보내는 글의 양입니다. <button type="button" class="more" aria-expanded="false">자세히</button><span class="more-text" hidden> 긴 글을 자르는 기준이기도 합니다. 비워두면 1500이고, 300보다 작게는 줄지 않습니다.</span></p>
+            </div>
+            <input type="number" id="maxSegmentChars" inputmode="numeric" min="0" placeholder="1500">
+          </div>
+        </div>
+        <div class="group">
+          <div class="row">
+            <div class="name">
+              <label for="nodeFallback">서식 실패 시 다시 번역</label>
+              <p class="desc">링크와 굵은 글씨를 살립니다. <button type="button" class="more" aria-expanded="false">자세히</button><span class="more-text" hidden> 모델이 서식 표시를 망가뜨린 글만 조각으로 나눠 다시 번역합니다. 끄면 그 글은 서식 없이 번역만 넣습니다.</span></p>
+            </div>
+            <input type="checkbox" role="switch" class="switch" id="nodeFallback">
+          </div>
+          <div class="row">
+            <div class="name">
+              <label for="filterEnabled">번역할 글 고르기</label>
+              <p class="desc">코드처럼 번역이 필요 없는 글을 뺍니다. <button type="button" class="more" aria-expanded="false">자세히</button><span class="more-text" hidden> 같은 모델에 한 번 더 물어보므로 큰 페이지에서는 시간이 늘어날 수 있습니다.</span></p>
+            </div>
+            <input type="checkbox" role="switch" class="switch" id="filterEnabled">
+          </div>
+          <div class="row">
+            <div class="name">
+              <label for="contextEnabled">문서 분석</label>
+              <p class="desc">문서 전체에서 용어를 한 가지로 맞춥니다. <button type="button" class="more" aria-expanded="false">자세히</button><span class="more-text" hidden> 시작할 때 장르, 말투, 용어를 한 번 정리해 모든 요청에 함께 보냅니다.</span></p>
+            </div>
+            <input type="checkbox" role="switch" class="switch" id="contextEnabled">
+          </div>
         </div>
       </section>
 
-      <!-- 번역 품질 -->
-      <section class="panel" id="panel-quality" hidden>
-        <h2>번역 품질</h2>
-        <p class="panel-desc">번역 결과의 자연스러움과 서식 보존에 영향을 주는 항목입니다.</p>
-
-        <div class="field">
-          <label for="maxSegmentChars">요청당 글자 예산</label>
-          <input type="number" id="maxSegmentChars" min="0" placeholder="0 = 기본 1500">
-          <span class="hint">번역 단위 절단 한도이자 한 요청에 채우는 글자 예산입니다. 0이면 1500, 하한은 300으로 클램프됩니다.</span>
-        </div>
-
-        <div class="field checkbox-field">
-          <label for="nodeFallback">
-            <input type="checkbox" id="nodeFallback">
-            <span>서식 실패 시 노드별 재번역</span>
-          </label>
-          <span class="hint">모델이 서식 마커를 망가뜨린 단위를 텍스트 노드 단위로 다시 번역해 링크·굵게 등을 살립니다. 끄면 해당 단위는 서식 없는 평문으로 주입됩니다.</span>
-        </div>
-
-        <div class="field checkbox-field">
-          <label for="filterEnabled">
-            <input type="checkbox" id="filterEnabled">
-            <span>번역 전 전처리 (LLM 필터링)</span>
-          </label>
-          <span class="hint">JS 코드·식별자처럼 번역할 필요 없는 단위를 같은 모델에게 YES/NO로 물어 걸러냅니다. LLM 왕복이 한 번 더 돌기 때문에 큰 페이지에서는 시간이 늘어날 수 있습니다.</span>
-        </div>
-
-        <div class="field checkbox-field">
-          <label for="contextEnabled">
-            <input type="checkbox" id="contextEnabled">
-            <span>문맥 주입 (문서 전역 컨텍스트)</span>
-          </label>
-          <span class="hint">페이지 시작 시 장르·톤·용어 글로서리 브리프를 1회 만들어 모든 요청에 함께 보냅니다. 문서 전체에서 용어 번역이 일관되게 유지됩니다.</span>
-        </div>
-      </section>
-
-      <!-- 성능 -->
-      <section class="panel" id="panel-performance" hidden>
-        <h2>성능</h2>
-        <p class="panel-desc">서버 처리 능력에 맞춰 조정하세요. 기본값은 어떤 서버에서도 안전한 값입니다.</p>
-
-        <div class="field">
-          <label for="maxConcurrentRequests">동시 요청 수</label>
-          <input type="number" id="maxConcurrentRequests" min="1" max="16">
-          <span class="hint">LLM 서버의 병렬 처리 설정과 맞추세요 — 서버가 순차 처리라면 올려도 효과가 없습니다. 1~16, 기본 1.</span>
-        </div>
-
-        <div class="field">
-          <label for="maxTokens">Max Tokens</label>
-          <input type="number" id="maxTokens" min="0" placeholder="0 = 자동 계산">
-          <span class="hint">0이면 요청 글자 수에 따라 자동 계산합니다.</span>
-        </div>
-
-        <div class="field">
-          <label for="apiTimeout">API 타임아웃 (ms)</label>
-          <input type="number" id="apiTimeout" min="0" placeholder="0 = 자동 계산">
-          <span class="hint">0이면 요청 글자 수에 따라 자동 계산합니다 (최대 10분).</span>
-        </div>
-
-        <div class="field">
-          <label for="reasoningEffort">Reasoning Effort</label>
-          <select id="reasoningEffort">
+      <section class="panel" id="panel-performance" aria-labelledby="pageTitle" hidden>
+        <div class="group">
+          <div class="row">
+            <div class="name">
+              <label for="maxConcurrentRequests">동시 요청 수</label>
+              <p class="desc">서버의 병렬 처리 설정과 맞추세요. 1~16 <button type="button" class="more" aria-expanded="false">자세히</button><span class="more-text" hidden> 서버가 하나씩 처리한다면 올려도 빨라지지 않습니다.</span></p>
+            </div>
+            <input type="number" id="maxConcurrentRequests" inputmode="numeric" min="1" max="16">
+          </div>
+          <div class="row">
+            <div class="name">
+              <label for="reasoningEffort">Reasoning</label>
+              <p class="desc">모델이 생각하는 정도입니다. <button type="button" class="more" aria-expanded="false">자세히</button><span class="more-text" hidden> 번역할 글 고르기와 문서 분석에도 쓰고, OpenAI 표준 <code>reasoning_effort</code>로 보냅니다. 모델이 지원하지 않는 단계면 가까운 단계로 바꿔 보냅니다. off가 통하지 않는 모델도 있으니, off인데도 느리면 low로 바꿔 보세요.</span></p>
+            </div>
+            <select id="reasoningEffort">
             <option value="none">off</option>
             <option value="low">low</option>
             <option value="medium">medium</option>
@@ -212,37 +226,55 @@
             <option value="xhigh">xhigh</option>
             <option value="max">max</option>
           </select>
-          <span class="hint">OpenAI 표준 <code>reasoning_effort</code> 필드를 번역·전처리·문서 분석에 모두 보냅니다. 모델이 지원하지 않는 단계면 가까운 단계로 바꿔 보냅니다(아래 단계부터). off가 통하지 않는 모델도 있습니다(LM Studio에서 확인). off인데도 느리면 low로 바꿔 보세요.</span>
+          </div>
+        </div>
+        <div class="group">
+          <div class="row">
+            <div class="name">
+              <label for="maxTokens">Max Tokens</label>
+              <p class="desc">비워두면 글 길이에 맞춥니다.</p>
+            </div>
+            <input type="number" id="maxTokens" inputmode="numeric" min="0" placeholder="자동">
+          </div>
+          <div class="row">
+            <div class="name">
+              <label for="apiTimeout">제한 시간 (ms)</label>
+              <p class="desc">비워두면 글 길이에 맞춥니다. 최대 10분</p>
+            </div>
+            <input type="number" id="apiTimeout" inputmode="numeric" min="0" placeholder="자동">
+          </div>
         </div>
       </section>
 
-      <!-- 표시 -->
-      <section class="panel" id="panel-display" hidden>
-        <h2>표시</h2>
-        <p class="panel-desc">웹페이지 위에 나타나는 표시에 대한 항목입니다. 번역 동작 자체에는 영향을 주지 않습니다.</p>
-
-        <div class="field">
-          <label for="progressStyle">하단 진행 막대</label>
-          <select id="progressStyle">
+      <section class="panel" id="panel-display" aria-labelledby="pageTitle" hidden>
+        <div class="group">
+          <div class="row">
+            <div class="name">
+              <label for="progressStyle">하단 진행 막대</label>
+              <p class="desc">꺼도 팝업에서 진행 상황을 볼 수 있습니다. <button type="button" class="more" aria-expanded="false">자세히</button><span class="more-text" hidden> 팝업에는 <b>대기 중</b>(서버가 다른 요청을 처리하는 중), <b>처리 중</b>(번역할 글 고르기·문서 분석 등), <b>생각 중</b>(모델이 읽고 생각하는 중), <b>번역 중</b>으로 나뉘어 나타납니다.</span></p>
+            </div>
+            <select id="progressStyle">
             <option value="bar">표시</option>
             <option value="none">표시 안 함</option>
           </select>
-          <span class="hint">단계는 <b>대기 중</b>(서버가 다른 요청을 처리하는 중), <b>처리 중</b>(번역할 글 고르기·문서 분석 등), <b>생각 중</b>(모델이 읽고 생각하는 중), <b>번역 중</b>으로 나뉘고 팝업에 나타납니다. 표시를 꺼도 번역 진행 상황은 팝업에서 그대로 볼 수 있고, 번역 속도·동작은 달라지지 않습니다.</span>
-        </div>
-
-        <div class="field">
-          <label for="pageButton">페이지 버튼</label>
-          <select id="pageButton">
-            <option value="auto">자동 — 외국어 페이지에서만</option>
+          </div>
+          <div class="row">
+            <div class="name">
+              <label for="pageButton">페이지 버튼</label>
+              <p class="desc">오른쪽 아래에서 번역과 원문 보기를 합니다. <button type="button" class="more" aria-expanded="false">자세히</button><span class="more-text" hidden> 번역하는 동안에는 테두리가 돌고, 그때 누르면 취소합니다. 자동 번역 중에 누르면 이 페이지의 자동 번역이 꺼지고, 원문을 봤다가 번역으로 돌아오면 다시 켜집니다. 아래로 스크롤하거나 가만히 있으면 숨고, 위로 스크롤하거나 화면을 톡 치거나 마우스를 오른쪽 아래로 가져가면 다시 나타납니다.</span></p>
+            </div>
+            <select id="pageButton">
+            <option value="auto">외국어 페이지에서만</option>
             <option value="on">항상 표시</option>
             <option value="off">표시 안 함</option>
           </select>
-          <span class="hint">페이지 오른쪽 아래 버튼으로 번역(<b>文A</b> 그림)과 원문 보기(<b>↩</b> 화살표)를 합니다. 번역하는 동안에는 테두리가 돌고, 그때 누르면 취소합니다. 자동 번역 중에 누르면 이 페이지의 자동 번역이 꺼지고, 원문을 봤다가 번역으로 돌아오면 다시 켜집니다. 아래로 스크롤하거나 잠시 가만히 있으면 숨습니다. 위로 스크롤하거나, 화면을 톡 치거나, 마우스를 오른쪽 아래로 가져가면 다시 나타납니다.</span>
-        </div>
-
-        <div class="field">
-          <label for="pageButtonIdleSec">버튼이 사라지는 시간</label>
-          <select id="pageButtonIdleSec">
+          </div>
+          <div class="row">
+            <div class="name">
+              <label for="pageButtonIdleSec">버튼이 사라지는 시간</label>
+              <p class="desc">질문 버튼도 함께 사라집니다. <button type="button" class="more" aria-expanded="false">자세히</button><span class="more-text" hidden> '사라지지 않음'이어도 아래로 스크롤하는 동안에는 숨습니다.</span></p>
+            </div>
+            <select id="pageButtonIdleSec">
             <option value="1">1초</option>
             <option value="2">2초</option>
             <option value="3">3초</option>
@@ -251,35 +283,47 @@
             <option value="10">10초</option>
             <option value="0">사라지지 않음</option>
           </select>
-          <span class="hint">가만히 있을 때 페이지 버튼과 질문 버튼이 사라지기까지의 시간입니다. '사라지지 않음'이어도 아래로 스크롤하는 동안에는 숨습니다.</span>
+          </div>
         </div>
-
-        <div class="field checkbox-field">
-          <label for="chatButton">
-            <input type="checkbox" id="chatButton">
-            <span>질문 버튼 표시</span>
-          </label>
-          <span class="hint">모든 페이지의 오른쪽 아래에 말풍선 아이콘으로 나타나고, 페이지 버튼과 함께 숨습니다. 질문하면 말풍선 안이 <b>점 세 개</b>(생각 중) → <b>글줄</b>(답변 중) → <b>체크</b>(답변 완료)로 바뀌고, 답이 시작되거나 끝나면 숨어 있다가도 잠깐 나타납니다. 꺼도 진행 중이거나 남아 있는 대화가 있으면 보입니다.</span>
+        <div class="group">
+          <div class="row">
+            <div class="name">
+              <label for="chatButton">질문 버튼</label>
+              <p class="desc">모든 페이지의 오른쪽 아래에 나타납니다. <button type="button" class="more" aria-expanded="false">자세히</button><span class="more-text" hidden> 질문하면 말풍선 안이 <b>점 세 개</b>(생각 중) → <b>글줄</b>(답변 중) → <b>체크</b>(답변 완료)로 바뀌고, 실패하면 <b>느낌표</b>가 됩니다. 답이 시작되거나 끝나면 숨어 있다가도 잠깐 나타납니다. 꺼도 남아 있는 대화가 있으면 보입니다.</span></p>
+            </div>
+            <input type="checkbox" role="switch" class="switch" id="chatButton">
+          </div>
+          <div class="row wrap">
+            <div class="name">
+              <label for="chatPresets">미리 둘 질문</label>
+              <p class="desc" id="chatPresetsCount"></p>
+            </div>
+            <button type="button" class="btn-minor edit-lines" aria-controls="chatPresetsEdit" aria-expanded="false">편집</button>
+            <div class="lines" id="chatPresetsEdit" hidden>
+              <textarea id="chatPresets" rows="5" placeholder="예: 이 글의 근거를 정리해줘"></textarea>
+              <p class="desc">한 줄에 하나씩 적으세요. 질문 창에 버튼으로 나타나고, 누르면 바로 보냅니다. 전부 지우면 버튼이 나타나지 않습니다.</p>
+            </div>
+          </div>
         </div>
-
-        <div class="field">
-          <label for="chatPresets">질문 창에 미리 둘 질문</label>
-          <textarea id="chatPresets" rows="5" placeholder="예: 이 글의 근거를 정리해줘"></textarea>
-          <span class="hint">한 줄에 하나씩 적으세요. 질문 창에 버튼으로 나타나고, 누르면 바로 보냅니다. 전부 지우면 버튼이 나타나지 않습니다.</span>
-        </div>
-
-        <div class="field checkbox-field">
-          <label for="imageButton">
-            <input type="checkbox" id="imageButton">
-            <span>사진에 질문하기</span>
-          </label>
-          <span class="hint">Mac에서는 사진에 마우스를 올리면 오른쪽 위에 작은 질문 아이콘이 나타나고, iPhone·iPad에서는 질문 창의 '사진 고르기'로 고릅니다. 사진을 볼 수 있는 모델이어야 합니다.</span>
-        </div>
-
-        <div class="field">
-          <label for="imagePresets">사진에 미리 둘 질문</label>
-          <textarea id="imagePresets" rows="4" placeholder="예: 이 메뉴판에서 매운 음식을 알려줘"></textarea>
-          <span class="hint">한 줄에 하나씩. 질문 창에 사진을 붙였을 때 위 질문들 대신 나타납니다.</span>
+        <div class="group">
+          <div class="row">
+            <div class="name">
+              <label for="imageButton">사진에 질문하기</label>
+              <p class="desc">사진을 볼 수 있는 모델이어야 합니다. <button type="button" class="more" aria-expanded="false">자세히</button><span class="more-text" hidden> Mac에서는 사진에 마우스를 올리면 오른쪽 위에 작은 질문 아이콘이 나타나고, iPhone·iPad에서는 질문 창의 '사진 고르기'로 고릅니다.</span></p>
+            </div>
+            <input type="checkbox" role="switch" class="switch" id="imageButton">
+          </div>
+          <div class="row wrap">
+            <div class="name">
+              <label for="imagePresets">사진에 미리 둘 질문</label>
+              <p class="desc" id="imagePresetsCount"></p>
+            </div>
+            <button type="button" class="btn-minor edit-lines" aria-controls="imagePresetsEdit" aria-expanded="false">편집</button>
+            <div class="lines" id="imagePresetsEdit" hidden>
+              <textarea id="imagePresets" rows="4" placeholder="예: 이 메뉴판에서 매운 음식을 알려줘"></textarea>
+              <p class="desc">한 줄에 하나씩. 질문 창에 사진을 붙였을 때 위 질문들 대신 나타납니다.</p>
+            </div>
+          </div>
         </div>
       </section>
     </main>

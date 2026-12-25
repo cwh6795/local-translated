@@ -267,6 +267,36 @@ test('sectionFromHash: 알 수 없는 해시는 첫 섹션으로', () => {
   assert.strictEqual(sectionFromHash(undefined), 'translation');
 });
 
+test('isHome: 섹션 주소가 아니면 메뉴 목록', () => {
+  const SECTIONS = ['translation', 'server'];
+  const { isHome } = loadFrom(optionsSrc, ['isHome'], { SECTIONS });
+  assert.strictEqual(isHome(''), true);
+  assert.strictEqual(isHome('#nope'), true);
+  assert.strictEqual(isHome('#server'), false);
+});
+
+test('0이 자동인 숫자 칸은 비워 보여주고, 비우면 0으로 저장한다', () => {
+  const DEFAULT_SETTINGS = extractDefaults(optionsSrc);
+  const { readFieldValue, writeFieldValue } = loadFrom(optionsSrc, ['readFieldValue', 'writeFieldValue'], { DEFAULT_SETTINGS });
+  const field = { id: 'maxTokens', kind: 'int', auto: true };
+  const el = { value: 'x' };
+  writeFieldValue(field, el, 0);
+  assert.strictEqual(el.value, '');
+  assert.strictEqual(readFieldValue(field, el), 0);
+  writeFieldValue(field, el, 4096);
+  assert.strictEqual(el.value, 4096);
+  writeFieldValue({ id: 'pageButtonIdleSec', kind: 'int' }, el, 0);
+  assert.strictEqual(el.value, 0, '선택 목록의 0(사라지지 않음)은 그대로 둔다');
+});
+
+test('FIELDS의 모든 항목이 설정 페이지 HTML에 있고, 팝업과 색이 같다', () => {
+  const html = readFile('options/options.html');
+  const ids = optionsSrc.match(/const FIELDS = \[[\s\S]*?\n\];/)[0].match(/id: '[^']+'/g).map((x) => x.slice(5, -1));
+  for (const id of ids) assert.ok(html.includes(`id="${id}"`), id);
+  const colors = (css) => css.slice(css.indexOf(':root {'), css.indexOf('--bad-soft', css.indexOf('prefers-color-scheme')));
+  assert.strictEqual(colors(readFile('options/options.css')), colors(readFile('popup/popup.css')));
+});
+
 // ── 옵션 페이지 진입 (Safari) ────────────────────────────
 
 test('팝업의 설정 버튼은 tabs.create + getURL로 연다 (openOptionsPage 미사용)', () => {

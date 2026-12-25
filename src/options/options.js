@@ -50,9 +50,9 @@ const FIELDS = [
   { id: 'serverUrl', kind: 'url' },
   { id: 'apiToken', kind: 'text' },
   { id: 'model', kind: 'text' },
-  { id: 'maxSegmentChars', kind: 'int' },
-  { id: 'maxTokens', kind: 'int' },
-  { id: 'apiTimeout', kind: 'int' },
+  { id: 'maxSegmentChars', kind: 'int', auto: true },
+  { id: 'maxTokens', kind: 'int', auto: true },
+  { id: 'apiTimeout', kind: 'int', auto: true },
   { id: 'maxConcurrentRequests', kind: 'int', min: 1 },
   { id: 'saveTranslations', kind: 'bool' },
   { id: 'autoTranslate', kind: 'bool' },
@@ -104,6 +104,7 @@ function init() {
   setupServerControls();
   setupResetButton();
   setupSavedTranslations();
+  setupDisclosures();
   setupStorageSync();
   loadSettings();
 }
@@ -125,6 +126,7 @@ function loadSettings() {
   chrome.storage.local.get('settings', (data) => {
     current = normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}) });
     applySettingsToForm(current);
+    renderSummaries();
     renderServers();
     refreshModels();
   });
@@ -190,6 +192,10 @@ function writeFieldValue(field, el, value) {
   }
   if (field.kind === 'bool') {
     el.checked = value !== false;
+    return;
+  }
+  if (field.auto && !value) { // 0 = 자동 — 비워 두고 안내 글자를 보여준다
+    el.value = '';
     return;
   }
   if (field.kind === 'shortcut') {
@@ -290,6 +296,7 @@ function syncFromSettings(next) {
     activeServer(next).id !== activeServer(current).id;
   current = next;
   applySettingsToForm(next, true);
+  renderSummaries();
   renderServers();
   if (connChanged) refreshModels();
   else renderModelPicker();
@@ -534,7 +541,7 @@ function setupSavedTranslations() {
   const count = document.getElementById('savedCount');
   const ask = (action) => chrome.runtime.sendMessage({ action }, (reply) => {
     const n = reply ? reply.count : 0;
-    count.textContent = n > 0 ? `저장된 글 ${n.toLocaleString()}개` : '저장된 번역 없음';
+    count.textContent = n > 0 ? `${n.toLocaleString()}개` : '없음';
     button.disabled = n === 0;
     if (action === 'saved-clear') showSaved(reply ? null : { message: '지우지 못했습니다' }, '저장된 번역을 지웠습니다 ✓');
   });
@@ -571,18 +578,78 @@ function confirmOnSecondClick(button, confirmText, action) {
   });
 }
 
+// ── 접어 둔 것 펼치기 / 목록에 보여줄 요약 ──────────────
+
+function setupDisclosures() {
+  for (const btn of document.querySelectorAll('.more, .edit-lines')) {
+    const edit = btn.classList.contains('edit-lines');
+    const target = edit ? document.getElementById(btn.getAttribute('aria-controls')) : btn.nextElementSibling;
+    btn.addEventListener('click', () => {
+      target.hidden = !target.hidden;
+      btn.setAttribute('aria-expanded', String(!target.hidden));
+      if (edit) btn.textContent = target.hidden ? '편집' : '닫기';
+      else btn.textContent = target.hidden ? '자세히' : '접기';
+      if (edit && !target.hidden) target.querySelector('textarea').focus();
+    });
+  }
+}
+
+function renderSummaries() {
+  for (const id of ['chatPresets', 'imagePresets']) {
+    const n = (current[id] || []).length;
+    document.getElementById(`${id}Count`).textContent = n > 0 ? `${n}개` : '없음';
+  }
+  const lang = document.getElementById('sourceLang');
+  document.getElementById('navLang').textContent = lang.selectedIndex >= 0 ? lang.options[lang.selectedIndex].text : '';
+  const server = activeServer(current);
+  document.getElementById('navServer').textContent = server.name || formatServerHost(server.serverUrl);
+}
+
 // ── 섹션 전환 ───────────────────────────────────────────
 
 // 패널은 전부 DOM에 두고 hidden만 토글 — 재로드·재요청 없음.
-// 해시 라우팅(#server 등)을 지원해 특정 섹션으로 바로 열 수 있게 함
+// 화면 위치는 주소의 해시(#server 등)가 정한다. 해시가 없으면 좁은 화면은 메뉴 목록, 넓은 화면은
+// 첫 섹션이다. 그래서 Safari의 뒤로 가기(밀기)로도 목록에 돌아온다
 function setupNavigation() {
+  const layout = document.getElementById('layout');
   for (const btn of document.querySelectorAll('.nav-item')) {
     btn.addEventListener('click', () => {
+      const fromHome = isHome(location.hash);
       location.hash = btn.dataset.section;
-      showSection(btn.dataset.section);
+      history.replaceState({ fromHome }, '');
+      showRoute('forward');
+      if (fromHome) window.scrollTo(0, 0);
     });
   }
-  window.addEventListener('hashchange', () => showSection(sectionFromHash(location.hash)));
+  document.getElementById('navBack').addEventListener('click', () => {
+    layout.dataset.move = 'backward';
+    if (history.state && history.state.fromHome) {
+      history.back();
+      return;
+    }
+    // 바로 열린 화면(options.html#server)이라 돌아갈 기록이 없다
+    history.replaceState(null, '', location.pathname);
+    showRoute('backward');
+  });
+  window.addEventListener('hashchange', () => {
+    if (layout.dataset.move) showRoute(layout.dataset.move);
+    else if (layout.dataset.shown !== location.hash) showRoute('');
+  });
+  showRoute('');
+}
+
+function isHome(hash) {
+  return SECTIONS.indexOf((hash || '').replace(/^#/, '')) < 0;
+}
+
+// move: 'forward' | 'backward' | '' — 좁은 화면에서 어느 쪽으로 미끄러질지
+function showRoute(move) {
+  const layout = document.getElementById('layout');
+  layout.dataset.move = '';
+  layout.dataset.shown = location.hash;
+  layout.classList.toggle('home', isHome(location.hash));
+  layout.classList.toggle('forward', move === 'forward');
+  layout.classList.toggle('backward', move === 'backward');
   showSection(sectionFromHash(location.hash));
 }
 
@@ -597,7 +664,9 @@ function showSection(name) {
     if (panel) panel.hidden = section !== name;
   }
   for (const btn of document.querySelectorAll('.nav-item')) {
-    btn.classList.toggle('active', btn.dataset.section === name);
+    const active = btn.dataset.section === name;
+    btn.classList.toggle('active', active);
+    if (active) document.getElementById('pageTitle').textContent = btn.querySelector('.nav-name').textContent;
   }
 }
 
