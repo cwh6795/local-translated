@@ -1317,7 +1317,32 @@ function pageButtonLabel(running, translated, original, pending, autoBusy) {
 const PAGE_ICONS = {
   translate: 'M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6',
   original: 'M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
+  ring: 'M12 2.18a9.82 9.82 0 0 1 0 19.64a9.82 9.82 0 0 1 0-19.64',
 };
+
+// 그림을 다 넣어 두고 data-icon과 lm-busy로 보일 것만 고른다 — 갈아끼우면 바뀌는 움직임을 줄 수 없다
+function pageButtonArt() {
+  return Object.keys(PAGE_ICONS).map((name) => {
+    const svg = svgIcon(PAGE_ICONS[name]);
+    svg.setAttribute('class', `lm-${name}`);
+    svg.firstChild.setAttribute('pathLength', '100');
+    return svg;
+  });
+}
+
+// 그림은 그대로인데 돌기 시작하거나 멈출 때(번역 시작, 적용 전에 취소) 살짝 비틀어 눌린 느낌을 준다
+function twistPageButton(el, direction) {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  for (const icon of el.querySelectorAll('.lm-translate, .lm-original')) {
+    if (!icon.animate) return;
+    icon.animate([
+      { rotate: '0deg', scale: '1' },
+      { rotate: `${16 * direction}deg`, scale: '0.9', offset: 0.35, easing: 'cubic-bezier(.3, 1.5, .6, 1)' },
+      { rotate: `${-4 * direction}deg`, scale: '1.03', offset: 0.72 },
+      { rotate: '0deg', scale: '1' },
+    ], { duration: 380, easing: 'ease-out' });
+  }
+}
 
 let autoBusySince = 0; // 버튼이 자동 번역 때문에 돌기 시작한 시각. 0 = 안 도는 중
 
@@ -1339,18 +1364,18 @@ function renderPageButton() {
       el.setAttribute('translate', 'no');
       el.addEventListener('click', onPageButtonTap);
       el.addEventListener('touchend', onPageButtonTouchEnd, { passive: false });
+      el.append(...pageButtonArt());
       document.body.appendChild(el);
     }
     const label = pageButtonLabel(manualRunning, translated, showingOriginal, pageButtonPending !== null, autoBusy);
     const shortcut = translated && !manualRunning && !autoBusy ? settings.shortcutToggle : settings.shortcutTranslate;
     const icon = label === '원문' ? 'original' : 'translate'; // 번역 중에는 번역 그림에 테두리가 돌고, 누르면 취소된다
-    if (el.dataset.icon !== icon) {
-      el.dataset.icon = icon;
-      el.replaceChildren(svgIcon(PAGE_ICONS[icon]));
-    }
+    const busy = manualRunning || autoBusy || pageButtonPending !== null;
+    if (el.dataset.icon === icon && el.classList.contains('lm-busy') !== busy) twistPageButton(el, busy ? 1 : -1);
+    el.dataset.icon = icon;
     el.setAttribute('aria-label', label);
     el.title = shortcut ? `${label} (${shortcutText(shortcut)})` : label;
-    el.classList.toggle('lm-busy', manualRunning || autoBusy || pageButtonPending !== null);
+    el.classList.toggle('lm-busy', busy);
     el.classList.toggle('lm-hidden', pageButtonHidden);
   });
   renderChatLauncher();

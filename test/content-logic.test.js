@@ -819,17 +819,35 @@ test('페이지 버튼: 누르면 할 일을 알려주고 그대로 한다', () 
   assert.strictEqual(pageButtonLabel(false, false, false, true), '시작 중');
   assert.strictEqual(pageButtonLabel(true, false, false, true), '취소 중');
 
-  const look = (running, translated, original, pending, autoBusy) => {
-    const el = { on: {}, dataset: {}, replaceChildren() {}, setAttribute() {}, classList: { toggle: (c, v) => { el.on[c] = v; } } };
+  const button = () => {
+    const el = { on: {}, dataset: {}, setAttribute() {}, classList: { toggle: (c, v) => { el.on[c] = v; }, contains: (c) => !!el.on[c] } };
+    return el;
+  };
+  const twists = [];
+  const look = (running, translated, original, pending, autoBusy, el = button()) => {
     load(['renderPageButton', 'pageButtonLabel'], {
       isAutoBusy: () => !!autoBusy, autoBusySince: 0,
-      settings: {}, manualRunning: running, PAGE_ICONS: {}, svgIcon: () => null, showingOriginal: original, pageButtonPending: pending ? 1 : null, pageButtonHidden: false, PAGE_BUTTON_ID: 'b',
+      settings: {}, manualRunning: running, twistPageButton: (_, direction) => twists.push(direction), showingOriginal: original, pageButtonPending: pending ? 1 : null, pageButtonHidden: false, PAGE_BUTTON_ID: 'b',
       hasTranslation: () => translated, shouldShowPageButton: () => true, isKoreanPage: () => false, withoutObserving: (f) => f(), pageUi: () => el, renderChatLauncher: () => {},
     }).renderPageButton();
     return el.dataset.icon + (el.on['lm-busy'] ? '…' : '');
   };
   assert.strictEqual([look(false, false, false), look(false, false, false, true), look(true, true, false), look(false, true, false), look(false, true, true), look(false, true, false, false, true)].join(' '),
     'translate translate… translate… original translate translate…');
+  assert.strictEqual(twists.join(), '', '처음 뜰 때는 움직이지 않는다');
+  const el = button();
+  look(false, false, false, false, false, el);
+  look(false, false, false, true, false, el);
+  look(true, false, false, false, false, el);
+  assert.strictEqual(twists.join(), '1', '번역 시작에 한 번만');
+  look(false, true, false, false, false, el);
+  look(false, true, false, false, true, el);
+  look(false, true, false, false, false, el);
+  assert.strictEqual(twists.join(), '1', '그림이 바뀔 때는 비틀지 않는다');
+  look(false, false, false, false, false, el);
+  look(true, false, false, false, false, el);
+  look(false, false, false, false, false, el);
+  assert.strictEqual(twists.join(), '1,1,-1', '적용 전에 취소하면 반대로');
 
   const tap = (running, translated, isTrusted = true, busyFor = null) => {
     const did = [];
