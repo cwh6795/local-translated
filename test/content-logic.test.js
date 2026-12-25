@@ -748,7 +748,7 @@ test('자동 번역: 번역해 둔 페이지에서 설정을 켜면 바로 시�
     const noop = () => {};
     const { setupSettingsSync } = load(['setupSettingsSync'], {
       chrome: { storage: { onChanged: { addListener: (f) => { onChanged = f; } } } },
-      settings: { autoTranslate: before }, normalizeSettings: (s) => s, manualRunning, hasTranslation: () => translated,
+      chatUi: null, settings: { autoTranslate: before }, normalizeSettings: (s) => s, manualRunning, hasTranslation: () => translated,
       renderProgress: noop, renderPageButton: noop, renderChatPresets: noop, hideImageButton: noop, renderAutoProgress: noop,
       closeSelectionTranslate: noop, startAuto: () => did.push('start'), stopAuto: () => did.push('stop'),
     });
@@ -1332,11 +1332,11 @@ test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는
   assert.strictEqual(sent.pop(), 'PICK');
 });
 
-test('생각 다이얼: 고른 값은 그 페이지에서만 쓰고, 다른 페이지에서는 설정을 따른다', () => {
-  const run = (chatEffort, settings) => load(['currentChatEffort'], { chatEffort, settings, chatPageUrl: () => '/a' }).currentChatEffort();
-  assert.strictEqual(run({ value: 'high', url: '/a' }, { reasoningEffort: 'low' }), 'high');
-  assert.strictEqual(run({ value: 'high', url: '/b' }, { reasoningEffort: 'low' }), 'low');
-  assert.strictEqual(run(null, {}), 'none');
+test('생각 다이얼: 마지막에 고른 값을 쓰고, 고른 적이 없으면 설정을 따른다', () => {
+  const run = (chatEffort, settings) => load(['currentChatEffort'], { chatEffort, settings }).currentChatEffort();
+  assert.strictEqual(run('high', { reasoningEffort: 'low' }), 'high');
+  assert.strictEqual(run('none', { reasoningEffort: 'low' }), 'none', 'off도 고른 값이다');
+  assert.strictEqual(run('', { reasoningEffort: 'low' }), 'low');
 });
 
 test('생각 다이얼: 아래로 끌면 위에 있던 깊은 단계가 내려오고, 끝에서 멈춘다', () => {

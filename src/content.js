@@ -215,8 +215,9 @@ function showAdded(count) {
 
 function loadSettings() {
   return new Promise((resolve) => {
-    chrome.storage.local.get('settings', (data) => {
+    chrome.storage.local.get(['settings', 'chatEffort'], (data) => {
       settings = normalizeSettings({ ...settings, ...(data.settings || {}) });
+      chatEffort = data.chatEffort || '';
       resolve();
     });
   });
@@ -229,7 +230,10 @@ function loadSettings() {
 function setupSettingsSync() {
   if (!chrome.storage || !chrome.storage.onChanged) return;
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'local' || !changes.settings) return;
+    if (area !== 'local') return;
+    if (changes.chatEffort) chatEffort = changes.chatEffort.newValue || '';
+    if ((changes.chatEffort || changes.settings) && chatUi) chatUi.dial.show(currentChatEffort());
+    if (!changes.settings) return;
     const wasAuto = settings.autoTranslate === true;
     const idleSec = settings.pageButtonIdleSec;
     settings = normalizeSettings({ ...settings, ...(changes.settings.newValue || {}) });
@@ -1943,7 +1947,7 @@ let chatList = [];        // background가 준 이 탭의 대화. 최근 것이 
 let chatOpen = false;
 let chatView = 'talk';    // 'talk' | 'list'
 let chatCurrent = null;   // 보고 있는 대화 id. null이면 지금 페이지에 대한 새 대화
-let chatEffort = null;    // 다이얼로 고른 생각 정도 { value, url }. 이 페이지에서만 쓰고 설정은 바꾸지 않는다
+let chatEffort = '';      // 다이얼로 마지막에 고른 값(질문 전용, storage의 chatEffort). 비면 설정의 Reasoning을 따른다
 let chatQuote = null;     // 질문에 붙일 인용 { text, around }
 let chatDrawn = '';       // 마지막으로 그린 내용 — 같으면 다시 그리지 않아 선택과 스크롤이 유지된다
 let chatDeleteArmed = null; // 확인을 기다리는 타이머
@@ -2593,8 +2597,7 @@ const CHAT_EFFORTS = [['none', 'off'], ['low', 'low'], ['medium', 'medium'], ['h
 const DIAL_STEP = 20; // 한 칸을 넘기는 데 끄는 거리(px)
 
 function currentChatEffort() {
-  if (chatEffort && chatEffort.url === chatPageUrl()) return chatEffort.value;
-  return settings.reasoningEffort || 'none';
+  return chatEffort || settings.reasoningEffort || 'none';
 }
 
 // 끄는 동안의 자리. 끝에서는 조금만 더 밀린다
@@ -2605,7 +2608,7 @@ function dialPosition(from, dragged, count) {
 function buildEffortDial() {
   const el = chatEl('div', 'dial');
   el.tabIndex = 0;
-  el.title = '이 페이지의 질문에만 쓰는 effort(생각하는 정도) — 위아래로 끌어서 바꾸기';
+  el.title = '질문에만 쓰는 effort(생각하는 정도) — 위아래로 끌어서 바꾸기';
   for (const [name, value] of [['role', 'slider'], ['aria-label', '생각 정도'], ['aria-valuemin', 0], ['aria-valuemax', CHAT_EFFORTS.length - 1]]) el.setAttribute(name, value);
   const drum = chatEl('div', 'drum');
   const rows = CHAT_EFFORTS.map(([, label]) => chatEl('span', 'level', label));
@@ -2627,12 +2630,12 @@ function buildEffortDial() {
     turn(level);
     el.setAttribute('aria-valuenow', level);
     el.setAttribute('aria-valuetext', CHAT_EFFORTS[level][1]);
-    el.classList.toggle('changed', value !== (settings.reasoningEffort || 'none'));
   };
   const unfold = () => { clearTimeout(foldTimer); el.classList.add('turning'); };
   const pick = (next) => {
-    chatEffort = { value: CHAT_EFFORTS[next][0], url: chatPageUrl() };
-    show(chatEffort.value);
+    chatEffort = CHAT_EFFORTS[next][0];
+    chrome.storage.local.set({ chatEffort }); // settings와 따로 둔다 — 설정 화면의 저장과 겹치지 않게
+    show(chatEffort);
     unfold();
     foldTimer = setTimeout(() => el.classList.remove('turning'), 700); // 무엇이 골라졌는지 보고 나서 접힌다
   };
@@ -3064,7 +3067,6 @@ textarea:focus { outline: 2px solid var(--accent); }
 .dial-name { position: absolute; z-index: 1; top: 0; left: 0; right: 0; padding-top: 4px; background: var(--bg); color: var(--dim); font-size: 10px; line-height: 12px; text-align: center; }
 .level { position: absolute; top: calc(50% - 5px); left: 0; right: 0; font-size: 12.5px; font-weight: 600; line-height: 20px; text-align: center; transition: transform .2s ease, opacity .2s ease; }
 .held .level { transition: none; }
-.changed .level { color: var(--accent); }
 .send { flex: none; height: 38px; padding: 0 14px; border-radius: 10px; background: #4338ca; color: #fff; font-weight: 600; }
 .hint { min-height: 12px; padding: 2px 14px; color: var(--bad); font-size: 13px; }
 @media (prefers-color-scheme: dark) {
