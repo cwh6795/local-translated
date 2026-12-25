@@ -1403,7 +1403,7 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
       }
       failStreak = 0;
       const { results } = parseLineTranslations(rawResponse, group.length);
-      take(results.map((text, index) => ({ index, text }))); // 마지막 줄, 또는 스트리밍이 아닌 응답 전체
+      take(presentLines(results)); // 마지막 줄, 또는 스트리밍이 아닌 응답 전체
       await Promise.all(applying);
       doneGroups++;
       reportMain();
@@ -2167,6 +2167,13 @@ function finishedLines(raw, from) {
     if (m) lines.push({ index: parseInt(m[1], 10), text: m[2].trim() });
   }
   return { lines, next: end + 1 };
+}
+
+// 모델이 빠뜨린 줄은 배열의 빈칸이라 그대로 돌면 undefined가 나온다 — 받은 줄만 고른다
+function presentLines(results) {
+  const lines = [];
+  results.forEach((text, index) => { if (text) lines.push({ index, text }); });
+  return lines;
 }
 
 // ── 라인 기반 번역 파서 ──────────────────────────────────

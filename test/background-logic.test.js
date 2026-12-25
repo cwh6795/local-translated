@@ -1219,7 +1219,7 @@ function runTranslateItems(count, respond, { silent = false, session = {}, perGr
       parseLineTranslations: (raw) => ({ results: raw }),
       callChatCompletions: (texts, lang, s, sess, ctx, onLines) => respond(texts, box.calls++, onLines),
     };
-    const body = ['shouldStopAfterFailure', 'translateItems'].map(extract).join('\n')
+    const body = ['shouldStopAfterFailure', 'presentLines', 'translateItems'].map(extract).join('\n')
       .replace(/\bawait /g, '').replace(/\basync /g, '') + '\nreturn { translateItems };';
     const keys = Object.keys(injected);
     return new Function(...keys, body)(...keys.map((k) => injected[k]));
@@ -1288,6 +1288,21 @@ test('한 줄씩 적용: 끝난 줄은 바로, 나머지는 응답이 끝나면 
     return ['반복', '둘', '셋'];
   }, { perGroup: 3, onTranslated: (list) => { list.forEach((x) => seen.push(`${x.id}=${x.translated}`)); } });
   assert.strictEqual(seen.join(), 'u0=하나,u1=둘,u2=셋');
+  assert.strictEqual(r.map.size, 3);
+});
+
+test('줄 누락: 모델이 가운데 줄을 빠뜨려도 받은 줄은 쓰고 빠진 줄만 다시 요청한다', () => {
+  const asked = [];
+  const r = runTranslateItems(3, (texts, n) => {
+    asked.push(texts.join());
+    if (n > 0) return ok(texts);
+    const results = [];
+    results[0] = '하나';
+    results[2] = '셋'; // 1번은 배열의 빈칸 — 예전엔 여기서 번역 전체가 실패했다
+    return results;
+  }, { perGroup: 3 });
+  assert.strictEqual(r.error, null);
+  assert.strictEqual(asked.join(' / '), 't0,t1,t2 / t1');
   assert.strictEqual(r.map.size, 3);
 });
 
