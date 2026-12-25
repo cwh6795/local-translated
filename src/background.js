@@ -34,6 +34,7 @@ const DEFAULT_SETTINGS = {
   contextEnabled: true,
   maxConcurrentRequests: 1,
   progressStyle: 'bar',      // content script 전용 표시 설정 (background는 소비 안 함, 3파일 일치용)
+  saveTranslations: true,    // 번역을 저장해 두고 같은 글에 다시 쓴다
   autoTranslate: false,      // 번역을 마친 페이지에서 새로 나타난 글을 이어서 번역
   shortcutTranslate: 'Alt+KeyA', // 번역/취소. 빈 문자열이면 끔
   shortcutToggle: 'Alt+KeyZ',    // 원문 ↔ 번역
@@ -392,9 +393,18 @@ function setupMessageListener() {
       // 채널을 즉시 닫으면 5분 규칙이 걸리는 단위가 세션 → 개별 fetch로 줄어든다.
       //
       // popup은 이 응답을 쓰지 않는다(진행 상황은 별도 progress 메시지로 받음).
-      handleStartTranslate(message.tabId, message.settings);
+      handleStartTranslate(message.tabId, message.settings, false, message.fresh);
       sendResponse({ ok: true });
       return false;
+    }
+    if (message.action === 'translate-fresh' && sender.tab) { // 페이지 안내의 '새로 번역'
+      handleStartTranslate(sender.tab.id, {}, true, true);
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (message.action === 'saved-count' || message.action === 'saved-clear') {
+      countSaved(message.action === 'saved-clear').then((count) => sendResponse({ count }), () => sendResponse(null));
+      return true;
     }
     if (message.action === 'cancel-translate') {
       console.log(`[LM Translate Background] cancel-translate received for tab ${message.tabId}`);
@@ -468,7 +478,8 @@ function setupMessageListener() {
 
 // ── 메인 핸들러 ──────────────────────────────────────────
 
-async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
+// fresh = 저장된 번역을 쓰지 않고, 이미 번역된 글까지 다시 번역한다
+async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) {
   // 자동 번역이 도는 중이면 비켜준다 — 사용자가 누른 번역이 '이미 진행 중'으로 거절되면 안 된다
   const running = sessions.get(tabId);
   if (running && running.auto) {
@@ -513,11 +524,12 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
   // 바뀐" 유닛 수('gone'/'invalid'는 DOM을 안 건드리므로 Undo 대상이 아님)
   const injectedIds = new Set();
   let appliedCount = 0;
+  let savedCount = 0; // 그중 저장된 번역으로 채운 수
 
   try {
     // 1. content script에서 번역 단위 추출
     console.log(`[LM Translate Background] Starting translation for tab ${tabId}, mode: ${mergedSettings.translationMode}`);
-    const units = await chrome.tabs.sendMessage(tabId, { action: 'extract-units' });
+    const units = await chrome.tabs.sendMessage(tabId, { action: 'extract-units', fresh: !!fresh });
     console.log(`[LM Translate Background] Extracted ${units?.length || 0} units`);
 
     const extractResult = classifyExtractedNodes(units);
@@ -534,19 +546,40 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
       return;
     }
 
-    await checkServer(mergedSettings, session, tabId);
-
-    // 2. 필터링: 번역 불필요 단위 제거 (LLM YES/NO)
-    let translateUnits = units;
-    if (mergedSettings.filterEnabled !== false) {
-      const { filtered } = await filterUnits(units, mergedSettings, session, tabId);
-      translateUnits = filtered;
-      console.log(`[LM Translate Background] After filter: ${translateUnits.length}/${units.length} units for translation`);
-    } else {
-      console.log(`[LM Translate Background] Filter disabled, passing all ${units.length} units through`);
+    // 1.5 저장된 번역 — 원문이 같은 글은 모델 없이 바로 채우고, 나머지만 아래로 보낸다
+    const store = await openSaved(tabId, mergedSettings);
+    let pending = units;
+    if (store && !fresh) {
+      const saved = await readSaved(store, units.map((u) => u.text));
+      const results = units.filter((u) => saved.get(u.text)).map((u) => ({ id: u.id, translated: saved.get(u.text) }));
+      const applied = new Set();
+      if (results.length > 0) {
+        reportProgress(tabId, session, 0, '처리 중 · 저장된 번역 적용');
+        const statuses = await chrome.tabs.sendMessage(tabId, { action: 'inject-units', results }).catch(() => []);
+        for (const s of (statuses || [])) if (s.status === 'ok') applied.add(s.id);
+        savedCount = applied.size;
+        appliedCount += savedCount;
+      }
+      // null = 전처리에서 번역할 필요가 없다고 판단했던 글
+      pending = units.filter((u) => !applied.has(u.id) && saved.get(u.text) !== null);
+      console.log(`[LM Translate Background] Saved translations: ${savedCount} applied, ${pending.length} left`);
     }
 
-    if (translateUnits.length === 0) {
+    if (pending.length > 0) await checkServer(mergedSettings, session, tabId);
+
+    // 2. 필터링: 번역 불필요 단위 제거 (LLM YES/NO)
+    let translateUnits = pending;
+    const unknown = pending.filter((u) => !u.known); // 이미 번역했던 글은 다시 묻지 않는다
+    if (mergedSettings.filterEnabled !== false && unknown.length > 0) {
+      const { skipped } = await filterUnits(unknown, mergedSettings, session, tabId);
+      translateUnits = pending.filter((u) => !skipped.includes(u));
+      if (store) writeSaved(store, skipped.map((u) => ({ text: u.text, translated: null })));
+      console.log(`[LM Translate Background] After filter: ${translateUnits.length}/${pending.length} units for translation`);
+    } else {
+      console.log(`[LM Translate Background] Filter skipped, passing all ${pending.length} units through`);
+    }
+
+    if (translateUnits.length === 0 && savedCount === 0) {
       console.log('[LM Translate Background] No units to translate after filtering');
       await updateTranslationState((state) => restoreEntry(state, tabId, previousDone));
       reportError(tabId, session, { message: '번역할 텍스트가 없습니다.', undoable: !!previousDone });
@@ -555,13 +588,15 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
     }
 
     // 2.5 문서 전역 컨텍스트 블록 조립 (문맥 주입 — off/실패 시 null이면 프롬프트 무변경)
-    const contextBlock = await buildContextBlock(translateUnits, mergedSettings, session, tabId);
+    //     저장된 번역을 썼으면 남은 글이 몇 개뿐이라 페이지 전체로 만든다
+    const contextBlock = translateUnits.length > 0
+      ? await buildContextBlock(savedCount > 0 ? units : translateUnits, mergedSettings, session, tabId) : null;
     if (contextBlock) {
       console.log(`[LM Translate Background] Context block (${contextBlock.length} chars):\n${contextBlock}`);
     }
 
     // 3. 언어 감지
-    const detectedLang = detectLanguage(translateUnits[0].text);
+    const detectedLang = detectLanguage((translateUnits[0] || units[0]).text);
     const effectiveLang = mergedSettings.sourceLang === 'auto' ? detectedLang : mergedSettings.sourceLang;
     console.log(`[LM Translate Background] Detected language: ${detectedLang}, effective: ${effectiveLang}`);
 
@@ -591,9 +626,14 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
           }
         }
         const statuses = await chrome.tabs.sendMessage(tabId, { action: 'inject-units', results: batch }).catch(() => []);
+        const applied = new Set();
         for (const s of (statuses || [])) {
           if (s.status === 'invalid') invalidIdSet.add(s.id);
-          else if (s.status === 'ok') appliedCount++;
+          else if (s.status === 'ok') { appliedCount++; applied.add(s.id); }
+        }
+        if (store) { // 페이지에 제대로 들어간 것만 저장한다. 도중에 추가된 글도 reps에 있다
+          const textOf = new Map(reps.map((u) => [u.id, u.text]));
+          writeSaved(store, entries.filter((e) => applied.has(e.id)).map((e) => ({ text: textOf.get(e.id), translated: e.translated })));
         }
       }).catch((err) => {
         console.error(`[LM Translate Background] Partial inject failed: ${err.message}`);
@@ -606,7 +646,8 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
       const order = await chrome.tabs.sendMessage(tabId, { action: 'reading-order' }).catch(() => null);
       return groupToTranslateNext(waiting, order || []);
     };
-    const translations = await translateItems(reps, mergedSettings, effectiveLang, session, tabId, false, contextBlock, injectBatch, nextGroup);
+    const translations = reps.length > 0
+      ? await translateItems(reps, mergedSettings, effectiveLang, session, tabId, false, contextBlock, injectBatch, nextGroup) : new Map();
     fanOutTranslations(translations, groups); // 완료 세그먼트 수·평문 폴백 경로가 이 맵을 씀
 
     // 6. 최종 스윕 — 부분 주입에서 빠진 것만 (정상 흐름에선 보통 비어 있는 안전망)
@@ -637,18 +678,22 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
     // 8. 완료 — done 기록 (소요시간까지 storage에 남겨 팝업 재오픈 시에도 복원)
     const elapsedSec = Math.max(1, Math.round((Date.now() - session.startedAt) / 1000));
     const missed = [...translateUnits, ...reps.slice(repCount)].filter((u) => !translations.has(u.id)).length;
+    const segments = results.length + savedCount;
     await updateTranslationState((state) => {
-      state[tabId] = { status: 'done', segments: results.length, elapsedSec, missed };
+      state[tabId] = { status: 'done', segments, elapsedSec, missed, saved: savedCount };
       return state;
     });
-    console.log(`[LM Translate Background] Translation done in ${elapsedSec}s, sending to popup: ${results.length} segments`);
+    console.log(`[LM Translate Background] Translation done in ${elapsedSec}s, sending to popup: ${segments} segments`);
     chrome.runtime.sendMessage({
       action: 'done',
       tabId,
-      segments: results.length,
+      segments,
       elapsedSec,
-      text: formatDoneText(results.length, elapsedSec, missed),
+      saved: savedCount,
+      text: formatDoneText(segments, elapsedSec, missed, savedCount),
     });
+    if (savedCount > 0) chrome.tabs.sendMessage(tabId, { action: 'saved-applied', left: segments - savedCount }).catch(() => {});
+    if (store) trimSaved(store);
     armAuto = mergedSettings.autoTranslate === true;
 
   } catch (err) {
@@ -660,7 +705,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage) {
     const partialElapsedSec = Math.max(1, Math.round((Date.now() - session.startedAt) / 1000));
     await updateTranslationState((state) => {
       if (appliedCount > 0 && !session.discarded) {
-        state[tabId] = { status: 'done', segments: appliedCount, elapsedSec: partialElapsedSec };
+        state[tabId] = { status: 'done', segments: appliedCount, elapsedSec: partialElapsedSec, saved: savedCount };
         return state;
       }
       return restoreEntry(state, tabId, session.discarded ? null : previousDone);
@@ -764,8 +809,21 @@ async function handleAutoTranslate(tabId, units) {
     llmSemaphore.setLimit(effectiveMaxConcurrent(autoSettings));
 
     let targets = units;
-    if (autoSettings.filterEnabled !== false) {
-      targets = (await filterUnits(units, autoSettings, session, tabId)).filtered;
+    const store = await openSaved(tabId, autoSettings);
+    if (store) {
+      const saved = await readSaved(store, units.map((u) => u.text));
+      const results = units.filter((u) => saved.get(u.text)).map((u) => ({ id: u.id, translated: saved.get(u.text) }));
+      const applied = new Set();
+      if (results.length > 0 && !session.cancelled) {
+        const statuses = await chrome.tabs.sendMessage(tabId, { action: 'inject-units', results });
+        for (const s of (statuses || [])) if (s.status === 'ok') applied.add(s.id);
+      }
+      targets = units.filter((u) => !applied.has(u.id) && saved.get(u.text) !== null);
+    }
+    if (autoSettings.filterEnabled !== false && targets.length > 0) {
+      const { filtered, skipped } = await filterUnits(targets, autoSettings, session, tabId);
+      targets = filtered;
+      if (store) writeSaved(store, skipped.map((u) => ({ text: u.text, translated: null })));
     }
     if (targets.length > 0) {
       // 첫 번역이 만든 용어집을 그대로 쓴다. 몇 문장으로 새로 만들면 앞 본문과 역어가 어긋난다
@@ -781,7 +839,15 @@ async function handleAutoTranslate(tabId, units) {
           for (const target of [id, ...(groups.get(id) || [])]) results.push({ id: target, translated });
         }
         const statuses = await chrome.tabs.sendMessage(tabId, { action: 'inject-units', results });
-        for (const s of (statuses || [])) if (s.status === 'invalid') invalidIds.push(s.id);
+        const applied = new Set();
+        for (const s of (statuses || [])) {
+          if (s.status === 'invalid') invalidIds.push(s.id);
+          else if (s.status === 'ok') applied.add(s.id);
+        }
+        if (store) {
+          writeSaved(store, entries.filter((e) => applied.has(e.id))
+            .map((e) => ({ text: reps.find((u) => u.id === e.id).text, translated: e.translated })));
+        }
       };
 
       const translations = await translateItems(reps, autoSettings, lang, session, tabId, true, contextBlock, inject);
@@ -802,6 +868,130 @@ async function handleAutoTranslate(tabId, units) {
     }
     finish();
   }
+}
+
+// ── 저장된 번역 ──────────────────────────────────────────
+//
+// 원문(마커 포함) → 번역을 IndexedDB에 둔다. storage.local은 10MB에서 막힌다(iOS 27.3 시뮬레이터 실측).
+// 저장소가 없거나 고장 나도 번역은 그대로 되어야 하므로, 여기 함수들은 실패를 밖으로 던지지 않는다.
+
+const SAVED_DAYS = 30;            // 이만큼 쓰지 않은 것은 지운다
+const SAVED_MAX_BYTES = 50e6;
+const SAVED_SHORT_CHARS = 40;     // 짧은 글은 사이트마다 뜻이 다를 수 있어 같은 사이트에서만 쓴다
+const SAVED_TRIM_KEY = 'savedTrimmedAt';
+const DAY_MS = 86400000;
+let savedDb = null; // Promise
+
+function openSavedDb() {
+  if (savedDb) return savedDb;
+  savedDb = new Promise((resolve, reject) => {
+    const request = indexedDB.open('translations', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('texts').createIndex('at', 'at');
+    request.onsuccess = () => {
+      request.result.onclose = () => { savedDb = null; };
+      resolve(request.result);
+    };
+    request.onerror = () => reject(request.error);
+    setTimeout(() => reject(new Error('저장소가 응답하지 않음')), 3000); // 번역이 여기서 멈추면 안 된다
+  });
+  savedDb.catch(() => { savedDb = null; });
+  return savedDb;
+}
+
+function savedKey(text, host) {
+  return text.length < SAVED_SHORT_CHARS ? `${host}\n${text}` : text;
+}
+
+// 껐거나, 개인정보 보호 창이거나, 저장소를 못 열면 null
+async function openSaved(tabId, settings) {
+  if (settings.saveTranslations === false) return null;
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.incognito) return null;
+    let host = '';
+    try { host = new URL(tab.url).hostname; } catch (e) { /* 주소를 모름 */ }
+    return { db: await openSavedDb(), host };
+  } catch (err) {
+    console.warn(`[LM Translate Background] Saved translations unavailable: ${err && err.message}`);
+    return null;
+  }
+}
+
+// 원문 → 번역. 번역할 필요가 없다고 판단했던 글은 null, 모르는 글은 없음
+async function readSaved({ db, host }, texts) {
+  const found = new Map();
+  const old = []; // 다시 쓴 글은 지울 날짜를 미룬다
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('texts');
+      const table = tx.objectStore('texts');
+      for (const text of new Set(texts)) {
+        const request = table.get(savedKey(text, host));
+        request.onsuccess = () => {
+          const entry = request.result;
+          if (!entry) return;
+          found.set(text, entry.t);
+          if (Date.now() - entry.at > DAY_MS) old.push({ text, translated: entry.t });
+        };
+      }
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+  } catch (err) {
+    console.warn(`[LM Translate Background] Saved translations read failed: ${err && err.message}`);
+  }
+  writeSaved({ db, host }, old);
+  return found;
+}
+
+function writeSaved({ db, host }, entries) {
+  if (entries.length === 0) return;
+  try {
+    const table = db.transaction('texts', 'readwrite').objectStore('texts');
+    for (const { text, translated } of entries) {
+      const size = 2 * (text.length + (translated || '').length) + 100;
+      table.put({ t: translated, at: Date.now(), size }, savedKey(text, host));
+    }
+  } catch (err) {
+    console.warn(`[LM Translate Background] Saved translations write failed: ${err && err.message}`);
+  }
+}
+
+// 하루에 한 번, 최근 것부터 세면서 한도를 넘거나 오래된 것을 지운다
+function trimSaved({ db }) {
+  chrome.storage.local.get(SAVED_TRIM_KEY, (data) => {
+    if (Date.now() - ((data && data[SAVED_TRIM_KEY]) || 0) < DAY_MS) return;
+    saveLocal({ [SAVED_TRIM_KEY]: Date.now() }, () => {});
+    try {
+      let total = 0;
+      const request = db.transaction('texts', 'readwrite').objectStore('texts').index('at').openCursor(null, 'prev');
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        total += cursor.value.size;
+        if (!shouldKeepSaved(cursor.value.at, total, Date.now())) cursor.delete();
+        cursor.continue();
+      };
+    } catch (err) {
+      console.warn(`[LM Translate Background] Saved translations trim failed: ${err && err.message}`);
+    }
+  });
+}
+
+function shouldKeepSaved(at, totalBytes, now) {
+  return now - at <= SAVED_DAYS * DAY_MS && totalBytes <= SAVED_MAX_BYTES;
+}
+
+async function countSaved(clear) {
+  const db = await openSavedDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('texts', clear ? 'readwrite' : 'readonly');
+    const table = tx.objectStore('texts');
+    if (clear) table.clear();
+    const request = table.count();
+    tx.oncomplete = () => resolve(request.result);
+    tx.onabort = () => reject(tx.error);
+  });
 }
 
 // ── extract-nodes 응답 분류 ──────────────────────────────
@@ -839,8 +1029,12 @@ function entryStatus(entry) {
 }
 
 // missed = 요청 실패·응답 누락으로 원문이 남은 수. 숨기면 '완료'가 거짓말이 된다
-function formatDoneText(segments, elapsedSec, missed) {
+function formatDoneText(segments, elapsedSec, missed, saved) {
   const tail = missed > 0 ? ` · ${missed}개 미번역` : '';
+  if (saved > 0) {
+    const made = segments > saved ? ` · 새 번역 ${segments - saved}개` : '';
+    return `저장된 번역 ${saved}개${made} · ${elapsedSec}초${tail}`;
+  }
   return `번역 완료 · ${segments}개 세그먼트 · ${elapsedSec}초${tail}`;
 }
 
@@ -861,7 +1055,8 @@ function resolveSessionState(session, storageValue) {
     return {
       status: 'done',
       percent: hasDetail ? 100 : null,
-      text: hasDetail ? formatDoneText(storageValue.segments, storageValue.elapsedSec, storageValue.missed) : null,
+      text: hasDetail ? formatDoneText(storageValue.segments, storageValue.elapsedSec, storageValue.missed, storageValue.saved) : null,
+      saved: storageValue.saved || 0,
     };
   }
   return { status: null, percent: null, text: null };

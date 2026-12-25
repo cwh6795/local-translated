@@ -52,6 +52,18 @@
         </div>
 
         <div class="field checkbox-field">
+          <label for="saveTranslations">
+            <input type="checkbox" id="saveTranslations">
+            <span>번역 저장</span>
+          </label>
+          <span class="hint">번역한 글을 이 기기에 저장해 두고, 다시 번역할 때 원문이 같으면 모델 없이 바로 보여줍니다. 바뀌거나 새로 생긴 글만 모델에 보냅니다. 30일 동안 쓰지 않은 것은 지우고, 최대 50MB까지 저장합니다. 개인정보 보호 창에서는 저장하지 않습니다.</span>
+          <div class="saved-row">
+            <button type="button" class="btn-minor" id="clearSaved" disabled>저장된 번역 지우기</button>
+            <span class="hint" id="savedCount"></span>
+          </div>
+        </div>
+
+        <div class="field checkbox-field">
           <label for="autoTranslate">
             <input type="checkbox" id="autoTranslate">
             <span>새로 나타나는 글 자동 번역</span>

@@ -330,9 +330,9 @@ test('소요시간 배선: startedAt 기록 → storage 저장 → done 메시�
   const hsFn = src.slice(hsStart, src.indexOf('\n}', hsStart));
   assert.ok(hsFn.includes('Math.max(1, Math.round((Date.now() - session.startedAt) / 1000))'),
     '초 단위 반올림, 1초 미만도 0초가 아닌 1초');
-  assert.ok(hsFn.includes("state[tabId] = { status: 'done', segments: results.length, elapsedSec, missed }"),
+  assert.ok(hsFn.includes("state[tabId] = { status: 'done', segments, elapsedSec, missed, saved: savedCount }"),
     'storage에 소요시간까지 저장해야 팝업 재오픈 시 복원됨');
-  assert.ok(hsFn.includes('text: formatDoneText(results.length, elapsedSec, missed)'),
+  assert.ok(hsFn.includes('text: formatDoneText(segments, elapsedSec, missed, savedCount)'),
     'done 메시지도 같은 포맷터를 거쳐 팝업/재오픈 문구가 일치');
 });
 
@@ -564,9 +564,9 @@ test('배선: translateItems가 contextBlock을 받아 callChatCompletions에 �
 });
 
 test('배선: handleStartTranslate가 필터 뒤에 buildContextBlock 호출, 메인·폴백 translateItems에 전달', () => {
-  assert.ok(src.includes('const contextBlock = await buildContextBlock(translateUnits, mergedSettings, session, tabId)'),
+  assert.ok(src.includes('await buildContextBlock(savedCount > 0 ? units : translateUnits, mergedSettings, session, tabId)'),
     '필터 통과 유닛으로 buildContextBlock 호출');
-  const iCtx = src.indexOf('await buildContextBlock(translateUnits');
+  const iCtx = src.indexOf('await buildContextBlock(savedCount');
   const iDetect = src.indexOf('const detectedLang = detectLanguage(');
   assert.ok(iCtx !== -1 && iDetect !== -1 && iCtx < iDetect, '컨텍스트 조립은 언어 감지 앞');
   assert.ok(src.includes('translateItems(reps, mergedSettings, effectiveLang, session, tabId, false, contextBlock, injectBatch, nextGroup)'),
@@ -750,12 +750,12 @@ test('배선: handleStartTranslate의 injectBatch — 직렬화, dup 팬아웃, 
 test('배선: 취소·실패해도 부분 적용분은 done으로 남고 Undo가 살아난다', () => {
   const hsStart = src.indexOf('async function handleStartTranslate(');
   const hsFn = src.slice(hsStart, src.indexOf('\n}', hsStart));
-  assert.ok(hsFn.includes('let appliedCount = 0;\n\n  try {'),
+  assert.ok(hsFn.includes('let appliedCount = 0;\n  let savedCount = 0;'),
     '집계는 catch에서도 읽어야 하므로 try 바깥 선언');
-  assert.ok(hsFn.includes("else if (s.status === 'ok') appliedCount++"),
+  assert.ok(hsFn.includes("else if (s.status === 'ok') { appliedCount++;"),
     "'gone'/'invalid'는 DOM을 안 건드리므로 Undo 대상이 아님");
   assert.ok(hsFn.includes('const undoable = (appliedCount > 0 || !!previousDone) && !session.discarded'), '부분 적용 여부 판별');
-  assert.ok(hsFn.includes("state[tabId] = { status: 'done', segments: appliedCount, elapsedSec: partialElapsedSec }"),
+  assert.ok(hsFn.includes("state[tabId] = { status: 'done', segments: appliedCount, elapsedSec: partialElapsedSec, saved: savedCount }"),
     '엔트리를 지우면 팝업이 Undo를 숨겨 반쯤 번역된 페이지를 되돌릴 수 없다');
   assert.ok(hsFn.includes("message: '번역이 취소되었습니다.', undoable"),
     '취소 메시지에 undoable — popup이 Undo 표시 여부를 여기서 정함');
@@ -1001,12 +1001,12 @@ test('배선: hideProgress가 finally에 있어 모든 종료 경로를 덮는�
 
 // handleStartTranslate를 실제로 돌리는 동기 하니스 — 러너가 동기라 async/await를 벗기고
 // 즉시 실행되는 가짜 Promise를 주입한다. duringTranslate는 첫 그룹이 주입된 뒤에 불린다
-function runSessionWith(duringTranslate, { state = {}, stored = {}, units = [{ id: 'u1', text: 'Hello' }], notifyPage } = {}) {
+function runSessionWith(duringTranslate, { state = {}, stored = {}, units = [{ id: 'u1', text: 'Hello' }], notifyPage, saved, fresh } = {}) {
   const syncPromise = (value) => ({
     then(fn) { return syncPromise(fn(value)); },
     catch() { return this; },
   });
-  const box = { state, messages: [], tabMessages: [] };
+  const box = { state, messages: [], tabMessages: [], written: [], translated: [] };
   const sessions = new Map();
   const updateTranslationState = (mutate) => { box.state = mutate({ ...box.state }); };
   const names = ['createSession', 'cancelSession', 'cleanupTab', 'entryStatus', 'reportError', 'restoreEntry', 'handleStartTranslate'];
@@ -1024,15 +1024,18 @@ function runSessionWith(duringTranslate, { state = {}, stored = {}, units = [{ i
     effectiveMaxConcurrent: () => 1,
     reportProgress: () => {},
     classifyExtractedNodes: (u) => (u.length ? 'ok' : 'empty'),
-    checkServer: () => {}, buildContextBlock: () => null,
+    openSaved: () => (saved ? {} : null), trimSaved: () => {},
+    readSaved: () => new Map(saved || []), writeSaved: (store, entries) => { box.written.push(...entries); },
+    checkServer: () => { box.checked = true; }, buildContextBlock: () => null,
     detectLanguage: () => 'en',
     dedupeUnits: (units) => ({ reps: units, groups: new Map() }),
     fanOutTranslations: () => {},
     formatDoneText: () => 'done',
     translateItems: (reps, s, lang, session, tabId, silent, ctx, onGroup) => {
-      onGroup([{ id: 'u1', translated: '번역' }]);
+      box.translated = reps.map((u) => u.id);
+      onGroup([{ id: reps[0].id, translated: '번역' }]);
       duringTranslate(fns, tabId);
-      return new Map([['u1', '번역']]);
+      return new Map([[reps[0].id, '번역']]);
     },
     chrome: {
       runtime: { sendMessage: (m) => { box.messages.push(m); } },
@@ -1040,7 +1043,7 @@ function runSessionWith(duringTranslate, { state = {}, stored = {}, units = [{ i
         sendMessage: (tabId, m) => {
           box.tabMessages.push(m.action);
           if (m.action === 'extract-units') return units;
-          return { catch: () => (m.action === 'inject-units' ? [{ id: 'u1', status: 'ok' }] : undefined) };
+          return { catch: () => (m.action === 'inject-units' ? m.results.map(({ id }) => ({ id, status: 'ok' })) : undefined) };
         },
       },
     },
@@ -1049,7 +1052,7 @@ function runSessionWith(duringTranslate, { state = {}, stored = {}, units = [{ i
     + '\nreturn { ' + names.join(', ') + ' };';
   const keys = Object.keys(injected);
   const fns = new Function(...keys, body)(...keys.map((k) => injected[k]));
-  fns.handleStartTranslate(7, {}, notifyPage);
+  fns.handleStartTranslate(7, {}, notifyPage, fresh);
   return { ...box, sessions };
 }
 
@@ -1078,6 +1081,48 @@ test('부분 적용 후 사용자 취소: done과 undoable은 그대로 유지�
   assert.strictEqual(r.messages[0].undoable, true);
 });
 
+test('저장된 번역: 같은 글은 모델 없이 채우고, 새 글만 번역해 저장한다', () => {
+  const units = [{ id: 'a', text: 'Old' }, { id: 'b', text: 'New' }, { id: 'c', text: 'var x' }];
+  const saved = [['Old', '옛글'], ['var x', null]];
+  const some = runSessionWith(() => {}, { units, saved });
+  assert.strictEqual(some.translated.join(), 'b');
+  assert.strictEqual(JSON.stringify(some.written), '[{"text":"New","translated":"번역"}]');
+  assert.strictEqual(some.state[7].saved, 1);
+  assert.strictEqual(some.state[7].segments, 2);
+  assert.ok(some.tabMessages.includes('saved-applied'));
+
+  const all = runSessionWith(() => {}, { units: [units[0], units[2]], saved });
+  assert.strictEqual(all.state[7].status, 'done');
+  assert.ok(!all.checked && all.translated.length === 0, '전부 저장돼 있으면 서버가 꺼져 있어도 된다');
+
+  const fresh = runSessionWith(() => {}, { units, saved, fresh: true });
+  assert.strictEqual(fresh.translated.join(), 'a,b,c', '새로 번역은 저장된 것을 쓰지 않는다');
+  assert.strictEqual(fresh.state[7].saved, 0);
+});
+
+test('저장된 번역: 짧은 글은 같은 사이트에서만 쓰고, 오래됐거나 한도를 넘으면 지운다', () => {
+  const { savedKey, shouldKeepSaved } = load(['savedKey', 'shouldKeepSaved'], { SAVED_SHORT_CHARS: 40, SAVED_DAYS: 30, DAY_MS: 86400000, SAVED_MAX_BYTES: 50e6 });
+  assert.ok(savedKey('Post', 'a.com') !== savedKey('Post', 'b.com'));
+  const long = 'A sentence long enough to mean the same thing anywhere.';
+  assert.strictEqual(savedKey(long, 'a.com'), savedKey(long, 'b.com'));
+  const now = 100 * 86400000;
+  assert.strictEqual(shouldKeepSaved(now - 29 * 86400000, 1000, now), true);
+  assert.strictEqual(shouldKeepSaved(now - 31 * 86400000, 1000, now), false);
+  assert.strictEqual(shouldKeepSaved(now, 51e6, now), false);
+});
+
+test('저장된 번역: 끄거나 개인정보 보호 창이면 저장소를 열지 않는다', () => {
+  const fn = extract('openSaved');
+  assert.ok(fn.indexOf('saveTranslations === false') < fn.indexOf('openSavedDb()'));
+  assert.ok(fn.indexOf('if (tab.incognito) return null') < fn.indexOf('openSavedDb()'));
+});
+
+test('저장된 번역: 완료 문구에 얼마나 아꼈는지 적는다', () => {
+  const { formatDoneText } = load(['formatDoneText']);
+  assert.strictEqual(formatDoneText(123, 4, 0, 120), '저장된 번역 120개 · 새 번역 3개 · 4초');
+  assert.strictEqual(formatDoneText(120, 1, 0, 120), '저장된 번역 120개 · 1초');
+});
+
 // ── 자동 번역 ────────────────────────────────────────────
 
 test('자동 번역: 설정이 켜져 있고 번역이 끝났을 때만, 진행률 정리 뒤에 시작한다', () => {
@@ -1102,7 +1147,7 @@ test('번역된 페이지에서 다시 눌렀는데 적용된 게 없으면 앞�
   assert.strictEqual(fresh.messages[0].undoable, false);
 });
 
-function runAutoTranslate(translate, { cancel = false } = {}) {
+function runAutoTranslate(translate, { cancel = false, saved } = {}) {
   const box = { runtime: [], tab: [], sessions: new Map(), stateWrites: 0 };
   const syncPromise = { then() { return this; }, catch() { return this; } };
   const injected = {
@@ -1115,6 +1160,7 @@ function runAutoTranslate(translate, { cancel = false } = {}) {
     llmSemaphore: { setLimit() {} },
     effectiveMaxConcurrent: () => 1,
     readContextCache: () => ({ block: '용어집' }),
+    openSaved: () => (saved ? {} : null), readSaved: () => new Map(saved), writeSaved: (store, e) => { box.written = e; },
     updateTranslationState: () => { box.stateWrites++; },
     chrome: {
       runtime: { sendMessage: (m) => box.runtime.push(m) },
@@ -1158,6 +1204,13 @@ test('자동 번역: 묶음을 번역·적용하고 결과를 알리되 팝업�
   assert.strictEqual(r.stateWrites, 0);
   assert.strictEqual(r.sessions.size, 0);
   assert.strictEqual(r.finished, true, '기다리던 수동 번역이 풀려야 함');
+});
+
+test('자동 번역: 저장된 번역이 있으면 모델 없이 적용한다', () => {
+  const r = runAutoTranslate(null, { saved: [['Reply', '답글']] });
+  assert.strictEqual(r.tab.find((m) => m.action === 'inject-units').results.length, 2);
+  assert.strictEqual(r.tab.pop().ok, true);
+  assert.ok(!r.args);
 });
 
 test('자동 번역: 하나도 못 건지면 실패, 취소되면 결과를 보내지 않는다', () => {

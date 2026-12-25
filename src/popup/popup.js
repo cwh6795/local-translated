@@ -31,6 +31,7 @@ const DEFAULT_SETTINGS = {
   apiTimeout: 0,             // 0 = auto-calculate
   reasoningEffort: 'none',   // 'none' | 'low' | 'medium' | 'high'
   progressStyle: 'bar',      // 'bar' | 'circle' | 'none' — 페이지 진행률 표시기 (content script가 소비)
+  saveTranslations: true,    // 번역을 저장해 두고 같은 글에 다시 쓴다 (options에서 편집)
   autoTranslate: false,      // 새로 나타난 글 자동 번역 (options에서 편집, content가 소비)
   shortcutTranslate: 'Alt+KeyA', // 번역/취소. 빈 문자열이면 끔
   shortcutToggle: 'Alt+KeyZ',    // 원문 ↔ 번역
@@ -55,6 +56,7 @@ const btnCancel = $('#btnCancel');
 const progressContainer = $('#progressContainer');
 const progressFill = $('#progressFill');
 const progressText = $('#progressText');
+const btnFresh = $('#btnFresh');
 const statusDot = $('#statusDot');
 const statusText = $('#statusText');
 const sourceLang = $('#sourceLang');
@@ -140,7 +142,7 @@ function restoreSessionState() {
       btnView.style.display = '';
       // 완료 문구(세그먼트 수 + 소요시간)는 storage에 남아있어 재오픈해도 복원됨.
       // 옛 문자열 엔트리는 text가 없으므로 진행률 줄을 띄우지 않음
-      if (state.text) showDoneProgress(state.text);
+      if (state.text) showDoneProgress(state.text, state.saved);
     }
   });
 }
@@ -391,7 +393,10 @@ function setStatus(type, text) {
 
 // ── 번역 버튼 클릭 → background script에 요청 ────────────
 
-btnTranslate.addEventListener('click', async () => {
+btnTranslate.addEventListener('click', () => startTranslate(false));
+btnFresh.addEventListener('click', () => startTranslate(true)); // 저장된 번역을 쓰지 않고 처음부터
+
+async function startTranslate(fresh) {
   if (btnTranslate.disabled) return;
 
   settings.sourceLang = sourceLang.value;
@@ -402,6 +407,7 @@ btnTranslate.addEventListener('click', async () => {
   progressContainer.classList.add('visible');
   progressFill.style.width = '0%';
   progressText.textContent = '0%';
+  btnFresh.hidden = true;
   hideError();
 
   // init 시점 조회가 실패했어도 여기서 한 번 더 시도한다 —
@@ -419,8 +425,9 @@ btnTranslate.addEventListener('click', async () => {
     action: 'start-translate',
     tabId: currentTabId,
     settings: { sourceLang: settings.sourceLang, translationMode: settings.translationMode },
+    fresh,
   });
-});
+}
 
 // ── 메시지 수신 (background script → popup) ──────────────
 
@@ -451,7 +458,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       btnView.style.display = '';
       // 진행률 줄을 숨기지 않고 완료 문구로 바꿔 남김 — 상태 표시줄은 LLM 서버 연결 상태 전용으로 유지.
       // 재번역/페이지 이동 전까지 유지되고, 팝업을 닫았다 열어도 restoreSessionState가 복원
-      showDoneProgress(message.text);
+      showDoneProgress(message.text, message.saved);
       break;
 
     case 'error':
@@ -489,13 +496,15 @@ function updateProgress(percent, segment) {
   const pct = percent || 0;
   progressFill.style.width = `${pct}%`;
   progressText.textContent = `${pct}% — ${segment || ''}`;
+  btnFresh.hidden = true;
 }
 
 // 완료 상태의 진행률 줄 — 바는 100%로 채운 채 문구만 완료 내용으로 교체
-function showDoneProgress(text) {
+function showDoneProgress(text, saved) {
   progressContainer.classList.add('visible');
   progressFill.style.width = '100%';
-  progressText.textContent = `100% — ${text}`;
+  progressText.textContent = saved > 0 ? text : `100% — ${text}`; // 버튼 자리를 남긴다
+  btnFresh.hidden = !(saved > 0);
 }
 
 function showError(msg) {

@@ -203,6 +203,17 @@ body {
   margin-top: 8px;
 }
 
+.saved-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0 0 23px; /* 설명문과 맞춤 */
+}
+
+.checkbox-field .saved-row .hint {
+  margin: 0;
+}
+
 .btn-minor {
   padding: 7px 12px;
   font-family: inherit;

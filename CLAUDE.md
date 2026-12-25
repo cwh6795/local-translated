@@ -77,12 +77,13 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 ## 메시지 프로토콜
 
 **popup → background**
-- `{action: 'start-translate', tabId, settings}` — 번역 시작
+- `{action: 'start-translate', tabId, settings, fresh}` — 번역 시작. `fresh`면 저장된 번역을 쓰지 않는다
 - `{action: 'cancel-translate', tabId}` — 해당 탭의 진행 중인 번역만 취소
 - `{action: 'get-session-state', tabId}` → `{status: 'inProgress'|'done'|null, percent, text}` `sendResponse` — 팝업 오픈 시 버튼 상태·진행률 복원용 단일 질의(popup은 `translationState`에 직접 접근 안 함)
 
 **background → content** (`chrome.tabs.sendMessage`, content script 없으면 `.catch(() => {})`으로 무시)
-- `{action: 'extract-units'}` → content가 블록 단위 배열(`{id, text}[]`, text는 마커 문자열)을 **읽는 순서로** `sendResponse`
+- `{action: 'extract-units', fresh}` → content가 블록 단위 배열(`{id, text}[]`, text는 마커 문자열)을 **읽는 순서로** `sendResponse`
+- `{action: 'saved-applied', left}` — 저장된 번역을 썼다는 안내와 '새로 번역' 버튼
 - `{action: 'reading-order'}` → 지금 화면 기준 읽는 순서의 단위 id 배열. 그룹을 보내기 직전마다 묻는다
 - `{action: 'inject-units', results}` — 단위별 번역 결과 주입, content가 단위별 상태(`'ok'|'invalid'|'gone'`) 배열 `sendResponse`. **한 세션에 여러 번 온다**(그룹 완료마다 = 부분 적용, 아래 "번역 파이프라인" §6 참고) — 핸들러가 호출마다 무상태여야 하는 이유이고, 여기서 표시기를 내리면 안 되는 이유
 - `{action: 'extract-fallback-nodes', unitId}` — 마커 검증 실패 단위의 서브트리를 노드별 세그먼트로 재추출(레거시 폴백 경로 진입점), content가 세그먼트 배열 `sendResponse`
@@ -93,12 +94,13 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 **background → popup** (`chrome.runtime.sendMessage`, 팝업 닫혀있으면 그냥 안 옴). 전부 `tabId` 포함 — popup은 `message.tabId !== currentTabId`면 무시(다른 탭 진행률이 새지 않도록)
 - `{action: 'progress', tabId, percent, current, total, segment}`
-- `{action: 'done', tabId, segments, elapsedSec, text}` — `text`는 `formatDoneText(segments, elapsedSec, missed)` 결과(`"번역 완료 · 128개 세그먼트 · 42초"`, 원문이 남은 유닛이 있으면 끝에 ` · 3개 미번역`). popup은 이걸 그대로 진행률 줄에 씀 — 문구 조립을 background 한 곳에만 두어 재오픈 복원 문구와 항상 일치시키기 위함
+- `{action: 'done', tabId, segments, elapsedSec, text}` — `text`는 `formatDoneText(segments, elapsedSec, missed)` 결과(`"번역 완료 · 128개 세그먼트 · 42초"`, 저장된 번역을 썼으면 `"저장된 번역 120개 · 새 번역 3개 · 4초"`, 원문이 남은 유닛이 있으면 끝에 ` · 3개 미번역`). popup은 이걸 그대로 진행률 줄에 씀 — 문구 조립을 background 한 곳에만 두어 재오픈 복원 문구와 항상 일치시키기 위함
 - `{action: 'error', tabId, message}` — 사용자 취소도 이 채널로 오되 `cancelled: true`가 붙고 popup은 회색 안내로 표시, 이중 시작 거부도 이 채널
 - 세션의 `progress` 필드(`{percent, text}`)는 진행 중 `session.progress`에도 매 라운드 기록됨 — `get-session-state` 응답이 여기서 값을 읽어 팝업 재오픈 시 진행률을 복원
 
 **content → popup / background**
 - `{action: 'toggle-translate'}` — 단축키·페이지 버튼. background가 진행 중이면 취소, 아니면 시작하고 `{ok: true}`로 답한다. 답이 없으면 확장을 다시 설치해 연결이 끊긴 페이지이므로 새로 고치라고 안내한다(`requestToggle`)
+- `{action: 'translate-fresh'}` — 페이지 안내의 '새로 번역'. options는 `saved-count`/`saved-clear` → `{count}`
 - `{action: 'translate-text', requestId, text, context}`, `{action: 'cancel-text', requestId}` — 선택 번역. 결과는 background → content `{action: 'text-translated', requestId, text | error}`
 - `chat-ask {chatId, question, quote, around, image, page?}`, `chat-stop`, `chat-retry`, `chat-seen`, `chat-delete`, `chat-list`, `chat-ping` — 질문하기. 전부 `at`(지금 주소)을 싣고 `{chats}`를 돌려받는다. background → content는 `chat-state {chats}`, `chat-delta {chatId, turnId, answer, phase}`, `chat-nudge`(핑을 보내 달라는 요청)
 
@@ -152,6 +154,18 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
    - 원문을 보는 동안 사이트가 그 글을 바꿨으면 낡은 번역으로 덮지 않고 기록을 버린다(다시 번역 대상)
    - 수동 번역 중에는 전환하지 않는다. 원문을 보던 중 번역을 시작하면 먼저 번역 화면으로 돌아온다
    - 같은 글을 처음부터 다시 번역하려면 페이지를 새로 고쳐야 한다
+
+### 저장된 번역 (`saveTranslations`)
+
+2026-12-25 추가, 기본 켜짐. 번역한 글을 background의 IndexedDB(`translations`)에 **원문(마커 포함) → 번역**으로 두고, 다시 번역할 때 원문이 같은 글은 모델 없이 채운다. 나머지만 전처리·번역으로 보낸다. 전부 저장돼 있으면 서버가 꺼져 있어도 된다.
+
+- **페이지를 열었다고 저절로 적용하지 않는다** — 번역 버튼을 눌렀을 때만이다(사용자 결정). 자동 번역은 이미 버튼을 누른 페이지라 함께 쓴다
+- 페이지가 아니라 글 단위라, 일부만 바뀐 페이지도 바뀐 글만 새로 번역한다. 40자 미만은 사이트마다 뜻이 달라 같은 사이트에서만 쓴다(`savedKey`). 모델을 바꿔도 저장된 것을 쓴다
+- 페이지에 제대로 적용된(`'ok'`) 번역만 저장한다. 전처리에서 제외된 글은 `null`로 저장해 다시 묻지 않는다. 서식 복구(§8)를 거친 글은 저장하지 않는다
+- 저장소를 못 열거나 3초 안에 답이 없으면 저장 없이 번역한다. 개인정보 보호 창에서는 읽지도 쓰지도 않는다
+- 30일 동안 쓰지 않은 것과 50MB를 넘는 것(오래된 순)은 하루 한 번 지운다(`trimSaved`)
+- `storage.local`이 아닌 이유: iOS 27.3 시뮬레이터에서 10MB에 막혔고, IndexedDB는 200MB까지 들어갔으며 Safari를 다시 켜도 남았다. 문단 2만 개가 약 13MB. macOS와 실제 아이폰은 재지 않았다
+- **새로 번역**(`fresh`): 저장된 번역을 쓴 뒤에만 페이지 안내(`showSavedNotice`, 8초)와 팝업 완료 문구 옆에 나온다. 이미 번역된 글도 다시 보내고(`known: true` — 전처리 생략), 앞의 번역을 화면에 둔 채 `replaceUnit`이 하나씩 바꾼다. 새 응답의 마커가 틀리면 `'kept'`로 앞의 번역을 남긴다
 
 ### 자동 번역 (`autoTranslate`)
 
@@ -339,6 +353,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
   contextEnabled: true,      // true = 문맥 주입 — 문서 전역 컨텍스트(메타데이터+브리프)를 모든 요청에 주입 (파이프라인 §2.5, fail-open)
   maxConcurrentRequests: 1,  // 전역 동시 LLM 요청 수. effectiveMaxConcurrent()가 1~16 클램프. 1(기본) = FIFO 순차로 기존과 동등. 서버가 병렬 추론을 지원할 때만 올릴 것 (LM Studio 병렬 설정 / vLLM / Ollama num_parallel)
   progressStyle: 'bar',      // 'bar'(하단 막대) | 'circle'(우하단 도넛) | 'none'(숨김). content.js만 소비 — 아래 "페이지 진행률 표시기" 참고
+  saveTranslations: true,    // 번역을 저장해 두고 같은 글에 다시 쓴다 — 위 "저장된 번역" 참고
   autoTranslate: false,      // true = 번역한 페이지에서 새로 나타난 글을 이어서 번역 — 위 "자동 번역" 참고
   shortcutTranslate: 'Alt+KeyA', // 위 "단축키" 참고. '' = 끔
   shortcutToggle: 'Alt+KeyZ',
@@ -395,7 +410,7 @@ background 메모리의 `sessions` Map(tabId → `{abortController, cancelled, d
 
 ```js
 translationState = {
-  "<tabId>": { status: 'inProgress' } | { status: 'done', segments, elapsedSec, missed }
+  "<tabId>": { status: 'inProgress' } | { status: 'done', segments, elapsedSec, missed, saved }
 }
 ```
 
@@ -423,7 +438,7 @@ translationState = {
 
 ## 알려진 이슈 / 미해결
 
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 54개, `test/content-logic.test.js` 74개, `test/background-logic.test.js` 130개, `test/options-logic.test.js` 35개, 총 293개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 55개, `test/content-logic.test.js` 74개, `test/background-logic.test.js` 135개, `test/options-logic.test.js` 35개, 총 299개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**

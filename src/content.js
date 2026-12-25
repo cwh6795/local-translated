@@ -639,8 +639,25 @@ function injectUnit(unit, translated, plain) {
   for (const n of nodes) if (n.parentNode === parent) parent.removeChild(n);
   for (const n of inserted) parent.insertBefore(n, anchor);
   for (const n of inserted) translatedNodes.add(n);
-  unitUndoRecords.push({ parent, originalNodes: nodes, originalNext, insertedNodes: inserted, snapshots });
+  unit.record = { parent, originalNodes: nodes, originalNext, insertedNodes: inserted, snapshots, unit };
+  unitUndoRecords.push(unit.record);
   return 'ok';
+}
+
+// 이미 번역된 단위를 새 번역으로 바꾼다. 새 번역이 잘못됐으면 앞의 번역을 그대로 둔다('kept')
+function replaceUnit(unit, translated) {
+  if (!validateAgainstMarkers(parseMarkerString(translated), unit.markers)) return 'kept';
+  const old = unit.record;
+  hideUnitRecord(old);
+  unitUndoRecords = unitUndoRecords.filter((r) => r !== old);
+  for (const n of old.insertedNodes) translatedNodes.delete(n);
+  unit.record = null;
+  return injectUnit(unit, translated, false);
+}
+
+// 지금 화면에 있는 노드 — 번역된 단위는 번역 쪽이다
+function shownNodes(unit) {
+  return unit.record && !unit.record.translated && unit.record.insertedNodes.length > 0 ? unit.record.insertedNodes : unit.nodes;
 }
 
 // 방금 바뀐 글을 서서히 나타나게 한다. Web Animations라 페이지의 style·class를 건드리지 않는다
@@ -753,6 +770,7 @@ function extractUnits(root = document.body, options = {}) {
       const id = `unit_${translationId}_${Math.random().toString(36).slice(2, 8)}`;
       const nodes = items.map(itemNode);
       unitMap.set(id, {
+        id,
         nodes,
         markers,
         text: trimmed,
@@ -783,8 +801,9 @@ function readingRank(box, view, isAside) {
 }
 
 function unitBox(unit) {
-  const first = unit.nodes[0];
-  const last = unit.nodes[unit.nodes.length - 1];
+  const nodes = shownNodes(unit);
+  const first = nodes[0];
+  const last = nodes[nodes.length - 1];
   if (!first.isConnected || first.parentNode !== last.parentNode) return null;
   const range = document.createRange();
   range.setStartBefore(first);
@@ -796,7 +815,7 @@ function inReadingOrder(ids) {
   const view = { width: window.innerWidth, height: window.innerHeight };
   const ranked = ids.map((id, index) => {
     const unit = unitMap.get(id);
-    const parent = unit.nodes[0].parentElement;
+    const parent = shownNodes(unit)[0].parentElement;
     return { id, index, rank: readingRank(unitBox(unit), view, !!(parent && parent.closest(ASIDE_SELECTOR))) };
   });
   return ranked.sort((a, b) => a.rank - b.rank || a.index - b.index).map((r) => r.id);
@@ -1437,7 +1456,14 @@ function setupPageButton() {
 
 // 단축키·페이지 버튼으로 시작·취소한 번역의 안내 — 팝업이 닫혀 있어 보여줄 곳이 페이지뿐이다
 let noticeTimer = null;
-function showPageNotice(text, failed) {
+function hidePageNotice() {
+  withoutObserving(() => {
+    const el = document.getElementById('lm-translate-notice');
+    if (el) el.remove();
+  });
+}
+
+function showPageNotice(text, failed, action) {
   withoutObserving(() => {
     let el = document.getElementById('lm-translate-notice');
     if (!el) {
@@ -1449,12 +1475,27 @@ function showPageNotice(text, failed) {
     }
     el.textContent = text;
     el.classList.toggle('lm-failed', !!failed);
+    if (action) {
+      const button = makeSelectionUi('button', '', () => {
+        hidePageNotice();
+        action.run();
+      });
+      button.className = 'lm-notice-action';
+      button.textContent = action.label;
+      el.appendChild(button);
+    }
   });
   clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => withoutObserving(() => {
-    const el = document.getElementById('lm-translate-notice');
-    if (el) el.remove();
-  }), failed ? 12000 : 4000);
+  noticeTimer = setTimeout(hidePageNotice, failed ? 12000 : action ? 8000 : 4000);
+}
+
+function showSavedNotice(left) {
+  showPageNotice(left > 0 ? `저장된 번역을 쓰고 ${left}개만 새로 번역했어요` : '저장된 번역을 적용했어요', false, {
+    label: '새로 번역',
+    run: () => sendToBackground({ action: 'translate-fresh' }).then((reply) => {
+      if (!reply) showPageNotice('확장과 연결이 끊겼습니다. 페이지를 새로 고쳐 주세요', true);
+    }),
+  });
 }
 
 // ── 선택 번역 ────────────────────────────────────────────
@@ -3524,12 +3565,23 @@ function setupMessageHandler() {
       case 'extract-units': {
         console.log('[LM Translate] extract-units requested');
         const units = extractUnits();
+        if (message.fresh) { // 이미 번역한 글도 다시 보낸다. 화면은 새 번역이 올 때까지 그대로 둔다
+          for (const { unit, insertedNodes } of unitUndoRecords) {
+            if (!unit || !insertedNodes.some((n) => n.isConnected)) continue;
+            unitMap.set(unit.id, unit); // 자동 번역은 끝난 단위를 잊는다
+            units.push({ id: unit.id, text: unit.text, known: true });
+          }
+        }
         startAuto(); // 번역하는 동안 나타나는 글도 끼워 넣는다 (설정이 켜져 있을 때만)
         console.log(`[LM Translate] extracted ${units.length} units`);
         const byId = new Map(units.map((u) => [u.id, u]));
         sendResponse(inReadingOrder(Array.from(byId.keys())).map((id) => byId.get(id)));
         return false;
       }
+
+      case 'saved-applied':
+        showSavedNotice(message.left);
+        return false;
 
       case 'reading-order':
         sendResponse(inReadingOrder(Array.from(unitMap.keys())));
@@ -3547,11 +3599,11 @@ function setupMessageHandler() {
           const unit = unitMap.get(id);
           if (!unit) return { id, status: 'gone' };
           // 자동 번역: 요청을 보낸 뒤 사이트가 내용을 바꿨으면 낡은 번역으로 덮지 않는다
-          if (auto && unit.raw !== undefined && unitRawText(unit) !== unit.raw) {
+          if (auto && !unit.record && unit.raw !== undefined && unitRawText(unit) !== unit.raw) {
             discardStaleUnit(id, unit);
             return { id, status: 'gone' };
           }
-          const status = injectUnit(unit, translated, !!plain);
+          const status = unit.record && !plain ? replaceUnit(unit, translated) : injectUnit(unit, translated, !!plain);
           if (status === 'ok' && !plain) rememberTranslation(unit.text, translated);
           // 원문을 보는 중에 도착한 자동 번역 — 적용해 두되 화면은 원문으로 유지
           if (status === 'ok') {
@@ -3609,6 +3661,7 @@ function setupMessageHandler() {
         stopAuto('restart'); // 수동 번역이 페이지 전체를 다룬다. 끝나면 auto-arm으로 다시 켜진다
         showTranslation(); // 원문을 보던 중이면 — 이미 번역한 글을 또 추출하지 않도록
         manualRunning = true;
+        hidePageNotice(); // 앞 번역의 '새로 번역' 안내가 남아 있지 않게
         settlePageButton();
         showProgressBar();
         startSessionKeepalive(); // 세션 시작 — background를 세션 내내 살려둔다

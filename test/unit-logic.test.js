@@ -764,6 +764,28 @@ test('injectUnit: 주입된 최상위 노드들이 WeakSet에 기록됨', () => 
   }
 });
 
+test('새로 번역: 보이는 번역을 새것으로 바꾸고, 잘못된 응답이면 앞의 번역을 둔다', () => {
+  const records = [];
+  const fns = load(
+    ['serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL, 'parseMarkerString', 'validateAgainstMarkers',
+     'stripMarkers', 'buildNodesFromTree', 'markerPlace', 'liveNodes', 'injectUnit', 'replaceUnit', 'shownNodes', 'siblingsText',
+     'setChildrenOf', 'hideUnitRecord', 'collectRuns', 'translatedPart'],
+    { console: silentConsole, translatedNodes: new WeakSet(), unitUndoRecords: records, isProtectedInline: () => false,
+      document: { createTextNode: (t) => makeText(t) } });
+  const a = makeEl('a', [makeText('here')], { href: '/x' });
+  const p = makeEl('p', [makeText('Click '), a, makeText(' now.')]);
+  const unit = buildUnit(fns, p);
+  fns.injectUnit(unit, '<a0>여기</a0>를 클릭.', false);
+  assert.strictEqual(fns.replaceUnit(unit, '여기를 누르세요.'), 'kept', '링크가 빠진 응답');
+  assert.strictEqual(p.textContent, '여기를 클릭.');
+  assert.strictEqual(fns.replaceUnit(unit, '지금 <a0>이곳</a0>을 누르세요.'), 'ok');
+  assert.strictEqual(p.textContent, '지금 이곳을 누르세요.');
+  assert.ok(p.childNodes.includes(a), '링크 실체 유지');
+  assert.strictEqual(fns.shownNodes(unit)[0], p.childNodes[0]);
+  fns.hideUnitRecord(unit.record);
+  assert.strictEqual(p.textContent, 'Click here now.', '원문 보기는 처음 원문으로');
+});
+
 test('원문 ↔ 번역: 원본 노드 실체가 원래 순서로 돌아오고, 다시 번역으로 바꿀 수 있다', () => {
   const translatedNodes = new WeakSet();
   const records = [];

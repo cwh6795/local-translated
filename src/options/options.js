@@ -26,6 +26,7 @@ const DEFAULT_SETTINGS = {
   contextEnabled: true,
   maxConcurrentRequests: 1,
   progressStyle: 'bar',
+  saveTranslations: true,
   autoTranslate: false,
   shortcutTranslate: 'Alt+KeyA', // 번역/취소. 빈 문자열이면 끔
   shortcutToggle: 'Alt+KeyZ',    // 원문 ↔ 번역
@@ -53,6 +54,7 @@ const FIELDS = [
   { id: 'maxTokens', kind: 'int' },
   { id: 'apiTimeout', kind: 'int' },
   { id: 'maxConcurrentRequests', kind: 'int', min: 1 },
+  { id: 'saveTranslations', kind: 'bool' },
   { id: 'autoTranslate', kind: 'bool' },
   { id: 'selectionTranslate', kind: 'bool' },
   { id: 'shortcutTranslate', kind: 'shortcut' },
@@ -101,6 +103,7 @@ function init() {
   setupTokenReveal();
   setupServerControls();
   setupResetButton();
+  setupSavedTranslations();
   setupStorageSync();
   loadSettings();
 }
@@ -522,6 +525,20 @@ function resetPatch(defaults, keep) {
   const patch = { ...defaults };
   for (const key of keep) delete patch[key];
   return patch;
+}
+
+// 저장된 번역은 background가 갖고 있다
+function setupSavedTranslations() {
+  const button = document.getElementById('clearSaved');
+  const count = document.getElementById('savedCount');
+  const ask = (action) => chrome.runtime.sendMessage({ action }, (reply) => {
+    const n = reply ? reply.count : 0;
+    count.textContent = n > 0 ? `저장된 글 ${n.toLocaleString()}개` : '저장된 번역 없음';
+    button.disabled = n === 0;
+    if (action === 'saved-clear') showSaved(reply ? null : { message: '지우지 못했습니다' }, '저장된 번역을 지웠습니다 ✓');
+  });
+  confirmOnSecondClick(button, '한 번 더 누르면 지움', () => ask('saved-clear'));
+  ask('saved-count');
 }
 
 function setupResetButton() {
