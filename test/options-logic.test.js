@@ -475,6 +475,13 @@ test('lines 필드: 한 줄에 하나씩, 빈 줄·중복은 버리고 전부 �
   assert.strictEqual(el.value, DEFAULT_SETTINGS.chatPresets.join('\n'));
 });
 
+test('ⓘ 버튼마다 보여줄 설명이 있다', () => {
+  const html = readFile('options/options.html');
+  const targets = [...html.matchAll(/data-info="(\w+)"/g)].map((m) => m[1]);
+  assert.ok(targets.length > 0);
+  for (const id of targets) assert.ok(html.includes(`<ul id="${id}" hidden><li>`), id);
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 let passed = 0;

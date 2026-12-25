@@ -105,6 +105,7 @@ function init() {
   setupResetButton();
   setupSavedTranslations();
   setupDisclosures();
+  setupInfo();
   setupStorageSync();
   loadSettings();
 }
@@ -581,17 +582,61 @@ function confirmOnSecondClick(button, confirmText, action) {
 // ── 접어 둔 것 펼치기 / 목록에 보여줄 요약 ──────────────
 
 function setupDisclosures() {
-  for (const btn of document.querySelectorAll('.more, .edit-lines')) {
-    const edit = btn.classList.contains('edit-lines');
-    const target = edit ? document.getElementById(btn.getAttribute('aria-controls')) : btn.nextElementSibling;
+  for (const btn of document.querySelectorAll('.edit-lines')) {
+    const target = document.getElementById(btn.getAttribute('aria-controls'));
     btn.addEventListener('click', () => {
       target.hidden = !target.hidden;
       btn.setAttribute('aria-expanded', String(!target.hidden));
-      if (edit) btn.textContent = target.hidden ? '편집' : '닫기';
-      else btn.textContent = target.hidden ? '자세히' : '접기';
-      if (edit && !target.hidden) target.querySelector('textarea').focus();
+      btn.textContent = target.hidden ? '편집' : '닫기';
+      if (!target.hidden) target.querySelector('textarea').focus();
     });
   }
+}
+
+// ⓘ를 누르면 좁은 화면은 아래에서 올라오는 창, 넓은 화면은 누른 자리의 말풍선으로 설명을 보여준다
+function setupInfo() {
+  const dialog = document.getElementById('infoDialog');
+  let opener = null;
+  const close = () => {
+    if (!dialog.open || dialog.classList.contains('closing')) return;
+    dialog.classList.add('closing');
+    setTimeout(() => dialog.close(), isNarrow() ? 200 : 0);
+  };
+  dialog.addEventListener('close', () => {
+    dialog.classList.remove('closing');
+    if (opener) opener.setAttribute('aria-expanded', 'false');
+  });
+  dialog.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  dialog.addEventListener('click', (e) => { if (e.target === dialog) close(); }); // 바깥(backdrop)
+  document.getElementById('infoClose').addEventListener('click', close);
+  window.addEventListener('resize', close);
+  window.addEventListener('hashchange', close);
+
+  for (const btn of document.querySelectorAll('.info')) {
+    btn.addEventListener('click', () => {
+      opener = btn;
+      document.getElementById('infoTitle').textContent = btn.previousElementSibling.textContent;
+      const items = document.getElementById(btn.dataset.info).cloneNode(true).childNodes;
+      document.getElementById('infoBody').replaceChildren(...items);
+      dialog.style.cssText = '';
+      btn.setAttribute('aria-expanded', 'true');
+      dialog.showModal();
+      if (!isNarrow()) placeInfo(dialog, btn.getBoundingClientRect());
+    });
+  }
+}
+
+function isNarrow() {
+  return window.matchMedia('(max-width: 680px)').matches; // options.css의 좁은 화면과 같은 값
+}
+
+// 버튼 바로 아래, 자리가 없으면 위
+function placeInfo(dialog, at) {
+  const below = at.bottom + 8;
+  const fits = below + dialog.offsetHeight + 12 <= window.innerHeight;
+  dialog.style.margin = '0';
+  dialog.style.left = `${Math.max(12, Math.min(at.left - 24, window.innerWidth - dialog.offsetWidth - 12))}px`;
+  dialog.style.top = `${fits ? below : Math.max(12, at.top - 8 - dialog.offsetHeight)}px`;
 }
 
 function renderSummaries() {
