@@ -2713,15 +2713,18 @@ function buildEffortDial() {
     el.setAttribute('aria-valuetext', CHAT_EFFORTS[level][1]);
   };
   const unfold = () => { clearTimeout(foldTimer); el.classList.add('open'); };
-  const fold = () => { foldTimer = setTimeout(() => el.classList.remove('open'), 600); }; // 무엇이 골라졌는지 보고 나서 접힌다
+  const fold = () => { clearTimeout(foldTimer); el.classList.remove('open'); };
   const pick = (next) => {
     chatEffort = CHAT_EFFORTS[next][0];
     chrome.storage.local.set({ chatEffort }); // settings와 따로 둔다 — 설정 화면의 저장과 겹치지 않게
     show(chatEffort);
-    unfold();
-    fold();
   };
-  const nudge = (by) => pick(Math.max(0, Math.min(CHAT_EFFORTS.length - 1, level + by)));
+  // 휠·화살표 키는 손을 뗀 때를 알 수 없으므로 잠시 펼쳐 두었다가 접는다
+  const nudge = (by) => {
+    pick(Math.max(0, Math.min(CHAT_EFFORTS.length - 1, level + by)));
+    unfold();
+    foldTimer = setTimeout(fold, 600);
+  };
 
   el.addEventListener('mousedown', (e) => e.preventDefault()); // 쓰던 입력칸의 커서를 뺏지 않는다
   el.addEventListener('pointerdown', (e) => {
@@ -2742,7 +2745,8 @@ function buildEffortDial() {
     if (!drag) return;
     const { moved, at, y } = drag;
     drag = null;
-    if (e.type !== 'pointerup') { mark(level); fold(); return; }
+    fold();
+    if (e.type !== 'pointerup') { mark(level); return; }
     const tapped = rowAt(y); // 펼쳐진 목록의 줄을 바로 눌렀으면 그것, 다이얼을 눌렀으면 다음 단계
     pick(moved ? at : tapped >= 0 ? tapped : (level + 1) % rows.length);
   };
