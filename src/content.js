@@ -164,6 +164,7 @@ function renderProgress() {
   const el = ensureProgressIndicator();
   if (!el) return;
   el.classList.toggle('lm-visible', progressState.visible);
+  placeProgress();
   el.title = progressState.text || '';
   const percent = clampPercent(progressState.percent);
   const bar = el.querySelector('.lm-bar');
@@ -1359,6 +1360,18 @@ function settlePageButton() {
   clearTimeout(pageButtonPending);
   pageButtonPending = null;
   renderPageButton();
+}
+
+// 도넛은 버튼과 같은 구석을 쓴다 — 버튼이 보이면 그 위로 비키고, 숨으면 구석으로 내려온다
+function placeProgress() {
+  const el = document.getElementById(PROGRESS_ID);
+  if (!el) return;
+  const button = document.getElementById(PAGE_BUTTON_ID);
+  const launcher = chatUi && chatUi.host.isConnected && !chatUi.launcher.hidden && !chatUi.launcher.classList.contains('away');
+  let lift = 16;
+  if (launcher) lift = button ? 124 : 68;
+  else if (button && !pageButtonHidden) lift = 76;
+  el.style.setProperty('--lm-lift', `${lift}px`);
 }
 
 // 버튼을 보여주고, 한동안 가만히 있으면 다시 숨긴다
@@ -2595,6 +2608,7 @@ function renderChatLauncher() {
     chatUi.launcher.classList.toggle('away', pageButtonHidden && idle);
     showChatPanel();
   });
+  placeProgress();
 }
 
 function renderChat() {

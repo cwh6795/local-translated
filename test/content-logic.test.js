@@ -566,6 +566,7 @@ function loadProgress(settings, document, progressState) {
     PROGRESS_ID: 'lm-translate-progress',
     PROGRESS_STYLES: ['bar', 'circle', 'none'],
     PROGRESS_RING_CIRCUMFERENCE: 125.664,
+    placeProgress: () => {},
   });
 }
 
@@ -1087,7 +1088,7 @@ test('질문 버튼: 어디서나 아이콘이고 번역 버튼과 함께 숨으
     };
     const ui = { launcher, panel: { hidden: true }, host: { isConnected: true, remove: () => { on.removed = true; } } };
     const { renderChatLauncher } = load(['renderChatLauncher', 'shortcutText', 'chatLauncherLabel', 'isChatBusy'], {
-      settings: { chatButton, shortcutChat: 'Alt+KeyX' }, PAGE_BUTTON_ID: 'b',
+      settings: { chatButton, shortcutChat: 'Alt+KeyX' }, placeProgress: () => {}, PAGE_BUTTON_ID: 'b',
       document: { getElementById: () => (hasPageButton ? {} : null) }, chatList: state ? [{ turns: [{ state }] }] : [], chatOpen: false, chatUi: ui,
       pageButtonHidden: true, showChatPanel: () => {}, withoutObserving: (fn) => fn(), chatIcon: () => ({}), buildChatUi: () => ui,
     });
@@ -1165,6 +1166,25 @@ test('자동 번역 진행률: 적용된 만큼 차고, 끝나면 내리되 수�
   env.manualRunning = false;
   render(); fire();
   assert.strictEqual(env.log.join(), '25,50,hide');
+});
+
+test('진행률 도넛: 보이는 버튼 위에 있고, 버튼이 숨으면 구석으로 내려온다', () => {
+  const lift = (button, hidden, launcher) => {
+    let value;
+    const progress = { style: { setProperty: (name, v) => { value = v; } } };
+    const { placeProgress } = load(['placeProgress'], {
+      PROGRESS_ID: 'p', PAGE_BUTTON_ID: 'b', pageButtonHidden: hidden,
+      document: { getElementById: (id) => (id === 'p' ? progress : button ? {} : null) },
+      chatUi: launcher ? { host: { isConnected: true }, launcher: { hidden: false, classList: { contains: () => launcher === 'away' } } } : null,
+    });
+    placeProgress();
+    return value;
+  };
+  assert.strictEqual(lift(true, false, 'shown'), '124px');
+  assert.strictEqual(lift(true, true, 'away'), '16px');
+  assert.strictEqual(lift(true, true, 'shown'), '124px', "'답변 중…'은 번역 버튼이 숨어도 남는다");
+  assert.strictEqual(lift(true, false, null), '76px');
+  assert.strictEqual(lift(false, false, 'shown'), '68px');
 });
 
 test('사진 버튼의 유리: 사진이 실제로 그려진 자리를 찾고, 가운데는 휘지 않는다', () => {

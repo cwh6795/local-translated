@@ -66,7 +66,8 @@
 /* ── 우하단 도넛 ──────────────────────────────────────── */
 
 #lm-translate-progress.lm-style-circle {
-  bottom: 16px;
+  bottom: calc(var(--lm-lift, 16px) + env(safe-area-inset-bottom, 0px)); /* content.js의 placeProgress */
+  transition: opacity 0.3s ease, bottom 0.35s ease;
   right: 16px;
   width: 56px;
   height: 56px;
@@ -208,9 +209,7 @@
   pointer-events: none;
 }
 
-/* 버튼과 같은 자리를 쓰는 것들은 그 위로 올린다 */
-#lm-translate-button ~ #lm-translate-progress.lm-style-circle,
-#lm-translate-progress.lm-style-circle:has(~ #lm-translate-button),
+/* 안내는 버튼 위로 올린다 */
 #lm-translate-button ~ #lm-translate-notice {
   bottom: calc(76px + env(safe-area-inset-bottom, 0px));
 }
@@ -395,19 +394,6 @@
   height: 44px;
   border-radius: 22px;
   background: #1c1c22;
-}
-
-/* 도넛은 질문 버튼 위로 */
-#lm-chat ~ #lm-translate-progress.lm-style-circle,
-#lm-translate-progress.lm-style-circle:has(~ #lm-chat) {
-  bottom: calc(68px + env(safe-area-inset-bottom, 0px));
-}
-
-#lm-translate-button ~ #lm-chat ~ #lm-translate-progress.lm-style-circle,
-#lm-translate-progress.lm-style-circle:has(~ #lm-translate-button):has(~ #lm-chat),
-#lm-translate-button ~ #lm-translate-progress.lm-style-circle:has(~ #lm-chat),
-#lm-chat ~ #lm-translate-progress.lm-style-circle:has(~ #lm-translate-button) {
-  bottom: calc(124px + env(safe-area-inset-bottom, 0px));
 }
 
 /* 터치 기기에서 글을 선택하면 같은 자리에 '선택 번역'·'질문하기'가 뜬다 */
