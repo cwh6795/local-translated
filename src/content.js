@@ -1283,6 +1283,19 @@ function onShortcutKey(event) {
 // 단축키가 없는 iPhone·iPad에서 팝업을 열지 않고 번역·취소·원문 전환을 하는 버튼
 
 const PAGE_BUTTON_ID = 'lm-translate-button';
+const FADE_OUT_MS = 250; // content.css의 .lm-leaving과 같게
+
+// 페이지에 띄운 우리 요소. 사라지는 중인 것은 없는 것으로 친다 — 그사이 다시 띄우면 새로 만든다
+function pageUi(id) {
+  return document.querySelector(`#${id}:not(.lm-leaving)`);
+}
+
+// 페이지에 띄운 것은 바로 지우지 않고 서서히 없앤다
+function fadeOut(el) {
+  if (!el || el.classList.contains('lm-leaving')) return;
+  withoutObserving(() => el.classList.add('lm-leaving'));
+  setTimeout(() => withoutObserving(() => el.remove()), FADE_OUT_MS);
+}
 let pageButtonHidden = false; // 아래로 스크롤하는 동안, 그리고 한동안 가만히 있으면 숨김. 질문 버튼도 함께 숨는다
 let pageButtonIdleTimer = null;
 let lastScrollY = 0;
@@ -1335,9 +1348,9 @@ function renderPageButton() {
   const translated = hasTranslation();
   const show = shouldShowPageButton(settings.pageButton, isKoreanPage(), translated);
   withoutObserving(() => {
-    let el = document.getElementById(PAGE_BUTTON_ID);
+    let el = pageUi(PAGE_BUTTON_ID);
     if (!show) {
-      if (el) el.remove();
+      fadeOut(el);
       return;
     }
     if (!el) {
@@ -1422,7 +1435,7 @@ function wakePageButton() {
 
 function isPointingAtButtons() {
   if (isTouchDevice()) return false; // iOS는 누른 뒤에도 :hover가 남는다
-  return [document.getElementById(PAGE_BUTTON_ID), chatUi && chatUi.launcher].some((el) => el && el.matches(':hover'));
+  return [pageUi(PAGE_BUTTON_ID), chatUi && chatUi.launcher].some((el) => el && el.matches(':hover'));
 }
 
 // 숨은 버튼을 다시 부르기 — 마우스는 구석으로 가져갈 때, 터치는 톡 칠 때(스크롤은 pointerup 대신 pointercancel이 온다)
@@ -1443,7 +1456,7 @@ function onPageScroll() {
   lastUserScrollAt = Date.now();
   const hidden = moved > 0 && y > 0;
   if (!hidden) wakePageButton();
-  const missing = !document.getElementById(PAGE_BUTTON_ID); // 사이트가 body를 갈아끼운 경우
+  const missing = !pageUi(PAGE_BUTTON_ID); // 사이트가 body를 갈아끼운 경우
   if (hidden === pageButtonHidden && !missing) return;
   pageButtonHidden = hidden;
   renderPageButton();
@@ -1462,7 +1475,7 @@ function setupPageButton() {
 let noticeTimer = null;
 function showPageNotice(text, failed) {
   withoutObserving(() => {
-    let el = document.getElementById('lm-translate-notice');
+    let el = pageUi('lm-translate-notice');
     if (!el) {
       el = document.createElement('div');
       el.id = 'lm-translate-notice';
@@ -1474,10 +1487,7 @@ function showPageNotice(text, failed) {
     el.classList.toggle('lm-failed', !!failed);
   });
   clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => withoutObserving(() => {
-    const el = document.getElementById('lm-translate-notice');
-    if (el) el.remove();
-  }), failed ? 12000 : 4000);
+  noticeTimer = setTimeout(() => fadeOut(pageUi('lm-translate-notice')), failed ? 12000 : 4000);
 }
 
 // ── 선택 번역 ────────────────────────────────────────────
@@ -1620,14 +1630,14 @@ function makeSelectionUi(tag, className, onPress) {
 function showSelectionButton() {
   const touch = isTouchDevice();
   withoutObserving(() => {
-    let el = document.getElementById(SELECTION_BUTTON_ID);
+    let el = pageUi(SELECTION_BUTTON_ID);
     if (!el) {
       el = makeSelectionUi('button', '', () => { if (selectionTarget) translateSelection(selectionTarget); });
       el.id = SELECTION_BUTTON_ID;
       el.textContent = touch ? '선택 번역' : '번역';
       document.body.appendChild(el);
     }
-    let ask = document.getElementById(ASK_BUTTON_ID);
+    let ask = pageUi(ASK_BUTTON_ID);
     if (!ask) {
       ask = makeSelectionUi('button', '', () => { if (selectionTarget) askAboutSelection(selectionTarget); });
       ask.id = ASK_BUTTON_ID;
@@ -1767,7 +1777,7 @@ function renderJobs() {
   withoutObserving(() => {
     paintUnderlines();
     for (const chip of document.querySelectorAll('.lm-selection-chip')) {
-      if (!selectionJobs.some((j) => j.chip === chip)) chip.remove();
+      if (!selectionJobs.some((j) => j.chip === chip)) fadeOut(chip);
     }
     selectionJobs.forEach(renderChip);
     renderToast();
@@ -1788,7 +1798,11 @@ function paintUnderlines() {
 // 기다리는 동안은 '번역 중 ×'. 끝나면 밑줄을 누르면 되므로 없애되, 밑줄을 누를 수 없는 글에는 '번역'을 남긴다
 function renderChip(job) {
   const mode = job.state === 'waiting' ? 'waiting' : (needsChip(job) ? 'done' : '');
-  if (job.chip && job.chipMode !== mode) { job.chip.remove(); job.chip = null; }
+  if (job.chip && job.chipMode !== mode) {
+    if (mode) job.chip.remove(); // 같은 자리에 새 표시가 바로 들어온다
+    else fadeOut(job.chip);
+    job.chip = null;
+  }
   job.chipMode = mode;
   if (!mode) return;
   if (!job.chip) {
@@ -1829,7 +1843,7 @@ function refreshJobPositions() {
     job.box = rangeBox(job.range) || job.box; // 글이 사라졌으면 마지막 자리에 둔다
     if (job.chip) placeChip(job);
   }
-  const el = document.getElementById(BUBBLE_ID);
+  const el = pageUi(BUBBLE_ID);
   if (el && openJob && bubbleOffset) {
     moveTo(el, openJob.box.left - window.scrollX + bubbleOffset.x, openJob.box.top - window.scrollY + bubbleOffset.y);
   }
@@ -1862,8 +1876,7 @@ function closeBubble() {
   const job = openJob;
   openJob = null;
   bubbleOffset = null;
-  const el = document.getElementById(BUBBLE_ID);
-  if (el) withoutObserving(() => el.remove());
+  fadeOut(pageUi(BUBBLE_ID));
   // 다시 볼 게 없는 것은 잊는다: 실패했거나, 페이지가 그 글을 바꿔 밑줄이 사라진 것
   if (job && selectionJobs.includes(job) && (job.state === 'error' || job.range.collapsed)) removeJob(job);
 }
@@ -1880,8 +1893,8 @@ function toastText(jobs) {
 
 function renderToast() {
   const jobs = unseenJobs();
-  let el = document.getElementById(JOB_TOAST_ID);
-  if (jobs.length === 0) { if (el) el.remove(); return; }
+  let el = pageUi(JOB_TOAST_ID);
+  if (jobs.length === 0) { fadeOut(el); return; }
   if (!el) {
     el = makeSelectionUi('div', '');
     el.id = JOB_TOAST_ID;
@@ -1917,10 +1930,7 @@ function showJob(job) {
 
 function removeSelectionButton() {
   selectionTarget = null;
-  withoutObserving(() => [SELECTION_BUTTON_ID, ASK_BUTTON_ID].forEach((id) => {
-    const el = document.getElementById(id);
-    if (el) el.remove();
-  }));
+  [SELECTION_BUTTON_ID, ASK_BUTTON_ID].forEach((id) => fadeOut(pageUi(id)));
 }
 
 // 페이지 이동·설정 끔 — 맡긴 번역까지 모두 그만둔다
@@ -2117,7 +2127,7 @@ function setupImageButton() {
 
 // 마우스를 멈추고 사진을 보는 동안에는 비켜 준다 (버튼을 가리키는 중에는 CSS가 보이게 둔다)
 function wakeImageButton() {
-  const el = hoveredImage && document.getElementById(IMAGE_BUTTON_ID);
+  const el = hoveredImage && pageUi(IMAGE_BUTTON_ID);
   if (!el) return;
   clearTimeout(imageButtonIdleTimer);
   el.classList.remove('lm-idle');
@@ -2227,8 +2237,7 @@ function paintedImageBox(img) {
 
 function hideImageButton() {
   hoveredImage = null;
-  const el = document.getElementById(IMAGE_BUTTON_ID);
-  if (el) withoutObserving(() => el.remove());
+  fadeOut(pageUi(IMAGE_BUTTON_ID));
 }
 
 function attachedImages() {
@@ -2360,7 +2369,8 @@ function startImagePick() {
     document.removeEventListener('keydown', onKey, true);
     document.removeEventListener('scroll', drawMarks, true);
     window.removeEventListener('resize', drawMarks);
-    withoutObserving(() => { panel.remove(); marks.remove(); });
+    fadeOut(panel);
+    fadeOut(marks);
   };
   document.addEventListener('touchstart', onStart, { capture: true, passive: true });
   document.addEventListener('touchend', onEnd, { capture: true, passive: false });
@@ -2871,7 +2881,7 @@ function callChatLauncher() {
 }
 
 function renderChatLauncher() {
-  const hasPageButton = !!document.getElementById(PAGE_BUTTON_ID);
+  const hasPageButton = !!pageUi(PAGE_BUTTON_ID);
   const label = chatLauncherLabel(chatList, settings.chatButton !== false);
   const started = label === '답변 중…' && lastLauncherLabel === '생각 중…';
   const finished = label === '답변 완료' && lastLauncherLabel !== label;

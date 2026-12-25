@@ -168,6 +168,17 @@
   font-weight: 600;
 }
 
+/* 안내·말풍선·버튼이 사라질 때 (content.js의 fadeOut) */
+.lm-leaving {
+  opacity: 0 !important;
+  transition: opacity 0.25s ease !important;
+}
+
+.lm-leaving,
+.lm-leaving * {
+  pointer-events: none !important;
+}
+
 /* ── 페이지 버튼 ──────────────────────────────────────── */
 
 #lm-translate-button {

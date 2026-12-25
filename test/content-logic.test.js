@@ -653,13 +653,17 @@ test("배선: 표시 스타일이 'none'이어도 세션 keepalive는 돈다", (
   }
 });
 
-test('표시기의 클래스 이름은 전부 lm- 접두사 (페이지 CSS와의 이름 충돌 방지)', () => {
-  const markup = extract('progressMarkup');
-  const css = (typeof require === 'function')
+function readContentCss() {
+  return (typeof require === 'function')
     ? require('fs').readFileSync(require('path').join(__dirname, '..', 'src', 'content.css'), 'utf8')
     : $.NSString.stringWithContentsOfFileEncodingError(
         $.NSFileManager.defaultManager.currentDirectoryPath.js + '/src/content.css',
         $.NSUTF8StringEncoding, null).js;
+}
+
+test('표시기의 클래스 이름은 전부 lm- 접두사 (페이지 CSS와의 이름 충돌 방지)', () => {
+  const markup = extract('progressMarkup');
+  const css = readContentCss();
 
   for (const m of markup.match(/class="([^"]+)"/g) || []) {
     const name = m.slice(7, -1);
@@ -881,7 +885,7 @@ test('페이지 버튼: 아래로 내리면 숨고 올리면 나타난다', () =
   const env = { y: 0 };
   const step = new Function('env', `
     let lastScrollY = 0, pageButtonHidden = false; const PAGE_BUTTON_ID = 'x';
-    const document = { documentElement: { scrollHeight: 2000 }, getElementById: () => ({}) };
+    const document = { documentElement: { scrollHeight: 2000 } }, pageUi = () => ({});
     const window = { innerHeight: 800, get scrollY() { return env.y; } };
     const renderPageButton = () => {}, wakePageButton = () => { pageButtonHidden = false; };
     ${extract('onPageScroll')}
@@ -900,7 +904,7 @@ test('페이지 버튼: 가만히 있으면 숨고, 구석에 마우스를 대�
   const ui = new Function('env', `
     let pageButtonHidden = true, pageButtonIdleTimer = null, chatUi = null, idle = null;
     const settings = env.settings, PAGE_BUTTON_ID = 'x', window = { innerWidth: 1000, innerHeight: 800 };
-    const document = { getElementById: () => ({ matches: () => env.hover }) }, isTouchDevice = () => false, renderPageButton = () => {};
+    const pageUi = () => ({ matches: () => env.hover }), isTouchDevice = () => false, renderPageButton = () => {};
     const clearTimeout = () => { idle = null; };
     const setTimeout = (fn, ms) => { if (ms === 4000) idle = fn; else fn(); return 1; };
     ${['pageButtonIdleSec', 'wakePageButton', 'isPointingAtButtons', 'onPagePointer'].map(extract).join('\n').replace(/pageButtonPending/g, 'env.pending')}
@@ -951,7 +955,7 @@ test('선택 번역: 말풍선은 아래 → 위 → 화면 안쪽 순으로 자
 const loadJobs = (jobs, inView) => {
   const log = [];
   const api = new Function('log', 'selectionJobs', 'inView', `
-    const document = { hidden: false, getElementById: () => null }, SELECTION_MAX_RETRIES = 3, BUBBLE_ID = 'b';
+    const document = { hidden: false }, pageUi = () => null, fadeOut = () => {}, SELECTION_MAX_RETRIES = 3, BUBBLE_ID = 'b';
     let openJob = null, bubbleOffset = null, selectionTarget = null;
     const sendToBackground = (m) => log.push(m.action + m.requestId), renderJobs = () => {};
     const isJobInView = () => inView, openBubble = (job) => { openJob = job; job.seen = true; log.push('열림' + job.id); };
@@ -1092,7 +1096,7 @@ test('질문 버튼: 어디서나 아이콘이고 번역 버튼과 함께 숨으
     const ui = { launcher, panel: { hidden: true }, host: { isConnected: true, remove: () => { on.removed = true; } } };
     const { renderChatLauncher } = load(['renderChatLauncher', 'shortcutText', 'chatLauncherLabel', 'isChatBusy'], {
       settings: { chatButton, shortcutChat: 'Alt+KeyX' }, PAGE_BUTTON_ID: 'b',
-      document: { getElementById: () => (hasPageButton ? {} : null) }, chatList: state ? [{ turns: [{ state }] }] : [], chatOpen: false, chatUi: ui,
+      document: {}, pageUi: () => (hasPageButton ? {} : null), chatList: state ? [{ turns: [{ state }] }] : [], chatOpen: false, chatUi: ui,
       pageButtonHidden: true, chatLauncherCalled: false, lastLauncherLabel: '', showChatPanel: () => {}, withoutObserving: (fn) => fn(), chatIcon: () => ({}), buildChatUi: () => ui,
     });
     renderChatLauncher();
@@ -1113,7 +1117,7 @@ test('질문 버튼: 숨어 있어도 답이 오면 한 번 나왔다가 같은 
   const env = { label: '생각 중…', hidden: false, open: false, on: {}, timer: null };
   const render = new Function('env', `
     const settings = { pageButtonIdleSec: 3 }, PAGE_BUTTON_ID = 'b', chatList = [], pageButtonHidden = true;
-    const document = { getElementById: () => ({}), get hidden() { return env.hidden; } };
+    const pageUi = () => ({}), document = { get hidden() { return env.hidden; } };
     const setTimeout = (fn, ms) => { env.timer = fn; env.ms = ms; return 1; }, clearTimeout = () => { env.timer = null; };
     const chatLauncherLabel = () => env.label, isPointingAtButtons = () => false, withoutObserving = (fn) => fn(), showChatPanel = () => {};
     const chatUi = { panel: {}, host: { isConnected: true }, launcher: { setAttribute() {}, classList: { toggle: (c, v) => { env.on[c] = v; } } } };
@@ -1376,6 +1380,27 @@ test('사진 고르기 표시: 같은 자리에 다른 사진이 들어오거나
   assert.strictEqual(run({ el, src: 'a.png' }, [{}, el]), true, '버튼이 위에 얹혀 있어도');
   assert.strictEqual(run({ el, src: 'b.png' }, [el]), false);
   assert.strictEqual(run({ el, src: 'a.png' }, [{}]), false);
+});
+
+test('fadeOut: 서서히 없애고, 두 번 불러도 한 번만, 사라지는 중인 것은 찾지 않는다', () => {
+  const later = [];
+  const on = new Set();
+  const el = { classList: { add: (c) => on.add(c), contains: (c) => on.has(c) }, removed: 0, remove() { this.removed++; } };
+  let asked = '';
+  const { fadeOut, pageUi } = load(['fadeOut', 'pageUi'], {
+    withoutObserving: (f) => f(), setTimeout: (f, ms) => later.push([f, ms]), FADE_OUT_MS: 250,
+    document: { querySelector: (q) => { asked = q; return null; } },
+  });
+  fadeOut(null);
+  fadeOut(el);
+  fadeOut(el);
+  assert.strictEqual(later.length, 1);
+  assert.strictEqual(el.removed, 0);
+  later[0][0]();
+  assert.strictEqual(el.removed, 1);
+  pageUi('lm-x');
+  assert.strictEqual(asked, '#lm-x:not(.lm-leaving)');
+  assert.ok(readContentCss().includes(`opacity ${later[0][1] / 1000}s`), 'CSS와 같은 시간');
 });
 
 test('sendQuestion: 보내면 붙인 사진을 떼고, 실패하면 그대로 둔다', () => {
