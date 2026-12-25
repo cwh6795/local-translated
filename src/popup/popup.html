@@ -8,25 +8,22 @@
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <div class="header">
-    <h1>🌐 Local Translate</h1>
-  </div>
-
   <div class="status" id="status">
     <span class="status-dot" id="statusDot"></span>
     <span class="status-text" id="statusText">LLM 서버 확인 중...</span>
+    <button class="btn-settings" id="btnSettings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 0 0-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 0 0-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 0 0-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 0 0-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 0 0 1.066-2.573c-.94-1.543.826-3.31 2.37-2.37 1 .608 2.296.07 2.572-1.065z"/><path d="M9 12a3 3 0 1 0 6 0a3 3 0 0 0-6 0"/></svg>설정</button>
   </div>
 
-  <button class="btn-translate" id="btnTranslate">한국어로 번역</button>
-
-  <button class="btn-undo" id="btnChat">이 페이지에 질문하기</button>
-
-  <div class="view-row" id="viewRow" style="display:none">
-    <button class="btn-undo" id="btnView">원문 보기</button>
-    <button class="btn-auto-stop" id="btnFresh" title="저장된 번역을 쓰지 않고 페이지 전체를 다시 번역합니다">새로 번역</button>
+  <div class="actions">
+    <button class="btn btn-translate" id="btnTranslate"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>한국어로 번역</button>
+    <button class="btn" id="btnCancel" style="display:none"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>번역 취소</button>
+    <button class="btn" id="btnChat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4h11A3.5 3.5 0 0 1 21 7.5v6a3.5 3.5 0 0 1-3.5 3.5H12l-4.5 3.8V17h-1A3.5 3.5 0 0 1 3 13.5v-6A3.5 3.5 0 0 1 6.5 4z"/></svg>질문하기</button>
   </div>
 
-  <button class="btn-cancel" id="btnCancel" style="display:none">✕ 번역 취소</button>
+  <div class="actions" id="viewRow" style="display:none">
+    <button class="btn btn-small" id="btnView"><svg class="icon-original" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg><svg class="icon-translated" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg><span id="btnViewText">원문 보기</span></button>
+    <button class="btn btn-small" id="btnFresh" title="저장된 번역을 쓰지 않고 페이지 전체를 다시 번역합니다"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11A8.1 8.1 0 0 0 4.5 9M4 5v4h4M4 13a8.1 8.1 0 0 0 15.5 2M20 19v-4h-4"/></svg>새로 번역</button>
+  </div>
 
   <div class="progress-container" id="progressContainer">
     <div class="progress-bar-bg">
@@ -35,26 +32,26 @@
     <div class="progress-text" id="progressText">0%</div>
   </div>
 
+  <!-- iPhone의 팝업은 화면 절반 높이라 아래쪽이 잘린다 — 알림은 설정 묶음보다 위에 둔다 -->
+  <div class="error-msg" id="errorMsg"></div>
+
   <div class="auto-row" id="autoRow" hidden>
     <span id="autoText"></span>
     <button class="btn-auto-stop" id="btnAutoStop">끄기</button>
   </div>
 
-  <hr class="divider">
-
-  <div class="lang-row" id="serverRow">
-    <label for="serverSelect">서버</label>
-    <select id="serverSelect"></select>
-  </div>
-
-  <div class="lang-row" id="modelRow">
-    <label for="modelSelect">모델</label>
-    <select id="modelSelect"></select>
-  </div>
-
-  <div class="lang-row">
-    <label for="reasoningEffort">Reasoning</label>
-    <select id="reasoningEffort">
+  <div class="group">
+    <div class="row">
+      <label for="serverSelect">서버</label>
+      <select id="serverSelect"></select>
+    </div>
+    <div class="row">
+      <label for="modelSelect">모델</label>
+      <select id="modelSelect"></select>
+    </div>
+    <div class="row">
+      <label for="reasoningEffort">Reasoning</label>
+      <select id="reasoningEffort">
       <option value="none">off</option>
       <option value="low">low</option>
       <option value="medium">medium</option>
@@ -62,11 +59,13 @@
       <option value="xhigh">xhigh</option>
       <option value="max">max</option>
     </select>
+    </div>
   </div>
 
-  <div class="lang-row">
-    <label for="sourceLang">원본 언어</label>
-    <select id="sourceLang">
+  <div class="group">
+    <div class="row">
+      <label for="sourceLang">원본 언어</label>
+      <select id="sourceLang">
       <option value="auto">자동 감지</option>
       <option value="en">영어</option>
       <option value="ja">일본어</option>
@@ -75,19 +74,16 @@
       <option value="fr">프랑스어</option>
       <option value="es">스페인어</option>
     </select>
+    </div>
+    <div class="row">
+      <label for="translationMode">번역 모드</label>
+      <!-- 설명은 묶음 제목에 둔다 — 고른 뒤에는 이름만 짧게 보인다 -->
+      <select id="translationMode">
+        <optgroup label="빠름"><option value="batch">Batch</option></optgroup>
+        <optgroup label="느림, 문맥 넓음"><option value="full">Full</option></optgroup>
+      </select>
+    </div>
   </div>
-
-  <div class="lang-row">
-    <label for="translationMode">번역 모드</label>
-    <select id="translationMode">
-      <option value="batch">Batch — 빠름</option>
-      <option value="full">Full — 느림, 문맥 넓음</option>
-    </select>
-  </div>
-
-  <button class="btn-settings" id="btnSettings">⚙ 설정 열기</button>
-
-  <div class="error-msg" id="errorMsg"></div>
 
   <script src="popup.js"></script>
 </body>

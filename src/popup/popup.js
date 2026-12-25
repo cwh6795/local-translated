@@ -52,6 +52,7 @@ const $ = (sel) => document.querySelector(sel);
 
 const btnTranslate = $('#btnTranslate');
 const btnView = $('#btnView');
+const btnViewText = $('#btnViewText');
 const btnCancel = $('#btnCancel');
 const progressContainer = $('#progressContainer');
 const progressFill = $('#progressFill');
@@ -136,6 +137,7 @@ function restoreSessionState() {
       viewRow.style.display = 'none';
       btnCancel.style.display = '';
       progressContainer.classList.add('visible');
+      progressContainer.classList.remove('done');
       progressFill.style.width = `${state.percent || 0}%`;
       progressText.textContent = state.text ? `${state.percent || 0}% — ${state.text}` : '처리 중';
     } else if (state.status === 'done') {
@@ -167,7 +169,8 @@ function restoreViewState() {
 }
 
 function renderView(showingOriginal) {
-  btnView.textContent = showingOriginal ? '번역 보기' : '원문 보기';
+  btnViewText.textContent = showingOriginal ? '번역 보기' : '원문 보기';
+  btnView.classList.toggle('showing-original', !!showingOriginal);
 }
 
 let autoActive = false;
@@ -410,6 +413,7 @@ async function startTranslate(fresh) {
   viewRow.style.display = 'none';
   btnCancel.style.display = '';
   progressContainer.classList.add('visible');
+  progressContainer.classList.remove('done');
   progressFill.style.width = '0%';
   progressText.textContent = '0%';
   hideError();
@@ -460,7 +464,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     case 'done':
       resetToIdle();
       viewRow.style.display = '';
-      // 진행률 줄을 숨기지 않고 완료 문구로 바꿔 남김 — 상태 표시줄은 LLM 서버 연결 상태 전용으로 유지.
+      // 막대만 내리고 완료 문구를 남김 — 상태 표시줄은 LLM 서버 연결 상태 전용으로 유지.
       // 재번역/페이지 이동 전까지 유지되고, 팝업을 닫았다 열어도 restoreSessionState가 복원
       showDoneProgress(message.text);
       break;
@@ -490,7 +494,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 function resetToIdle() {
   btnTranslate.style.display = '';
   btnTranslate.disabled = false;
-  btnTranslate.textContent = '한국어로 번역';
   btnCancel.style.display = 'none';
   btnCancel.disabled = false;
   renderView(false); // 번역을 시작하면 content가 번역 화면으로 되돌린다
@@ -502,11 +505,10 @@ function updateProgress(percent, segment) {
   progressText.textContent = `${pct}% — ${segment || ''}`;
 }
 
-// 완료 상태의 진행률 줄 — 바는 100%로 채운 채 문구만 완료 내용으로 교체
+// 끝나면 막대는 내리고 문구만 남긴다 — iPhone의 절반 높이 창에 설정까지 들어오게
 function showDoneProgress(text) {
-  progressContainer.classList.add('visible');
-  progressFill.style.width = '100%';
-  progressText.textContent = `100% — ${text}`;
+  progressContainer.classList.add('visible', 'done');
+  progressText.textContent = text;
 }
 
 function showError(msg) {

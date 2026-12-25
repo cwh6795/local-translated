@@ -69,7 +69,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 | `manifest.json` | MV2. `background.page: "background.html"`, **`persistent: false`**(2026-07-26, iOS 이식 2단계 — 아래 "비영속 background와 세션 keepalive" 참고). content_scripts는 모든 `http(s)://*/*`에 `document_idle`로 주입 |
 | `background.html` | `background.js`를 감싸는 얇은 wrapper (charset 고정용, 로직 없음) |
 | `background.js` | 번역 오케스트레이션 전체: 메시지 리스너, LLM 서버 API 호출, 번역 파싱, 언어 감지, 취소 처리 |
-| `popup/popup.html`, `popup.js`, `popup.css` | 실행 표면. 버튼 3개(번역/원문 ↔ 번역 보기/취소), 진행률, 연결 상태, 원본 언어·번역 모드·Reasoning·서버·모델 선택, 설정 페이지 열기 |
+| `popup/popup.html`, `popup.js`, `popup.css` | 실행 표면. 위에서부터 연결 상태와 `설정`, 번역(또는 취소)·질문하기, 번역이 남아 있으면 `원문 보기`·`새로 번역`, 진행률·알림, 설정 묶음 둘(서버·모델·Reasoning / 원본 언어·번역 모드). 색은 `popup.css`의 `:root` 변수에만 두고 기기의 밝은·어두운 화면을 따른다 |
 | `options/options.html`, `options.js`, `options.css` | 설정 전용 페이지(2026-07-26 분리). 2열 마스터-디테일 5섹션(번역/서버/번역 품질/성능/표시), 설정 편집·서버 여러 개 등록·모델 목록 조회(연결 테스트)·기본값 복원, Save 버튼 없이 즉시 저장. 설계 근거는 `docs/superpowers/specs/2026-07-26-options-page-design.md` |
 | `content.js`, `content.css` | 블록 단위 추출/직렬화/절단·마커 주입·원문 ↔ 번역 전환(주 경로) + 텍스트 노드 추출(TreeWalker, 폴백 경로), 페이지 진행률 표시기(하단 막대, `progressStyle`로 숨김) |
 | `test-page.html` | 수동 테스트용 로컬 픽스처 페이지 |
@@ -277,7 +277,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - **`silent: true`로 부른 `translateItems`(§8 회복 패스)는 단계 시작 보고도 생략한다** — 그 단계 문구는 `handleStartTranslate`가 `'처리 중 · 서식 복구'`로 이미 썼고, 여기서 또 쓰면 메인 진행률이 0→100%로 두 번 돈다
 - 스킵되는 단계는 문구도 안 뜬다(필터 off, 문맥 off, `contextCache` 히트로 브리프 생략). 이땐 직전 단계 문구가 다음 단계 진입까지 유지되지만, 모든 단계가 시작 시점 보고를 하므로 침묵 구간이 한 단계를 넘지 않음
 - 세션 시작 직후(`createSession`)의 `session.progress`는 `{percent: 0, text: ''}`인데, popup은 `text`가 비면 `'처리 중'` 폴백을 쓴다(`popup.js#restoreSessionState`). 첫 시작 보고가 즉시 나가므로 이 폴백은 사실상 안 보임
-- **완료 문구만 `reportProgress`를 안 거친다** — 세션이 이미 끝나 `session.progress`가 무의미하고(`finally`에서 `sessions.delete`), 영속 복원은 `translationState`의 done 엔트리가 담당하기 때문. popup의 `done` 핸들러가 `showDoneProgress(message.text)`로 진행률 줄을 **숨기지 않고** 문구만 교체한다(바는 100%로 채운 채). 소요시간은 `createSession`의 `startedAt` 기준이라 추출·전처리·분석·번역·주입 전부 포함 — 사용자가 버튼 누르고 기다린 시간과 일치. 1초 미만도 `Math.max(1, …)`로 `1초`로 표시
+- **완료 문구만 `reportProgress`를 안 거친다** — 세션이 이미 끝나 `session.progress`가 무의미하고(`finally`에서 `sessions.delete`), 영속 복원은 `translationState`의 done 엔트리가 담당하기 때문. popup의 `done` 핸들러가 `showDoneProgress(message.text)`로 막대만 내리고 문구를 남긴다. 소요시간은 `createSession`의 `startedAt` 기준이라 추출·전처리·분석·번역·주입 전부 포함 — 사용자가 버튼 누르고 기다린 시간과 일치. 1초 미만도 `Math.max(1, …)`로 `1초`로 표시
 - 완료 문구가 사라지는 시점: 재번역 시작 / 페이지 이동·탭 닫힘(`cleanupTab`) / 에러·취소. 상태 표시줄(`statusText`)은 건드리지 않으므로 LLM 서버 연결 상태 표시와 충돌하지 않는다
 
 ### 페이지 진행률 표시기 (`progressStyle`)
@@ -441,6 +441,7 @@ translationState = {
 - `AbortSignal.any()`는 비교적 최근 API — 구버전 Safari 대응 폴백이 `combineSignals()`에 들어있음 (검증 안 됨, 실제 구버전에서 테스트 필요)
 - **iOS Safari는 포커스된 입력의 글자가 16px 미만이면 화면을 확대한다**(그리고 되돌리지 않는다). `popup.css`(`pointer: coarse`)·`options.css`(폭 조건도 포함) 끝의 `@media` 블록이 폼 컨트롤만 16px로 올려 확대 조건 자체를 없앤다 — `user-scalable=no`로 줌을 막는 방향은 안 씀(핀치 줌은 살려둔다). **폼 컨트롤을 추가하면 이 블록에도 넣을 것**
 - **팝업을 연 직후 높이가 바뀌는 요소를 두지 말 것**: 설정을 읽은 뒤 서버 줄을 끼워 넣었더니 macOS 팝업 아래가 잘렸다(2026-12-24, 원인은 추정). 터치용 스타일에 폭 조건을 거는 것도 금물 — macOS 팝업이 360px라 함께 걸린다
+- **iPhone의 팝업은 화면 절반 높이로 뜨고 확장이 높이를 바꿀 수 없다**(iOS 27.3 시뮬레이터, 내용을 760px로 늘려도 그대로). 내용을 위로 밀면 전체 화면으로 펼쳐진다. 그래서 `설정`을 맨 위에 두고, 번역이 끝나면 막대는 내리고 문구만 남긴다(`showDoneProgress`). 줄을 더할 때는 절반 높이에 들어오는지 볼 것
 - **팝업 `body`에 폭을 고정하지 말 것**: iOS 팝업은 시트로 뜨고 폭이 기기마다 다르다. `width: 360px`이면 시트 오른쪽에 죽은 여백이 남으므로 `min-width: 360px`(=macOS 팝업 폭) + `max-width: 100%`로 둔다. `<meta name="viewport" content="width=device-width, initial-scale=1">`도 함께 필요
 - **content script가 없는 탭에 `chrome.tabs.sendMessage`를 보내면 Safari는 reject하지 않고 `undefined`로 resolve함** (Chrome은 reject). 그래서 `file://` 페이지(manifest matches가 http/https뿐이라 미주입)에서 번역하면 에러가 아니라 "응답 없음"처럼 보임 — `background.js#classifyExtractedNodes()`가 `undefined`(미주입)와 빈 배열(텍스트 없음)을 구분해서 각각 다른 안내 메시지를 냄
 
