@@ -66,8 +66,7 @@
 /* ── 우하단 도넛 ──────────────────────────────────────── */
 
 #lm-translate-progress.lm-style-circle {
-  bottom: calc(var(--lm-lift, 16px) + env(safe-area-inset-bottom, 0px)); /* content.js의 placeProgress */
-  transition: opacity 0.3s ease, bottom 0.35s ease;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   right: 16px;
   width: 56px;
   height: 56px;
@@ -176,7 +175,7 @@
   position: fixed;
   z-index: 2147483646;
   right: 16px;
-  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(16px + var(--lm-lift, 0px) + env(safe-area-inset-bottom, 0px));
   box-sizing: border-box;
   min-width: 56px;
   height: 44px;
@@ -196,7 +195,7 @@
   -webkit-user-select: none;
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
-  transition: transform 0.35s ease, opacity 0.35s ease;
+  transition: transform 0.35s ease, opacity 0.35s ease, bottom 0.35s ease;
 }
 
 #lm-translate-button:active {
@@ -209,9 +208,15 @@
   pointer-events: none;
 }
 
+/* 도넛이 떠 있는 동안에는 맨 아래를 도넛에 내주고 버튼들이 그 위로 올라간다 */
+body:has(> #lm-translate-progress.lm-style-circle.lm-visible)
+  > :is(#lm-translate-button, #lm-chat, #lm-selection-button, #lm-ask-button, #lm-translate-notice) {
+  --lm-lift: 64px;
+}
+
 /* 안내는 버튼 위로 올린다 */
 #lm-translate-button ~ #lm-translate-notice {
-  bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(76px + var(--lm-lift, 0px) + env(safe-area-inset-bottom, 0px));
 }
 
 /* ── 선택 번역 ────────────────────────────────────────── */
@@ -251,7 +256,7 @@
   #lm-ask-button {
     position: fixed;
     right: 16px;
-    bottom: calc(72px + env(safe-area-inset-bottom, 0px)); /* 페이지 버튼 바로 위 */
+    bottom: calc(72px + var(--lm-lift, 0px) + env(safe-area-inset-bottom, 0px)); /* 페이지 버튼 바로 위 */
     height: 44px;
     padding: 0 16px;
     border-radius: 22px;
@@ -260,7 +265,7 @@
   }
 
   #lm-ask-button {
-    bottom: calc(124px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(124px + var(--lm-lift, 0px) + env(safe-area-inset-bottom, 0px));
   }
 }
 

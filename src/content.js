@@ -164,7 +164,6 @@ function renderProgress() {
   const el = ensureProgressIndicator();
   if (!el) return;
   el.classList.toggle('lm-visible', progressState.visible);
-  placeProgress();
   el.title = progressState.text || '';
   const percent = clampPercent(progressState.percent);
   const bar = el.querySelector('.lm-bar');
@@ -1360,18 +1359,6 @@ function settlePageButton() {
   clearTimeout(pageButtonPending);
   pageButtonPending = null;
   renderPageButton();
-}
-
-// 도넛은 버튼과 같은 구석을 쓴다 — 버튼이 보이면 그 위로 비키고, 숨으면 구석으로 내려온다
-function placeProgress() {
-  const el = document.getElementById(PROGRESS_ID);
-  if (!el) return;
-  const button = document.getElementById(PAGE_BUTTON_ID);
-  const launcher = chatUi && chatUi.host.isConnected && !chatUi.launcher.hidden && !chatUi.launcher.classList.contains('away');
-  let lift = 16;
-  if (launcher) lift = button ? 124 : 68;
-  else if (button && !pageButtonHidden) lift = 76;
-  el.style.setProperty('--lm-lift', `${lift}px`);
 }
 
 // 버튼을 보여주고, 한동안 가만히 있으면 다시 숨긴다
@@ -2608,7 +2595,6 @@ function renderChatLauncher() {
     chatUi.launcher.classList.toggle('away', pageButtonHidden && idle);
     showChatPanel();
   });
-  placeProgress();
 }
 
 function renderChat() {
@@ -2747,14 +2733,14 @@ button { border: 0; background: none; cursor: pointer; }
   font: 400 14px/1.55 -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
 }
 .launcher {
-  right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  right: 16px; bottom: calc(16px + var(--lm-lift, 0px) + env(safe-area-inset-bottom, 0px));
   height: 36px; padding: 0 16px; border-radius: 18px; background: #1c1c22; color: #fff; font-weight: 600;
-  box-shadow: 0 2px 12px rgba(0,0,0,.28); transition: transform .35s ease, opacity .35s ease;
+  box-shadow: 0 2px 12px rgba(0,0,0,.28); transition: transform .35s ease, opacity .35s ease, bottom .35s ease;
 }
 .launcher.icon { width: 40px; height: 40px; padding: 9px; border-radius: 50%; opacity: .8; }
 .launcher.icon:hover, .launcher.icon:focus-visible { opacity: 1; }
 .launcher svg { display: block; width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; pointer-events: none; }
-.launcher.raised { bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
+.launcher.raised { bottom: calc(72px + var(--lm-lift, 0px) + env(safe-area-inset-bottom, 0px)); }
 .launcher.ready { background: #4338ca; }
 .launcher.away:not(:focus-visible) { transform: translateX(28px); opacity: 0; pointer-events: none; }
 .panel {
