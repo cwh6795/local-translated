@@ -31,6 +31,7 @@ const DEFAULT_SETTINGS = {
   shortcutToggle: 'Alt+KeyZ',    // 원문 ↔ 번역
   shortcutChat: 'Alt+KeyX',      // 질문하기
   pageButton: 'auto',           // 'auto'(외국어 페이지에만) | 'on' | 'off'
+  pageButtonIdleSec: 2,         // 가만히 있으면 버튼을 숨기기까지의 초. 0 = 숨기지 않음
   selectionTranslate: true,  // 글을 선택하면 번역 버튼을 띄운다 (content가 소비)
   chatButton: true,          // 페이지 구석의 질문 버튼 (content가 소비)
   chatPresets: ['세 줄로 요약해줘', '쉽게 설명해줘', '핵심 용어를 설명해줘'], // 질문 창에 미리 두는 질문 (content가 소비)
@@ -62,6 +63,7 @@ const FIELDS = [
   { id: 'contextEnabled', kind: 'bool' },
   { id: 'progressStyle', kind: 'select' },
   { id: 'pageButton', kind: 'select' },
+  { id: 'pageButtonIdleSec', kind: 'int' },
   { id: 'chatButton', kind: 'bool' },
   { id: 'chatPresets', kind: 'lines' },
   { id: 'imageButton', kind: 'bool' },

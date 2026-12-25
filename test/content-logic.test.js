@@ -896,15 +896,15 @@ test('페이지 버튼: 아래로 내리면 숨고 올리면 나타난다', () =
 });
 
 test('페이지 버튼: 가만히 있으면 숨고, 구석에 마우스를 대거나 화면을 톡 치면 나타난다', () => {
-  const env = { pending: null, hover: false };
+  const env = { pending: null, hover: false, settings: { pageButtonIdleSec: 4 } };
   const ui = new Function('env', `
     let pageButtonHidden = true, pageButtonIdleTimer = null, chatUi = null, idle = null;
-    const PAGE_BUTTON_IDLE_MS = 4000, PAGE_BUTTON_ID = 'x', window = { innerWidth: 1000, innerHeight: 800 };
+    const settings = env.settings, PAGE_BUTTON_ID = 'x', window = { innerWidth: 1000, innerHeight: 800 };
     const document = { getElementById: () => ({ matches: () => env.hover }) }, isTouchDevice = () => false, renderPageButton = () => {};
     const clearTimeout = () => { idle = null; };
     const setTimeout = (fn, ms) => { if (ms === 4000) idle = fn; else fn(); return 1; };
     ${['wakePageButton', 'isPointingAtButtons', 'onPagePointer'].map(extract).join('\n').replace(/pageButtonPending/g, 'env.pending')}
-    return { pointer: (e) => { onPagePointer(e); return pageButtonHidden; }, wait: () => { idle(); return pageButtonHidden; } };`)(env);
+    return { pointer: (e) => { onPagePointer(e); return pageButtonHidden; }, wait: () => { if (idle) idle(); return pageButtonHidden; } };`)(env);
   assert.strictEqual(ui.pointer({ type: 'pointermove', pointerType: 'mouse', clientX: 300, clientY: 700 }), true, '본문 위에서는 그대로');
   assert.strictEqual(ui.pointer({ type: 'pointermove', pointerType: 'mouse', clientX: 950, clientY: 700 }), false);
   env.hover = true;
@@ -916,6 +916,9 @@ test('페이지 버튼: 가만히 있으면 숨고, 구석에 마우스를 대�
   assert.strictEqual(ui.wait(), true);
   assert.strictEqual(ui.pointer({ type: 'pointermove', pointerType: 'touch', clientX: 950, clientY: 700 }), true);
   assert.strictEqual(ui.pointer({ type: 'pointerup', pointerType: 'touch', clientX: 100, clientY: 100 }), false);
+  env.settings.pageButtonIdleSec = 0;
+  ui.pointer({ type: 'pointermove', pointerType: 'mouse', clientX: 950, clientY: 700 });
+  assert.strictEqual(ui.wait(), false, '0이면 숨기지 않는다');
 });
 
 // ── 선택 번역 ───────────────────────────────────────────

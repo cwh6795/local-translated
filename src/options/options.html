@@ -227,6 +227,20 @@
           <span class="hint">페이지 오른쪽 아래 버튼으로 번역·취소·원문 보기를 합니다. 아래로 스크롤하거나 잠시 가만히 있으면 숨습니다. 위로 스크롤하거나, 화면을 톡 치거나, 마우스를 오른쪽 아래로 가져가면 다시 나타납니다.</span>
         </div>
 
+        <div class="field">
+          <label for="pageButtonIdleSec">버튼이 사라지는 시간</label>
+          <select id="pageButtonIdleSec">
+            <option value="1">1초</option>
+            <option value="2">2초</option>
+            <option value="3">3초</option>
+            <option value="4">4초</option>
+            <option value="5">5초</option>
+            <option value="10">10초</option>
+            <option value="0">사라지지 않음</option>
+          </select>
+          <span class="hint">가만히 있을 때 페이지 버튼과 질문 버튼이 사라지기까지의 시간입니다. '사라지지 않음'이어도 아래로 스크롤하는 동안에는 숨습니다.</span>
+        </div>
+
         <div class="field checkbox-field">
           <label for="chatButton">
             <input type="checkbox" id="chatButton">

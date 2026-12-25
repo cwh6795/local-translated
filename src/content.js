@@ -231,9 +231,11 @@ function setupSettingsSync() {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes.settings) return;
     const wasAuto = settings.autoTranslate === true;
+    const idleSec = settings.pageButtonIdleSec;
     settings = normalizeSettings({ ...settings, ...(changes.settings.newValue || {}) });
     renderProgress();
     renderPageButton();
+    if (settings.pageButtonIdleSec !== idleSec) wakePageButton(); // 바꾼 시간으로 다시 센다
     renderChatPresets();
     if (settings.imageButton === false) hideImageButton();
     renderAutoProgress();
@@ -1258,7 +1260,6 @@ function onShortcutKey(event) {
 // 단축키가 없는 iPhone·iPad에서 팝업을 열지 않고 번역·취소·원문 전환을 하는 버튼
 
 const PAGE_BUTTON_ID = 'lm-translate-button';
-const PAGE_BUTTON_IDLE_MS = 4000;
 let pageButtonHidden = false; // 아래로 스크롤하는 동안, 그리고 한동안 가만히 있으면 숨김. 질문 버튼도 함께 숨는다
 let pageButtonIdleTimer = null;
 let lastScrollY = 0;
@@ -1381,11 +1382,12 @@ function settlePageButton() {
 // 버튼을 보여주고, 한동안 가만히 있으면 다시 숨긴다
 function wakePageButton() {
   clearTimeout(pageButtonIdleTimer);
-  pageButtonIdleTimer = setTimeout(() => {
+  const idleSec = settings.pageButtonIdleSec === undefined ? 2 : settings.pageButtonIdleSec;
+  if (idleSec > 0) pageButtonIdleTimer = setTimeout(() => {
     if (pageButtonPending !== null || isPointingAtButtons()) { wakePageButton(); return; }
     pageButtonHidden = true;
     renderPageButton();
-  }, PAGE_BUTTON_IDLE_MS);
+  }, idleSec * 1000);
   if (!pageButtonHidden) return;
   pageButtonHidden = false;
   renderPageButton();

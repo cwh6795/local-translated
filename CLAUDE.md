@@ -185,7 +185,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 2026-12-24 추가. 페이지 우하단에 뜨는 버튼(`#lm-translate-button`). 번역 전 `번역`, 번역 중 `취소`, 번역 후 `원문`/`번역` 전환. 값은 `'auto'`(외국어 페이지에만, 기본. 언어는 `lang`이 아니라 실제 글로 판단 — `looksKorean`) / `'on'` / `'off'`. 번역 중의 `취소`도 똑같이 숨는다.
 
-- **숨김은 `pageButtonHidden` 하나이고 질문 버튼도 함께 따른다**: 아래로 스크롤하거나 4초간 가만히 있으면(`wakePageButton`의 타이머) 오른쪽으로 흐려진다. 위로 스크롤, 화면 톡 치기, 마우스를 오른쪽 아래로 가져가기(`onPagePointer`)로 다시 나온다
+- **숨김은 `pageButtonHidden` 하나이고 질문 버튼도 함께 따른다**: 아래로 스크롤하거나 `pageButtonIdleSec`(기본 2초, 0 = 안 숨김) 동안 가만히 있으면(`wakePageButton`의 타이머) 오른쪽으로 흐려진다. 위로 스크롤, 화면 톡 치기, 마우스를 오른쪽 아래로 가져가기(`onPagePointer`)로 다시 나온다
 
 - **터치는 `touchend`에서 직접 처리하고 `preventDefault`** — `click`만 쓰면 iOS가 두 번 톡 치기를 페이지 확대로 처리하고, 그 판정을 기다리느라 반응도 늦다. `touch-action: manipulation`으로는 안 막혔다(iOS 27.3 시뮬레이터)
 - 누른 직후 `시작 중`/`취소 중`(`pageButtonPending`) — 쉬던 background가 깨어나는 데 몇 초 걸려 눌렸는지 알 수 없었다. 응답이 없으면 10초 뒤 원래 글자로
@@ -343,6 +343,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
   shortcutToggle: 'Alt+KeyZ',
   shortcutChat: 'Alt+KeyX',
   pageButton: 'auto',        // 'auto'(외국어 페이지에만) | 'on' | 'off' — 위 "페이지 버튼" 참고
+  pageButtonIdleSec: 2,      // 가만히 있으면 버튼을 숨기기까지의 초. 0 = 숨기지 않음
   selectionTranslate: true,  // 글을 선택하면 번역 버튼 표시 — 위 "선택 번역" 참고
   chatButton: true,          // 페이지 구석의 질문 버튼 — 위 "질문하기" 참고
   chatPresets: ['세 줄로 요약해줘', '쉽게 설명해줘', '핵심 용어를 설명해줘'], // 질문 창에 미리 두는 질문
