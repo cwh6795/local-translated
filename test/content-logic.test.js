@@ -1020,7 +1020,7 @@ test('선택 번역: 알림 문구', () => {
   assert.strictEqual(toastText([ok]), '번역 완료 · 보기');
   assert.strictEqual(toastText([bad]), '번역 실패 · 보기');
   assert.strictEqual(toastText([ok, ok]), '번역 2개 완료 · 보기');
-  assert.strictEqual(toastText([ok, bad]), '번역 2개 끝남 (실패 1) · 보기');
+  assert.strictEqual(toastText([ok, bad]), '번역 2개 · 실패 1 · 보기');
 });
 
 // ── 질문하기 (챗봇) ──────────────────────────────────────

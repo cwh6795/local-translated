@@ -205,6 +205,8 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - 누른 직후 `시작 중`/`취소 중`(`pageButtonPending`) — 쉬던 background가 깨어나는 데 몇 초 걸려 눌렸는지 알 수 없었다. 응답이 없으면 10초 뒤 원래 글자로
 - 버튼을 바꾸는 코드는 `renderPageButton()` 하나이고 `withoutObserving()` 안에서 돈다
 
+**알려주는 메시지는 모양이 하나다**(2026-12-25): `#lm-translate-notice`, `#lm-selection-toast`, 설정 화면의 `.save-toast` 모두 진한 검정·실패는 빨강(`#a81c1c`)·모서리 22px·14px 굵게·아래 가운데이고, 안내와 선택 번역 알림이 함께 뜨면 위아래로 쌓인다. 버튼(`번역 중… ×`, 사진 고르기, `답변 중…`)과 말풍선은 이 규칙에 들지 않는다.
+
 페이지에 띄운 안내·버튼·말풍선을 없앨 때는 `el.remove()`가 아니라 **`fadeOut(el)`**, 찾을 때는 `getElementById`가 아니라 **`pageUi(id)`** 를 쓸 것 — 사라지는 0.25초 동안 같은 id의 요소가 아직 남아 있다.
 
 ### 선택 번역 (`selectionTranslate`)

@@ -303,21 +303,29 @@ body {
   border-radius: 3px;
 }
 
-/* ── 저장 알림 ──────────────────────────────────────── */
+/* ── 저장 알림 — 모양은 페이지에 뜨는 안내와 같다 (content.css의 #lm-translate-notice) ── */
 
 .save-toast {
-  position: absolute;
-  top: 28px;
-  right: 32px;
-  font-size: 12px;
-  font-weight: 500;
-  color: #15803d;
-  background: #f0fdf4;
-  border: 1px solid #bbf7d0;
-  border-radius: 6px;
-  padding: 4px 10px;
+  position: fixed;
+  z-index: 10;
+  left: 50%;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(420px, calc(100vw - 32px));
+  padding: 12px 18px;
+  border-radius: 22px;
+  background: #1c1c22;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  text-align: center;
+  word-break: keep-all;
   opacity: 0;
-  transition: opacity 0.2s;
+  transition: opacity 0.25s ease;
   pointer-events: none;
 }
 
@@ -326,9 +334,7 @@ body {
 }
 
 .save-toast.failed {
-  color: #b91c1c;
-  background: #fef2f2;
-  border-color: #fecaca;
+  background: #a81c1c;
 }
 
 /* ── 좁은 창: 사이드바를 상단 가로 탭으로 ───────────── */
@@ -363,11 +369,6 @@ body {
 
   .content {
     padding: 20px 18px;
-  }
-
-  .save-toast {
-    top: 20px;
-    right: 18px;
   }
 }
 

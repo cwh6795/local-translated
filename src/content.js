@@ -1888,7 +1888,7 @@ function unseenJobs() {
 function toastText(jobs) {
   const failed = jobs.filter((j) => j.state === 'error').length;
   if (jobs.length === 1) return failed ? '번역 실패 · 보기' : '번역 완료 · 보기';
-  return failed ? `번역 ${jobs.length}개 끝남 (실패 ${failed}) · 보기` : `번역 ${jobs.length}개 완료 · 보기`;
+  return failed ? `번역 ${jobs.length}개 · 실패 ${failed} · 보기` : `번역 ${jobs.length}개 완료 · 보기`;
 }
 
 function renderToast() {
@@ -1908,6 +1908,7 @@ function renderToast() {
     el.append(makeSelectionUi('button', 'lm-toast-open', () => showJob(unseenJobs()[0])), close);
     document.body.appendChild(el);
   }
+  el.classList.toggle('lm-failed', jobs.some((j) => j.state === 'error'));
   const label = toastText(jobs);
   if (el.firstChild.textContent !== label) el.firstChild.textContent = label;
 }

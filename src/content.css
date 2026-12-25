@@ -130,31 +130,36 @@
   text-shadow: none;
 }
 
+/* 알려주는 메시지(이 안내, #lm-selection-toast, 설정 화면의 .save-toast)는 모양이 같다:
+   진한 검정, 실패는 빨강, 모서리 22px, 14px 굵게, 아래 가운데. 하나를 바꾸면 셋 다 바꿀 것 */
 /* ── 단축키·페이지 버튼으로 실행했을 때의 안내 ──────────────────────── */
 
 #lm-translate-notice {
   position: fixed;
   z-index: 2147483647;
   left: 50%;
-  bottom: 28px;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
   box-sizing: border-box;
   width: max-content;
-  max-width: calc(100vw - 32px);
+  max-width: min(420px, calc(100vw - 32px));
   margin: 0;
-  padding: 10px 16px;
+  padding: 12px 18px;
   border: 0;
-  border-radius: 10px;
-  background: rgba(17, 17, 20, 0.9);
+  border-radius: 22px;
+  background: #1c1c22;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
   font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
   font-style: normal;
-  line-height: 1.4;
+  line-height: 20px;
   letter-spacing: 0;
   text-align: center;
   text-transform: none;
+  text-wrap: balance;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
   color: #ffffff;
   text-shadow: none;
   pointer-events: none;
@@ -163,9 +168,7 @@
 }
 
 #lm-translate-notice.lm-failed {
-  background: rgba(168, 28, 28, 0.96);
-  font-size: 15px;
-  font-weight: 600;
+  background: #a81c1c;
 }
 
 /* 안내·말풍선·버튼이 사라질 때 (content.js의 fadeOut) */
@@ -274,6 +277,11 @@ body:has(> #lm-translate-progress.lm-style-circle.lm-visible)
 /* 안내는 버튼 위로 올린다 */
 #lm-translate-button ~ #lm-translate-notice {
   bottom: calc(76px + var(--lm-lift, 0px) + env(safe-area-inset-bottom, 0px));
+}
+
+/* 선택 번역 알림이 떠 있으면 그 위에 쌓는다 */
+body:has(> #lm-selection-toast) > #lm-translate-notice {
+  bottom: calc(68px + var(--lm-lift, 0px) + env(safe-area-inset-bottom, 0px));
 }
 
 /* ── 선택 번역 ────────────────────────────────────────── */
@@ -496,12 +504,28 @@ body:has(> #lm-translate-progress.lm-style-circle.lm-visible)
 
 #lm-selection-toast {
   position: fixed;
-  left: calc(16px + env(safe-area-inset-left, 0px));
+  left: 50%;
   bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   display: flex;
   height: 44px;
   border-radius: 22px;
   background: #1c1c22;
+  transform: translateX(-50%);
+}
+
+#lm-selection-toast.lm-failed {
+  background: #a81c1c;
+}
+
+/* 좁은 화면에서 번역 버튼이 없으면 질문 버튼('답변 중…')이 바로 옆까지 온다 */
+@media (max-width: 480px) {
+  body:has(> #lm-chat):not(:has(> #lm-translate-button)) > #lm-selection-toast {
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  }
+
+  body:has(> #lm-chat):has(> #lm-selection-toast):not(:has(> #lm-translate-button)) > #lm-translate-notice {
+    bottom: calc(120px + var(--lm-lift, 0px) + env(safe-area-inset-bottom, 0px));
+  }
 }
 
 /* 터치 기기에서 글을 선택하면 같은 자리에 '선택 번역'·'질문하기'가 뜬다 */
@@ -531,6 +555,10 @@ body:has(> #lm-translate-progress.lm-style-circle.lm-visible)
   width: 40px;
   text-align: center;
   color: #b9b9c6;
+}
+
+#lm-selection-toast.lm-failed > .lm-toast-close {
+  color: #ffd9d4;
 }
 
 @media print {
