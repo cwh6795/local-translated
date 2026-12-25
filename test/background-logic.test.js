@@ -301,7 +301,7 @@ test('배치 폴백 + silent 회복 배선 (문자열 수준)', () => {
     'translateItems가 signal 대신 session을 받아야 함 (contextBlock 추가)');
   assert.ok(src.includes("phase === 'main' && !silent"),
     'silent일 때 진행률 보고를 생략해야 함 (회복 라운드 진행률 역행 방지)');
-  assert.ok(src.includes("results[j].trim() !== ''"),
+  assert.ok(src.includes("text.trim() === ''"),
     '빈 줄 번역은 누락으로 취급해야 함');
 });
 
@@ -550,7 +550,7 @@ test('buildSystemPrompt: 컨텍스트는 스타일 단락 뒤·포맷 규칙 앞
 });
 
 test('배선: callChatCompletions가 contextBlock을 받아 buildSystemPrompt로 조립', () => {
-  assert.ok(src.includes('function callChatCompletions(texts, sourceLang, settings, session, contextBlock)'),
+  assert.ok(src.includes('function callChatCompletions(texts, sourceLang, settings, session, contextBlock, onLines)'),
     'callChatCompletions 시그니처에 contextBlock');
   assert.ok(src.includes('buildSystemPrompt(sourceLangLabel, contextBlock, texts.length)'),
     '시스템 프롬프트가 buildSystemPrompt 호출로 조립');
@@ -559,7 +559,7 @@ test('배선: callChatCompletions가 contextBlock을 받아 buildSystemPrompt로
 test('배선: translateItems가 contextBlock을 받아 callChatCompletions에 전달', () => {
   assert.ok(src.includes('function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock, onGroupTranslated)'),
     'translateItems 시그니처에 contextBlock');
-  assert.ok(src.includes('callChatCompletions(group.map((u) => u.text), effectiveLang, settings, session, contextBlock)'),
+  assert.ok(src.includes('callChatCompletions(group.map((u) => u.text), effectiveLang, settings, session, contextBlock, take)'),
     '그룹 요청에 contextBlock 전달');
 });
 
@@ -717,19 +717,16 @@ test('배선: translateItems 워커 풀 — aborted 중단, 완료 순서 진행
 // 그룹이 끝날 때마다 그 그룹만 즉시 주입. JSC 동기 러너로는 async 흐름을 실행할 수
 // 없으므로(세마포어가 콜백 동기 코어인 것과 같은 이유) 배선을 문자열 수준으로 박제한다
 
-test('배선: translateItems가 그룹 완료마다 훅을 부른다 (채워진 항목만, 예외는 삼킴)', () => {
+test('배선: translateItems가 줄이 끝날 때마다 훅을 부른다 (예외는 삼킴)', () => {
   const start = src.indexOf('async function translateItems(');
   const fn = src.slice(start, src.indexOf('\n}', start));
-  assert.ok(fn.includes("translated.push({ id: u.id, translated: results[j] })"),
-    '빈 줄/누락은 translations.set과 같은 조건에서만 훅으로 나가야 함');
   assert.ok(fn.includes('await onGroupTranslated(translated)'),
     '주입이 끝난 뒤 다음 그룹으로 — 훅을 기다려야 주입 순서가 보장된다');
   assert.ok(/try \{[\s\S]*?await onGroupTranslated\(translated\);[\s\S]*?\} catch/.test(fn),
     '주입 실패로 번역 세션을 죽이면 안 됨');
-  const iHook = fn.indexOf('onGroupTranslated(translated)');
-  const iPhase = fn.indexOf("if (phase === 'main' && !silent)");
-  assert.ok(iHook !== -1 && iPhase !== -1 && iHook < iPhase,
+  assert.ok(/applying\.push\(applyTranslated\(translated\)\);\s*reportMain\(\)/.test(fn),
     '훅은 phase 가드 밖 — retry로 늦게 도착한 유닛도 즉시 적용돼야 함');
+  assert.strictEqual(fn.split('await Promise.all(applying)').length - 1, 2, '성공·실패 모두 적용이 끝난 뒤 진행');
 });
 
 test('배선: handleStartTranslate의 injectBatch — 직렬화, dup 팬아웃, invalid 누적, 최종 스윕', () => {
@@ -1208,7 +1205,7 @@ test('서버 확인: 닿지 않으면 바로 실패, 늦으면 알리고 계속,
 // ── 그룹 실패 허용 ───────────────────────────────────────
 
 // translateItems를 동기로 실행. respond(texts, 호출순번)이 던지면 그 요청은 실패
-function runTranslateItems(count, respond, { silent = false, session = {} } = {}) {
+function runTranslateItems(count, respond, { silent = false, session = {}, perGroup = 1, onTranslated = null } = {}) {
   const box = { calls: 0, error: null, map: null };
   const { translateItems } = (() => {
     const injected = {
@@ -1217,9 +1214,10 @@ function runTranslateItems(count, respond, { silent = false, session = {} } = {}
       reportProgress: () => {},
       effectiveMaxSegmentChars: () => 1,
       effectiveMaxConcurrent: () => 1,
-      packUnits: (items) => items.map((x) => [x]), // 항목당 한 그룹
+      packUnits: (items) => Array.from({ length: Math.ceil(items.length / perGroup) },
+        (_, g) => items.slice(g * perGroup, (g + 1) * perGroup)),
       parseLineTranslations: (raw) => ({ results: raw }),
-      callChatCompletions: (texts) => respond(texts, box.calls++),
+      callChatCompletions: (texts, lang, s, sess, ctx, onLines) => respond(texts, box.calls++, onLines),
     };
     const body = ['shouldStopAfterFailure', 'translateItems'].map(extract).join('\n')
       .replace(/\bawait /g, '').replace(/\basync /g, '') + '\nreturn { translateItems };';
@@ -1228,7 +1226,7 @@ function runTranslateItems(count, respond, { silent = false, session = {} } = {}
   })();
   const items = Array.from({ length: count }, (_, i) => ({ id: `u${i}`, text: `t${i}` }));
   try {
-    box.map = translateItems(items, { translationMode: 'batch' }, 'en', session, 1, silent, null, null);
+    box.map = translateItems(items, { translationMode: 'batch' }, 'en', session, 1, silent, null, onTranslated);
   } catch (err) {
     box.error = err;
   }
@@ -1279,6 +1277,41 @@ test('그룹 실패: 사용자 취소는 관용 대상이 아니라 즉시 전�
     assert.strictEqual(r.error.name, 'AbortError');
     assert.strictEqual(r.calls, 2, '취소 뒤에는 새 요청이 없어야 함');
   }
+});
+
+test('한 줄씩 적용: 끝난 줄은 바로, 나머지는 응답이 끝나면 한 번씩만 적용한다', () => {
+  const seen = [];
+  const r = runTranslateItems(3, (texts, n, onLines) => {
+    onLines([{ index: 0, text: '하나' }]);
+    assert.strictEqual(seen.join(), 'u0=하나', '응답이 끝나기 전에 적용');
+    onLines([{ index: 0, text: '반복' }, { index: 9, text: '범위 밖' }, { index: 1, text: '' }]);
+    return ['반복', '둘', '셋'];
+  }, { perGroup: 3, onTranslated: (list) => { list.forEach((x) => seen.push(`${x.id}=${x.translated}`)); } });
+  assert.strictEqual(seen.join(), 'u0=하나,u1=둘,u2=셋');
+  assert.strictEqual(r.map.size, 3);
+});
+
+test('한 줄씩 적용: 중간에 끊기면 받은 줄은 두고 나머지만 다시 요청한다', () => {
+  const asked = [];
+  const r = runTranslateItems(3, (texts, n, onLines) => {
+    asked.push(texts.join());
+    if (n === 0) { onLines([{ index: 0, text: '하나' }]); throw new Error('끊김'); }
+    return ok(texts);
+  }, { perGroup: 3 });
+  assert.strictEqual(asked.join(' / '), 't0,t1,t2 / t1,t2');
+  assert.strictEqual(r.map.size, 3);
+  assert.strictEqual(r.error, null);
+});
+
+test('finishedLines: 줄바꿈까지 온 줄만 내주고 생각 과정은 건너뛴다', () => {
+  const { finishedLines: f } = load(['finishedLines']);
+  const show = (r) => r.lines.map((l) => `${l.index}=${l.text}`).join() + '|' + r.next;
+  assert.strictEqual(show(f('0: 안녕', 0)), '|0');
+  assert.strictEqual(show(f('0: 안녕\n1: 세', 0)), '0=안녕|6');
+  assert.strictEqual(show(f('0: 안녕\n1: 세계\n', 6)), '1=세계|12');
+  assert.strictEqual(show(f('0: 안녕\n1: 세계\n', 12)), '|12');
+  assert.strictEqual(show(f('<think>0: 초안\n1: 초안\n', 0)), '|0', '생각하는 중');
+  assert.strictEqual(show(f('<think>0: 초안\n</think>\n0: 답\n', 0)), '0=답|6');
 });
 
 test('shouldStopAfterFailure: 병렬일 땐 동시에 돌던 요청이 한꺼번에 실패해도 한 번은 봐준다', () => {

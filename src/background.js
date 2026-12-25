@@ -1305,8 +1305,9 @@ function packUnits(units, limit) {
 // 그룹 요청 → 라인 파싱 → id별 수집, 누락분은 1회 재패킹 재요청.
 // 반환 Map에 없는 id = 재시도까지 실패 (원문 유지가 올바른 처리)
 // silent=true: 진행률 보고 생략 (폴백/회복 라운드에서 메인 진행률 역행 방지)
-// onGroupTranslated: 그룹이 끝날 때마다 그 그룹에서 채워진 {id, translated}[]로 호출 —
+// onGroupTranslated: 번역이 한 줄 끝날 때마다 새로 채워진 {id, translated}[]로 호출 —
 //   호출부가 부분 결과를 즉시 페이지에 적용하는 지점(main/retry 두 phase 모두).
+//   서버가 스트리밍을 지원하지 않으면 그룹이 끝날 때 한 번에 부른다.
 //   말미 인자라 넘기지 않는 호출부(§8 회복 패스)는 기존 동작 그대로
 
 // 그룹 하나가 실패해도 나머지는 계속한다. 단 연속으로 실패하면 서버가 죽은 것으로 보고 멈춘다 —
@@ -1321,7 +1322,6 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
   const translations = new Map();
 
   async function requestGroups(groups, phase) {
-    let done = 0;
     let doneGroups = 0;
     let aborted = false;   // 취소 또는 연속 실패 시 새 그룹 착수 중단
     let fatalError = null; // aborted를 세운 에러
@@ -1339,11 +1339,45 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
       }
     }
 
+    function reportMain() {
+      if (phase === 'main' && !silent) {
+        const done = translations.size;
+        const pct = Math.round((done / items.length) * 100);
+        const text = `번역 중… (${doneGroups}/${groups.length})`;
+        reportProgress(tabId, session, pct, text, done, items.length);
+      }
+    }
+
+    // 부분 적용 훅 — 주입 실패로 번역 세션을 죽일 이유가 없으므로 삼킨다
+    async function applyTranslated(translated) {
+      if (!onGroupTranslated) return;
+      try {
+        await onGroupTranslated(translated);
+      } catch (err) {
+        console.error(`[LM Translate Background] Partial inject hook failed: ${err.message}`);
+      }
+    }
+
     async function runGroup(group) {
       let rawResponse;
+      const applying = [];
+      // 같은 번호가 다시 와도(모델의 반복, 재시도) 이미 적용한 것이 이긴다
+      const take = (lines) => {
+        const translated = [];
+        for (const { index, text } of lines) {
+          const u = group[index];
+          if (!u || !text || text.trim() === '' || translations.has(u.id)) continue;
+          translations.set(u.id, text);
+          translated.push({ id: u.id, translated: text });
+        }
+        if (translated.length === 0) return;
+        applying.push(applyTranslated(translated));
+        reportMain();
+      };
       try {
-        rawResponse = await callChatCompletions(group.map((u) => u.text), effectiveLang, settings, session, contextBlock);
+        rawResponse = await callChatCompletions(group.map((u) => u.text), effectiveLang, settings, session, contextBlock, take);
       } catch (err) {
+        await Promise.all(applying); // 취소 시점까지 적용된 수가 확정돼야 되돌리기를 남길지 정할 수 있다
         lastError = err;
         failStreak++;
         const cancelled = !!(session && session.cancelled);
@@ -1355,28 +1389,10 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
       }
       failStreak = 0;
       const { results } = parseLineTranslations(rawResponse, group.length);
-      const translated = [];
-      group.forEach((u, j) => {
-        if (results[j] !== undefined && results[j].trim() !== '') {
-          translations.set(u.id, results[j]);
-          translated.push({ id: u.id, translated: results[j] });
-        }
-      });
-      // 부분 적용 훅 — 주입 실패로 번역 세션을 죽일 이유가 없으므로 삼킨다
-      if (onGroupTranslated && translated.length > 0) {
-        try {
-          await onGroupTranslated(translated);
-        } catch (err) {
-          console.error(`[LM Translate Background] Partial inject hook failed: ${err.message}`);
-        }
-      }
-      done += group.length;
+      take(results.map((text, index) => ({ index, text }))); // 마지막 줄, 또는 스트리밍이 아닌 응답 전체
+      await Promise.all(applying);
       doneGroups++;
-      if (phase === 'main' && !silent) {
-        const pct = Math.round((done / items.length) * 100);
-        const text = `번역 중… (${doneGroups}/${groups.length})`;
-        reportProgress(tabId, session, pct, text, done, items.length);
-      }
+      reportMain();
     }
 
     // 워커 풀: 동시 착수 수를 한도로 제한 (서버 동시 요청 총량은 전역 세마포어가 최종 보장).
@@ -1986,7 +2002,8 @@ function prepReasoningTokens(settings) {
   return (settings.reasoningEffort || 'none') === 'none' ? 0 : 4096;
 }
 
-async function callChatCompletions(texts, sourceLang, settings, session, contextBlock) {
+// onLines를 넘기면 스트리밍으로 받아 한 줄이 끝날 때마다 [{index, text}]로 부른다. 반환값은 언제나 전체 응답
+async function callChatCompletions(texts, sourceLang, settings, session, contextBlock, onLines) {
   const url = settings.serverUrl.replace(/\/$/, '');
   const apiUrl = `${url}/v1/chat/completions`;
 
@@ -2017,6 +2034,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
     ],
     temperature: 0.3,
     max_tokens: maxTokens,
+    stream: !!onLines,
     reasoning_effort: settings.reasoningEffort || 'none',
   };
 
@@ -2051,7 +2069,14 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
           throw new Error(`HTTP ${response.status}: ${response.statusText} (에러 본문: ${errorBody.slice(0, 200)})`);
         }
 
-        const data = await response.json();
+        if (onLines && /event-stream/i.test(response.headers.get('content-type') || '')) {
+          const streamed = await readTranslationStream(response, onLines);
+          console.log(`[LM Translate Background] ── RESPONSE TEXT (${streamed.length} chars) ──`);
+          console.log(streamed);
+          return streamed;
+        }
+
+        const data = await response.json(); // stream을 무시하고 한 번에 준 서버 포함
 
         // ── 응답 덤프 ────────────────────────────────────────
         const responseText = data.choices?.[0]?.message?.content || '(no content)';
@@ -2090,6 +2115,43 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
   }
 
   throw lastError;
+}
+
+async function readTranslationStream(response, onLines) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let raw = '';
+  let from = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    buffer += done ? '\n' : decoder.decode(value, { stream: true });
+    const parsed = parseStream(buffer);
+    buffer = parsed.rest;
+    for (const event of parsed.events) {
+      if (event.error) throw new Error(String(event.error.message || event.error));
+      const choice = (event.choices || [])[0] || {};
+      const delta = choice.delta || {};
+      if (delta.content) raw += delta.content;
+    }
+    const finished = finishedLines(raw, from);
+    from = finished.next;
+    if (finished.lines.length > 0) onLines(finished.lines);
+    if (done) return visibleAnswer(raw);
+  }
+}
+
+// from부터 줄바꿈까지 끝난 "번호: 번역" 줄만 — 쓰는 중인 마지막 줄을 적용하면 문장이 잘린다
+function finishedLines(raw, from) {
+  const text = raw.replace(/<think>[\s\S]*?(<\/think>|$)/g, '');
+  const end = text.lastIndexOf('\n');
+  if (end < from) return { lines: [], next: from };
+  const lines = [];
+  for (const line of text.slice(from, end).split('\n')) {
+    const m = line.match(/^(\d+)\s*:\s*(.*)/);
+    if (m) lines.push({ index: parseInt(m[1], 10), text: m[2].trim() });
+  }
+  return { lines, next: end + 1 };
 }
 
 // ── 라인 기반 번역 파서 ──────────────────────────────────
