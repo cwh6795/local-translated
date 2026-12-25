@@ -345,7 +345,8 @@ function serializeRun(run, isProtected) {
   const markers = [];
   function serializeElement(el, kind) {
     const n = markers.length;
-    const tag = el.tagName.toLowerCase();
+    // 숫자를 남기면 h2의 0번이 <h20>이 되어 'h의 20번'으로 읽히고, 맞는 번역도 버리게 된다
+    const tag = el.tagName.toLowerCase().replace(/[^a-z-]/g, '');
     if (kind === 'void') {
       markers.push({ kind: 'void', el });
       return '<' + tag + n + '/>';

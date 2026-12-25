@@ -292,6 +292,15 @@ test('normalizeWhitespace: 연속 공백/줄바꿈 → 스페이스 1개', () =>
   assert.strictEqual(normalizeWhitespace('a  b\n\n c\td'), 'a b c d');
 });
 
+test('serializeRun: 숫자가 든 태그(h2)도 그대로 돌아오면 검증을 통과한다', () => {
+  const { serializeRun, parseMarkerString, validateAgainstMarkers } = load(
+    ['serializeRun', 'normalizeWhitespace', 'hasVisibleText', 'parseMarkerString', 'validateAgainstMarkers']);
+  const run = ['h2', 'x-card2-v3'].map((tag) => ({ kind: 'pair', el: makeEl(tag, [makeText('Overview')]) }));
+  const { text, markers } = serializeRun(run, () => false);
+  assert.strictEqual(text, '<h0>Overview</h0><x-card-v1>Overview</x-card-v1>');
+  assert.ok(validateAgainstMarkers(parseMarkerString(text), markers));
+});
+
 test('serializeRun: 마커 번호는 등장 순서, 속성 미포함, 텍스트 정규화', () => {
   const { serializeRun, normalizeWhitespace } = load(['serializeRun', 'normalizeWhitespace', 'hasVisibleText']);
   const a = makeEl('a', [makeText('here')], { href: '/docs' });
