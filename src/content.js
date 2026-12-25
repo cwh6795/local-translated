@@ -1146,12 +1146,17 @@ function toggleView() {
   if (manualRunning || !hasTranslation()) return;
   keepScrollPosition(showingOriginal ? showTranslation : showOriginal);
   if (!showingOriginal) {
-    const left = countLeftover();
-    if (left > 0) startManual();
-    else if (left === 0) startAuto(); // 취소하면서 꺼진 자동 번역만 다시 켠다
-    else resumeAuto(); // 자동 번역을 껐더라도 번역을 다시 보면 켜진다
+    if (!continueManual()) resumeAuto(); // 자동 번역을 껐더라도 번역을 다시 보면 켜진다
   }
   renderPageButton();
+}
+
+// 취소·실패로 끝난 번역을 이어서 한다. 그런 번역이 없으면 false
+function continueManual() {
+  const left = countLeftover();
+  if (left > 0) startManual();
+  else if (left === 0) startAuto(); // 취소하면서 꺼진 자동 번역만 다시 켠다
+  return left !== null;
 }
 
 // 취소·실패로 끝난 번역이 이 페이지에 남긴 글의 수. 그런 번역이 없었으면 null
@@ -1412,7 +1417,16 @@ function onPageButtonTap(event) {
   else startManual();
 }
 
+// 취소 안내의 '이어서 번역'
+function onContinueTap() {
+  fadeOut(pageUi('lm-translate-notice'));
+  if (manualRunning || pageButtonPending !== null) return; // 그사이 다른 방법으로 시작했다
+  if (showingOriginal) toggleView(); // 번역으로 돌아가면서 이어진다
+  else continueManual();
+}
+
 function startManual() {
+  fadeOut(pageUi('lm-translate-notice')); // 앞선 취소 안내
   pageButtonPending = setTimeout(settlePageButton, 10000);
   renderPageButton();
   requestToggle();
@@ -1448,7 +1462,7 @@ function requestToggle(cancel) {
 // 누르는 즉시 멈춘 모습을 보여준다. background가 요청을 끊고 정리하는 것은 기다리지 않는다
 function cancelManual() {
   endManual(false, true);
-  showPageNotice('번역이 취소되었습니다.');
+  showPageNotice('번역이 취소되었습니다.', false, { label: '이어서 번역', run: onContinueTap });
   requestToggle(true);
 }
 

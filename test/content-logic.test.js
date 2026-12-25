@@ -759,7 +759,7 @@ test('자동 번역: 꺼도 번역을 다시 보면 켜지고, 기다리던 글�
       unitMap: new Map([['q', 1], ['w1', 1], ['w2', 1], ['done', 1]]), started: 0, settings: { autoTranslate: true }, ...over };
     const api = new Function('env', 'route', `
       let auto = env.auto, autoStopReason = null, autoStopRoute = null, showingOriginal = false, manualRunning = false;
-      const countLeftover = () => null;
+      const continueManual = () => false;
       const { unitMap, settings } = env, AUTO_ACTIVITY_EVENTS = [], AUTO = { NAV_CLICK_MS: 2000 }, history = { length: 1 };
       const document = { removeEventListener() {} }, noop = () => {}, clearTimeout = noop, renderAutoProgress = noop, renderPageButton = noop,
         reportAutoState = noop, scheduleAutoFlush = noop, fadeOut = noop, pageUi = noop, pageKey = () => route, hasTranslation = () => true;
@@ -861,6 +861,7 @@ test('페이지 버튼: 누르면 할 일을 알려주고 그대로 한다', () 
       const requestToggle = () => did.push('toggle-translate'), cancelAuto = () => did.push('cancel-auto');
       const isAutoBusy = () => ${busyFor !== null}, autoBusySince = Date.now() - ${busyFor || 0};
       ${extract('onPageButtonTap')}
+      const fadeOut = () => {}, pageUi = () => {};
       ${extract('startManual')}
       return { tap: onPageButtonTap };`)(did);
     const event = { isTrusted, stopPropagation() {} };
@@ -901,7 +902,7 @@ test('번역 취소: background의 답을 기다리지 않고 바로 멈춘다',
     hideProgressBar: () => did.push('bar'), settlePageButton: () => did.push('button'),
     unfinishedRoute: null, manualRoute: null, pageKey: () => '/a', history: { length: 1 },
     stopSessionKeepalive: () => did.push('ping'), showPageNotice: (text) => did.push(text),
-    setTimeout: () => 1, clearTimeout: () => {},
+    onContinueTap: () => {}, setTimeout: () => 1, clearTimeout: () => {},
     sendToBackground: (message) => { did.push(message.cancel); return { then() {} }; }, // 답이 안 온다
   });
   cancelManual();
@@ -909,19 +910,25 @@ test('번역 취소: background의 답을 기다리지 않고 바로 멈춘다',
 });
 
 test('취소한 번역: 번역을 다시 볼 때 남은 글이 있으면 이어서 번역한다', () => {
-  const run = (left, { unfinished = true, route = '/a' } = {}) => {
+  const run = (left, { unfinished = true, route = '/a', tapped } = {}) => {
     const env = { did: [], left, unitMap: new Map([['old', 1]]) };
-    const { endManual, toggleView } = new Function('env', `
+    const { endManual, toggleView, onContinueTap } = new Function('env', `
       let manualRunning = true, showingOriginal = false, unfinishedRoute = null, manualRoute = null, key = '/a';
       const { unitMap } = env, AUTO = { NAV_CLICK_MS: 2000 }, history = { length: 1 }, noop = () => {};
       const stopAuto = noop, hideProgressBar = noop, settlePageButton = noop, stopSessionKeepalive = noop, renderPageButton = noop;
+      const fadeOut = noop, pageUi = noop, pageButtonPending = null;
       const withoutObserving = (fn) => fn(), keepScrollPosition = (fn) => fn(), hasTranslation = () => true, pageKey = () => key;
       const showOriginal = () => { showingOriginal = true; }, showTranslation = () => { showingOriginal = false; };
       const resumeAuto = () => env.did.push('auto'), startManual = () => env.did.push('start'), startAuto = () => env.did.push('arm');
       const extractUnits = () => { env.left.forEach((id) => unitMap.set(id, 1)); return env.left.map((id) => ({ id })); };
-      ${['endManual', 'isRouteChange', 'countLeftover', 'toggleView'].map(extract).join('\n')}
-      return { endManual: (...a) => { endManual(...a); key = ${JSON.stringify(route)}; if (key !== '/a') history.length++; }, toggleView };`)(env);
+      ${['endManual', 'isRouteChange', 'countLeftover', 'continueManual', 'onContinueTap', 'toggleView'].map(extract).join('\n')}
+      return { endManual: (...a) => { endManual(...a); key = ${JSON.stringify(route)}; if (key !== '/a') history.length++; }, toggleView, onContinueTap };`)(env);
     endManual(false, unfinished);
+    if (tapped) {
+      if (tapped === 'original') toggleView();
+      onContinueTap(); onContinueTap();
+      return env.did.join();
+    }
     toggleView();
     assert.strictEqual(env.did.join(), '', '원문을 볼 때는 시작하지 않는다');
     toggleView(); toggleView(); toggleView();
@@ -929,6 +936,8 @@ test('취소한 번역: 번역을 다시 볼 때 남은 글이 있으면 이어�
     return env.did.join();
   };
   assert.strictEqual(run(['u1']), 'start,auto', '한 번만 시작한다');
+  assert.strictEqual(run(['u1'], { tapped: 'notice' }), 'start', '안내의 이어서 번역');
+  assert.strictEqual(run(['u1'], { tapped: 'original' }), 'start', '원문을 보던 중에 눌러도 한 번만');
   assert.strictEqual(run([]), 'arm,auto', '남은 글이 없으면 자동 번역만 켠다');
   assert.strictEqual(run(['u1'], { unfinished: false }), 'auto,auto', '끝까지 마친 번역');
   assert.strictEqual(run(['u1'], { route: '/b' }), 'auto,auto', '다른 페이지로 옮겼음');
