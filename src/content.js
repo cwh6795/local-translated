@@ -2585,7 +2585,8 @@ function buildChatUi() {
 
 // ── 생각 정도 다이얼 ──
 //
-// 번역은 빠르게, 질문은 깊게 쓰고 싶을 때를 위한 것. 위로 끌면 깊어진다.
+// 번역은 빠르게, 질문은 깊게 쓰고 싶을 때를 위한 것. max가 맨 위, off가 맨 아래이고
+// 드럼이 손가락을 따라 돌므로 아래로 끌면 깊어진다.
 // 톡 치면 한 칸씩, 휠과 화살표 키로도 돌아간다
 
 const CHAT_EFFORTS = [['none', 'off'], ['low', 'low'], ['medium', 'medium'], ['high', 'high'], ['xhigh', 'xhigh'], ['max', 'max']];
@@ -2598,7 +2599,7 @@ function currentChatEffort() {
 
 // 끄는 동안의 자리. 끝에서는 조금만 더 밀린다
 function dialPosition(from, dragged, count) {
-  return Math.max(-0.3, Math.min(count - 0.7, from - dragged / DIAL_STEP));
+  return Math.max(-0.3, Math.min(count - 0.7, from + dragged / DIAL_STEP));
 }
 
 function buildEffortDial() {
@@ -2616,7 +2617,7 @@ function buildEffortDial() {
   let wheel = 0;
   let foldTimer = null;
   const turn = (position) => rows.forEach((row, i) => {
-    const away = i - position;
+    const away = position - i; // 깊은 단계가 위
     row.style.transform = `translateY(${away * 24}px) rotateX(${away * -38}deg)`;
     row.style.opacity = Math.max(0, 1 - Math.abs(away) * 0.55);
   });
@@ -2667,7 +2668,7 @@ function buildEffortDial() {
     e.preventDefault();
     wheel += e.deltaY;
     if (Math.abs(wheel) < DIAL_STEP) return;
-    nudge(Math.sign(wheel));
+    nudge(-Math.sign(wheel));
     wheel = 0;
   }, { passive: false });
   el.addEventListener('keydown', (e) => {

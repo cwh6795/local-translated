@@ -1339,12 +1339,12 @@ test('생각 다이얼: 고른 값은 그 페이지에서만 쓰고, 다른 페�
   assert.strictEqual(run(null, {}), 'none');
 });
 
-test('생각 다이얼: 위로 끌면 깊어지고 끝에서 멈춘다', () => {
+test('생각 다이얼: 아래로 끌면 위에 있던 깊은 단계가 내려오고, 끝에서 멈춘다', () => {
   const { dialPosition } = load(['dialPosition'], { DIAL_STEP: 20 });
-  assert.strictEqual(dialPosition(0, -40, 4), 2);
-  assert.strictEqual(dialPosition(2, 20, 4), 1);
-  assert.strictEqual(Math.round(dialPosition(0, -999, 4)), 3);
-  assert.strictEqual(Math.round(dialPosition(3, 999, 4)), 0);
+  assert.strictEqual(dialPosition(0, 40, 4), 2);
+  assert.strictEqual(dialPosition(2, -20, 4), 1);
+  assert.strictEqual(Math.round(dialPosition(0, 999, 4)), 3);
+  assert.strictEqual(Math.round(dialPosition(3, -999, 4)), 0);
 });
 
 test('sendQuestion: 보내면 붙인 사진을 떼고, 실패하면 그대로 둔다', () => {
