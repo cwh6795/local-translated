@@ -1234,6 +1234,7 @@ function onShortcutKey(event) {
   const pressed = shortcutFromEvent(event);
   if (pressed === settings.shortcutTranslate) {
     if (isAutoBusy()) cancelAuto();
+    else if (manualRunning || pageButtonPending !== null) cancelManual();
     else requestToggle();
   } else if (pressed === settings.shortcutToggle) {
     toggleView();
@@ -1388,9 +1389,9 @@ function onPageButtonTap(event) {
   lastTapAt = now;
   // 원문을 보려고 화살표를 누르는 순간 돌기 시작할 수 있다 — 바뀐 뒤 1초까지는 원문 보기로 본다
   if (isAutoBusy() && now - autoBusySince >= 1000) cancelAuto();
-  else if (!manualRunning && hasTranslation()) toggleView();
+  else if (manualRunning || pageButtonPending !== null) cancelManual(); // 아직 준비 중이어도 취소된다
+  else if (hasTranslation()) toggleView();
   else {
-    if (pageButtonPending !== null) return;
     pageButtonPending = setTimeout(settlePageButton, 10000);
     renderPageButton();
     requestToggle();
@@ -1410,7 +1411,7 @@ function onPageButtonTouchEnd(event) {
 
 // 확장을 새로 설치하면 이미 열려 있던 페이지의 버튼은 화면에 남지만 background와 연결이 끊긴다.
 // 이때 메시지는 예외·빈 응답·무응답 중 무엇으로든 끝날 수 있다
-function requestToggle() {
+function requestToggle(cancel) {
   let done = false;
   const finish = (reply) => {
     if (done) return;
@@ -1421,7 +1422,22 @@ function requestToggle() {
     showPageNotice('확장과 연결이 끊겼습니다. 페이지를 새로 고쳐 주세요', true);
   };
   const timer = setTimeout(finish, 10000);
-  sendToBackground({ action: 'toggle-translate' }).then(finish);
+  sendToBackground({ action: 'toggle-translate', cancel: !!cancel }).then(finish);
+}
+
+// 누르는 즉시 멈춘 모습을 보여준다. background가 요청을 끊고 정리하는 것은 기다리지 않는다
+function cancelManual() {
+  endManual(false);
+  showPageNotice('번역이 취소되었습니다.');
+  requestToggle(true);
+}
+
+function endManual(keepAuto) {
+  manualRunning = false;
+  if (!keepAuto) stopAuto('restart'); // 취소·실패한 번역 — 도중에 켜 둔 자동 번역도 끈다
+  withoutObserving(hideProgressBar);
+  settlePageButton(); // 막대를 내린 뒤에 — 먼저 그리면 자동 번역 중으로 보고 버튼이 계속 돈다
+  stopSessionKeepalive();
 }
 
 function settlePageButton() {
@@ -3986,7 +4002,7 @@ function setupMessageHandler() {
 
       case 'setProgress':
         // background가 배치 진행률을 보냄 → 페이지 progress bar 업데이트
-        withoutObserving(() => updateProgressBar(message.percent, message.text));
+        if (manualRunning) withoutObserving(() => updateProgressBar(message.percent, message.text)); // 취소한 뒤 늦게 온 것은 버린다
         sendResponse({ ok: true });
         return false;
 
@@ -4000,12 +4016,8 @@ function setupMessageHandler() {
         sendResponse({ ok: true });
         return false;
 
-      case 'hideProgress':
-        manualRunning = false;
-        if (!message.keepAuto) stopAuto('restart'); // 취소·실패한 번역 — 도중에 켜 둔 자동 번역도 끈다
-        withoutObserving(hideProgressBar);
-        settlePageButton(); // 막대를 내린 뒤에 — 먼저 그리면 자동 번역 중으로 보고 버튼이 계속 돈다
-        stopSessionKeepalive(); // background가 finally에서 반드시 보내므로 모든 종료 경로가 여기로 온다
+      case 'hideProgress': // background가 finally에서 반드시 보내므로 모든 종료 경로가 여기로 온다
+        endManual(message.keepAuto);
         sendResponse({ ok: true });
         return false;
 

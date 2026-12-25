@@ -1006,7 +1006,7 @@ test('배선: hideProgress가 finally에 있어 모든 종료 경로를 덮는�
 
 // handleStartTranslate를 실제로 돌리는 동기 하니스 — 러너가 동기라 async/await를 벗기고
 // 즉시 실행되는 가짜 Promise를 주입한다. duringTranslate는 첫 그룹이 주입된 뒤에 불린다
-function runSessionWith(duringTranslate, { state = {}, stored = {}, units = [{ id: 'u1', text: 'Hello' }], notifyPage, saved, fresh } = {}) {
+function runSessionWith(duringTranslate, { state = {}, stored = {}, units = [{ id: 'u1', text: 'Hello' }], notifyPage, saved, fresh, whilePreparing } = {}) {
   const syncPromise = (value) => ({
     then(fn) { return syncPromise(fn(value)); },
     catch() { return this; },
@@ -1014,16 +1014,16 @@ function runSessionWith(duringTranslate, { state = {}, stored = {}, units = [{ i
   const box = { state, messages: [], tabMessages: [], written: [], translated: [] };
   const sessions = new Map();
   const updateTranslationState = (mutate) => { box.state = mutate({ ...box.state }); };
-  const names = ['createSession', 'cancelSession', 'cleanupTab', 'entryStatus', 'reportError', 'restoreEntry', 'leftToTranslate', 'handleStartTranslate'];
+  const names = ['createSession', 'cancelSession', 'cleanupTab', 'entryStatus', 'reportError', 'restoreEntry', 'leftToTranslate', 'cancelError', 'throwIfCancelled', 'handleStartTranslate'];
   const injected = {
     sessions,
     updateTranslationState,
     updateContextCache: () => {},
     AbortController: function () { this.signal = {}; this.abort = () => {}; },
-    Promise: { resolve: () => syncPromise() },
+    Promise: Object.assign(function (run) { run(() => {}); }, { resolve: () => syncPromise() }),
     console: { log() {}, error() {} },
     settings: {},
-    loadSettings: () => {},
+    loadSettings: () => { if (whilePreparing) whilePreparing(fns, 7); },
     normalizeSettings: (s) => ({ ...s, filterEnabled: false, ...stored }),
     filterUnits: (units) => ({ filtered: units, skipped: [] }),
     llmSemaphore: { setLimit() {} },
@@ -1085,6 +1085,13 @@ test('부분 적용 후 사용자 취소: done과 undoable은 그대로 유지�
   assert.strictEqual(r.state[7].status, 'done');
   assert.strictEqual(r.state[7].segments, 1);
   assert.strictEqual(r.messages[0].undoable, true);
+});
+
+test('준비하는 사이 취소하면 진행률을 띄우지 않고 글도 모으지 않는다', () => {
+  const r = runSessionWith(() => {}, { whilePreparing: (fns, tabId) => fns.cancelSession(tabId) });
+  assert.strictEqual(r.tabMessages.join(), 'hideProgress');
+  assert.strictEqual(r.messages[0].cancelled, true);
+  assert.strictEqual(r.sessions.size, 0);
 });
 
 test('저장된 번역: 같은 글은 모델 없이 채우고, 새 글만 번역해 저장한다', () => {
@@ -1242,6 +1249,8 @@ test('서버 확인: 닿지 않으면 바로 실패, 늦으면 알리고 계속,
       const { chrome, fetch, setTimeout } = env;
       const clearTimeout = () => {}, buildApiHeaders = () => ({}), combineSignals = () => null, CONFIG = { SERVER_CHECK_MS: 1 };
       class AbortController { constructor() { this.signal = { aborted: false }; } abort() { this.signal.aborted = true; } }
+      ${extract('cancelError')}
+      ${extract('throwIfCancelled')}
       ${extract('checkServer').replace(/^async /, '').replace(/await /g, '')}
       return checkServer;`)({
       chrome: { tabs: { sendMessage: (id, m) => { out.sent.push(m.message); return { catch() {} }; } } },
@@ -1317,6 +1326,35 @@ test('슬롯: 바로 얻으면 조용하고, 다른 요청이 쓰는 중이면 �
   };
   assert.strictEqual(run(false), 0);
   assert.strictEqual(run(true), 1);
+});
+
+test('취소: 다른 요청을 기다리던 줄에서 바로 빠지고, 차례가 와도 자리를 차지하지 않는다', () => {
+  const run = (abortFirst) => {
+    const did = [];
+    let onAbort, grant;
+    const { acquireLlmSlot } = load(['acquireLlmSlot', 'cancelError'], {
+      llmSemaphore: { acquire: (cb) => { grant = () => cb(() => did.push('released')); } },
+      Promise: function (run) { run(() => did.push('got'), (err) => did.push(err.name)); },
+    });
+    acquireLlmSlot(null, { aborted: false, addEventListener: (_, fn) => { onAbort = fn; } });
+    if (abortFirst) { onAbort(); grant(); } else { grant(); onAbort(); }
+    return did.join();
+  };
+  assert.strictEqual(run(true), 'AbortError,released');
+  assert.strictEqual(run(false), 'got', '이미 얻은 자리는 요청이 스스로 반납한다');
+});
+
+test('취소: 다시 시도하려고 쉬는 중이어도 바로 끝난다', () => {
+  let ended = 0, onAbort;
+  const { pause } = load(['pause'], {
+    Promise: function (run) { run(() => { ended++; }); }, setTimeout: () => 1, clearTimeout() {},
+  });
+  pause(1000, { aborted: false, addEventListener: (_, fn) => { onAbort = fn; } });
+  assert.strictEqual(ended, 0);
+  onAbort();
+  assert.strictEqual(ended, 1);
+  pause(1000, { aborted: true });
+  assert.strictEqual(ended, 2);
 });
 
 test('그룹 실패: 하나가 실패해도 나머지를 번역하고 실패분은 재요청으로 회복', () => {

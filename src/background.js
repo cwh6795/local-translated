@@ -231,11 +231,42 @@ function sweepStaleInFlight(now, staleMs) {
 
 // 호출부 편의 래퍼 — acquireLlmSlot()로 슬롯 확보 후 finally에서 releaseSlot() 호출
 // 바로 얻지 못하면(다른 탭의 번역이나 질문이 서버를 쓰는 중) onWait을 부른다
-function acquireLlmSlot(onWait) {
-  return new Promise((resolve) => {
+// signal이 중단되면 줄에서 빠진다 — 취소한 번역이 다른 요청이 끝나기를 기다리지 않게
+function acquireLlmSlot(onWait, signal) {
+  return new Promise((resolve, reject) => {
     let got = false;
-    llmSemaphore.acquire((release) => { got = true; resolve(release); });
-    if (!got && onWait) onWait();
+    let left = false;
+    const leave = () => {
+      if (got) return;
+      left = true;
+      reject(cancelError());
+    };
+    if (signal && signal.aborted) { leave(); return; }
+    llmSemaphore.acquire((release) => {
+      if (left) { release(); return; }
+      got = true;
+      resolve(release);
+    });
+    if (got) return;
+    if (signal) signal.addEventListener('abort', leave, { once: true });
+    if (onWait) onWait();
+  });
+}
+
+function cancelError() {
+  return Object.assign(new Error('취소'), { name: 'AbortError' });
+}
+
+function throwIfCancelled(session) {
+  if (session.cancelled) throw cancelError();
+}
+
+// 다시 시도하기 전에 쉬는 시간. 취소하면 바로 끝난다 — 다음 요청이 중단된 신호를 보고 그만둔다
+function pause(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal && signal.aborted) { resolve(); return; }
+    const timer = setTimeout(resolve, ms);
+    if (signal) signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
   });
 }
 
@@ -460,7 +491,13 @@ function setupMessageListener() {
     if (message.action === 'toggle-translate' && sender.tab) {
       const tabId = sender.tab.id;
       const running = sessions.get(tabId);
-      if (running && !running.auto) {
+      if (message.cancel) {
+        // 페이지가 이미 멈춘 모습과 안내를 보여줬다. 그사이 끝난 번역이면 새로 시작하지 않는다
+        if (running && !running.auto) {
+          running.notifyPage = false;
+          cancelSession(tabId);
+        }
+      } else if (running && !running.auto && !running.cancelled) {
         running.notifyPage = true; // 팝업에서 시작했더라도 취소 안내는 페이지에
         cancelSession(tabId);
       } else {
@@ -478,7 +515,8 @@ function setupMessageListener() {
 async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) {
   // 자동 번역이 도는 중이면 비켜준다 — 사용자가 누른 번역이 '이미 진행 중'으로 거절되면 안 된다
   const running = sessions.get(tabId);
-  if (running && running.auto) {
+  // 취소한 번역이 아직 정리 중일 때도 마찬가지다
+  if (running && (running.auto || running.cancelled)) {
     cancelSession(tabId);
     await running.finished;
   }
@@ -489,6 +527,8 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
   }
   const session = createSession(tabId);
   session.notifyPage = !!notifyPage; // 단축키로 시작 — 에러를 페이지에도 보여준다
+  let finish;
+  session.finished = new Promise((resolve) => { finish = resolve; });
 
   // 세션 시작마다 storage에서 재로드 — popup은 실행용 일부(sourceLang/translationMode)만
   // 보내므로, 옵션 페이지에서 바뀐 서버·튜닝 설정은 여기서만 신선해진다
@@ -511,7 +551,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
   let armAuto = false; // 자동 번역 시작 여부 — finally에서 세션 정리 후에 보낸다
 
   // 페이지 progress bar 표시
-  chrome.tabs.sendMessage(tabId, { action: 'showProgress' }).catch(() => {});
+  if (!session.cancelled) chrome.tabs.sendMessage(tabId, { action: 'showProgress' }).catch(() => {}); // 준비하는 사이 취소했을 수 있다
   reportProgress(tabId, session, 0, '처리 중 · 글 모으기');
 
   // 부분 적용 집계 — catch에서도 읽어야 하므로 try 바깥에 둔다.
@@ -523,10 +563,12 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
   let savedCount = 0; // 그중 저장된 번역으로 채운 수
 
   try {
+    throwIfCancelled(session);
     // 1. content script에서 번역 단위 추출
     console.log(`[LM Translate Background] Starting translation for tab ${tabId}, mode: ${mergedSettings.translationMode}`);
     const units = await chrome.tabs.sendMessage(tabId, { action: 'extract-units', fresh: !!fresh });
     console.log(`[LM Translate Background] Extracted ${units?.length || 0} units`);
+    throwIfCancelled(session);
 
     const extractResult = classifyExtractedNodes(units);
     if (extractResult !== 'ok') {
@@ -549,6 +591,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
       const saved = await readSaved(store, units.map((u) => u.text));
       const results = units.filter((u) => saved.get(u.text)).map((u) => ({ id: u.id, translated: saved.get(u.text) }));
       const applied = new Set();
+      throwIfCancelled(session);
       if (results.length > 0) {
         reportProgress(tabId, session, 0, '처리 중 · 저장된 번역 적용');
         const statuses = await chrome.tabs.sendMessage(tabId, { action: 'inject-units', results }).catch(() => []);
@@ -611,6 +654,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
 
     function injectBatch(entries) {
       injectChain = injectChain.then(async () => {
+        if (session.cancelled) return; // 취소한 뒤에 글이 더 바뀌지 않게
         const batch = [];
         for (const { id, translated } of entries) {
           batch.push({ id, translated });
@@ -721,6 +765,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
     if (keepAuto) {
       chrome.tabs.sendMessage(tabId, { action: 'auto-arm' }).catch(() => {});
     }
+    finish();
   }
 }
 
@@ -737,7 +782,7 @@ async function checkServer(settings, session, tabId) {
       signal: combineSignals([controller.signal, session.abortController.signal]),
     });
   } catch (err) {
-    if (session.cancelled) throw Object.assign(new Error('취소'), { name: 'AbortError' });
+    throwIfCancelled(session);
     if (!controller.signal.aborted) throw new Error(`LLM 서버에 연결할 수 없습니다 (${url})`);
     if (session.notifyPage) {
       chrome.tabs.sendMessage(tabId, {
@@ -1075,6 +1120,7 @@ function resolveSessionState(session, storageValue) {
 const WAITING_TEXT = '대기 중 · 서버가 다른 요청을 처리하고 있어요';
 
 function reportProgress(tabId, session, percent, text, current, total) {
+  if (session.cancelled) return; // 취소한 화면에 막대가 다시 나타나지 않게
   session.progress = { percent, text };
   if (session.auto) return; // 자동 번역은 읽는 흐름을 방해하지 않게 조용히
   chrome.runtime.sendMessage({
@@ -1167,7 +1213,7 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
       if (g > 0 || quiet) return;
       waited = true;
       reportProgress(tabId, session, 0, WAITING_TEXT);
-    });
+    }, session && session.abortController.signal);
     if (waited) reportStart();
     const controller = new AbortController();
     const timeout = prepTimeout(settings);
@@ -1445,7 +1491,7 @@ List up to 15 key terms in the Glossary that must be translated consistently acr
       reasoning_effort: settings.reasoningEffort || 'none',
     };
 
-    const releaseSlot = await acquireLlmSlot(() => reportProgress(tabId, session, 0, WAITING_TEXT));
+    const releaseSlot = await acquireLlmSlot(() => reportProgress(tabId, session, 0, WAITING_TEXT), session.abortController.signal);
     reportProgress(tabId, session, 0, analyzing);
     const controller = new AbortController();
     const timeout = prepTimeout(settings);
@@ -2400,7 +2446,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
       console.log(`[LM Translate Background] retry attempt ${attempt}`);
     }
     try {
-      const releaseSlot = await acquireLlmSlot(() => onStage('대기 중'));
+      const releaseSlot = await acquireLlmSlot(() => onStage('대기 중'), session && session.abortController.signal);
       onStage('생각 중');
       const controller = new AbortController();
       // 타이머는 슬롯 확보 후 시작 — 세마포어 대기가 타임아웃에 포함되면
@@ -2465,7 +2511,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
         ? `모델이 답을 쓰다가 ${Math.round(idleMs / 1000)}초 동안 멈췄습니다`
         : `모델이 ${Math.round(timeout / 1000)}초 안에 답하지 않았습니다`) : err;
       if (attempt < CONFIG.API_RETRIES) {
-        await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+        await pause(1000 * (attempt + 1), session && session.abortController.signal);
       }
     }
   }

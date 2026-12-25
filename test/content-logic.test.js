@@ -274,10 +274,11 @@ test('원문 ↔ 번역: 번역하지 못한 노드는 건드리지 않는다', 
 
 // ── 단축키 ───────────────────────────────────────────────
 
-function pressKey(over, settings = { shortcutTranslate: 'Alt+KeyA', shortcutToggle: 'Alt+KeyZ' }, autoBusy = false) {
+function pressKey(over, settings = { shortcutTranslate: 'Alt+KeyA', shortcutToggle: 'Alt+KeyZ' }, autoBusy = false, manualRunning = false) {
   const box = { sent: [], toggled: 0, prevented: false };
   const fns = load(['shortcutFromEvent', 'isTypingTarget', 'onShortcutKey', 'isChatHost'], {
-    settings, CHAT_HOST_ID: 'lm-chat',
+    settings, CHAT_HOST_ID: 'lm-chat', manualRunning, pageButtonPending: null,
+    cancelManual: () => box.sent.push('cancel'),
     toggleView: () => { box.toggled++; },
     requestToggle: () => box.sent.push('toggle-translate'),
     isAutoBusy: () => autoBusy, cancelAuto: () => box.sent.push('cancel-auto'),
@@ -294,6 +295,7 @@ test('단축키: 설정한 키만 받고, 받은 키는 페이지로 넘기지 �
   assert.ok(a.prevented);
   assert.strictEqual(pressKey({ code: 'KeyZ' }).toggled, 1);
   assert.strictEqual(pressKey({}, undefined, true).sent.join(), 'cancel-auto', '자동 번역 중이면 버튼과 똑같이 끈다');
+  assert.strictEqual(pressKey({}, undefined, false, true).sent.join(), 'cancel', '번역 중이면 바로 취소');
   assert.strictEqual(pressKey({ target: { id: 'lm-chat' } }).sent.length, 0, '질문을 쓰는 중에는 번역하지 않는다');
   const other = pressKey({ shiftKey: true });
   assert.ok(other.sent.length === 0 && !other.prevented, '조합이 다르면 무시');
@@ -487,7 +489,7 @@ test('배선: showProgress/hideProgress가 세션 핑을 켜고 끈다', () => {
   const handler = src.slice(src.indexOf("case 'showProgress'"), src.indexOf("case 'auto-arm'"));
   assert.ok(handler.includes('startSessionKeepalive()'),
     'showProgress에서 안 켜면 background가 세션 도중 유휴로 죽는다');
-  assert.ok(handler.includes('stopSessionKeepalive()'),
+  assert.ok(handler.includes('endManual(') && extract('endManual').includes('stopSessionKeepalive()'),
     'hideProgress에서 안 끄면 핑이 세션 후에도 계속 돈다');
 });
 
@@ -783,7 +785,7 @@ test('자동 번역: 꺼도 번역을 다시 보면 켜지고, 기다리던 글�
 });
 
 test('배선: 수동 번역이 끝나면 막대를 내린 뒤 버튼을 그린다 (자동 번역 중으로 보고 계속 돌지 않게)', () => {
-  const handler = src.slice(src.indexOf("case 'hideProgress'"), src.indexOf("case 'auto-arm'"));
+  const handler = extract('endManual');
   assert.ok(handler.indexOf('hideProgressBar') < handler.indexOf('settlePageButton()'));
 });
 
@@ -849,10 +851,10 @@ test('페이지 버튼: 누르면 할 일을 알려주고 그대로 한다', () 
   look(false, false, false, false, false, el);
   assert.strictEqual(twists.join(), '1,1,-1', '적용 전에 취소하면 반대로');
 
-  const tap = (running, translated, isTrusted = true, busyFor = null) => {
+  const tap = (running, translated, isTrusted = true, busyFor = null, pending = null) => {
     const did = [];
     const { tap: go } = new Function('did', `
-      let lastTapAt = 0, pageButtonPending = null; const setTimeout = () => 1, renderPageButton = () => {}, settlePageButton = () => {};
+      let lastTapAt = 0, pageButtonPending = ${pending}; const cancelManual = () => did.push('cancel'); const setTimeout = () => 1, renderPageButton = () => {}, settlePageButton = () => {};
       const manualRunning = ${running};
       const hasTranslation = () => ${translated}, toggleView = () => did.push('toggle');
       const requestToggle = () => did.push('toggle-translate'), cancelAuto = () => did.push('cancel-auto');
@@ -864,7 +866,8 @@ test('페이지 버튼: 누르면 할 일을 알려주고 그대로 한다', () 
     return did.join();
   };
   assert.strictEqual(tap(false, false), 'toggle-translate', '연달아 눌러도 한 번');
-  assert.strictEqual(tap(true, true), 'toggle-translate', '번역 중이면 취소가 우선');
+  assert.strictEqual(tap(true, true), 'cancel', '번역 중이면 취소가 우선');
+  assert.strictEqual(tap(false, false, true, null, 1), 'cancel', '아직 준비 중이어도 취소된다');
   assert.strictEqual(tap(false, true), 'toggle');
   assert.strictEqual(tap(false, false, false), '', '페이지가 만든 가짜 클릭');
   assert.strictEqual(tap(false, true, true, 5000), 'cancel-auto', '자동 번역으로 도는 중이면 끈다');
@@ -887,6 +890,19 @@ test('번역 요청: 확장과 연결이 끊긴 페이지면 새로 고치라고
   assert.strictEqual(run({ ok: true }), 'clear');
   assert.ok(run(undefined).includes('새로 고쳐'));
   assert.ok(run('never').includes('새로 고쳐'));
+});
+
+test('번역 취소: background의 답을 기다리지 않고 바로 멈춘다', () => {
+  const did = [];
+  const { cancelManual } = load(['cancelManual', 'endManual', 'requestToggle'], {
+    manualRunning: true, stopAuto: () => did.push('auto'), withoutObserving: (fn) => fn(),
+    hideProgressBar: () => did.push('bar'), settlePageButton: () => did.push('button'),
+    stopSessionKeepalive: () => did.push('ping'), showPageNotice: (text) => did.push(text),
+    setTimeout: () => 1, clearTimeout: () => {},
+    sendToBackground: (message) => { did.push(message.cancel); return { then() {} }; }, // 답이 안 온다
+  });
+  cancelManual();
+  assert.strictEqual(did.join(), 'auto,bar,button,ping,번역이 취소되었습니다.,true');
 });
 
 test('페이지 버튼: 손을 뗄 때 처리하고 기본 동작(두 번 톡 확대)을 막는다', () => {
