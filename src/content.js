@@ -1458,7 +1458,7 @@ function onContinueTap() {
 
 function startManual() {
   fadeOut(pageUi('lm-translate-notice')); // 앞선 취소 안내
-  pageButtonPending = setTimeout(settlePageButton, 10000);
+  waitForStart(ANSWER_LIMIT_MS * 3); // 답이 오면 짧게 다시 잰다(requestToggle)
   renderPageButton();
   requestToggle();
 }
@@ -1476,18 +1476,22 @@ function onPageButtonTouchEnd(event) {
 
 // 확장을 새로 설치하면 이미 열려 있던 페이지의 버튼은 화면에 남지만 background와 연결이 끊긴다.
 // 이때 메시지는 예외·빈 응답·무응답 중 무엇으로든 끝날 수 있다
+let toggleRequest = 0; // 기다리는 사이 취소하거나 다시 누르면 앞의 요청은 더 보내지 않는다
 function requestToggle(cancel) {
-  let done = false;
-  const finish = (reply) => {
-    if (done) return;
-    done = true;
-    clearTimeout(timer);
-    if (reply && reply.ok) return;
+  const request = ++toggleRequest;
+  sendUntilAnswered({ action: 'toggle-translate', cancel: !!cancel }, (reply) => {
+    if (reply && reply.ok) {
+      if (pageButtonPending !== null) waitForStart(10000);
+      return;
+    }
     settlePageButton();
     showPageNotice('확장과 연결이 끊겼습니다. 페이지를 새로 고쳐 주세요', true);
-  };
-  const timer = setTimeout(finish, 10000);
-  sendToBackground({ action: 'toggle-translate', cancel: !!cancel }).then(finish);
+  }, () => request === toggleRequest);
+}
+
+function waitForStart(ms) {
+  clearTimeout(pageButtonPending);
+  pageButtonPending = setTimeout(settlePageButton, ms);
 }
 
 // 누르는 즉시 멈춘 모습을 보여준다. background가 요청을 끊고 정리하는 것은 기다리지 않는다
@@ -1805,11 +1809,11 @@ function translateSelection(target) {
     finishSelectionRequest(job.id, null, `선택한 글이 너무 깁니다. ${SELECTION_MAX_CHARS.toLocaleString()}자까지 번역할 수 있습니다.`);
     return;
   }
-  const request = () => sendToBackground({
+  const request = () => sendUntilAnswered({
     action: 'translate-text', requestId: job.id, text: job.text, context: job.context,
-  }).then((r) => {
+  }, (r) => {
     if (!r) finishSelectionRequest(job.id, null, '확장 프로그램이 응답하지 않습니다. 페이지를 새로 고쳐 주세요.');
-  });
+  }, () => job.state === 'waiting' && selectionJobs.includes(job));
   job.ping = () => sendToBackground({ action: 'keepalive', requestId: job.id }).then((r) => onSelectionPing(job.id, r, request));
   job.keepalive = createKeepalive(job.id, {
     send: () => job.ping(),
@@ -1834,6 +1838,23 @@ function sendToBackground(message) {
   } catch (err) {
     return Promise.resolve(undefined); // 확장이 업데이트되어 연결이 끊긴 페이지
   }
+}
+
+// 아이폰을 잠갔다 돌아오면 background가 멈춘 채로 남아 있을 수 있다. Safari는 30초쯤 뒤에야 그것을 끝내면서
+// 빈 답을 주고, 그다음 메시지에서 새로 켠다(iOS 27.3 시뮬레이터 실측). 그래서 빈 답이면 다시 보낸다.
+// 같은 메시지가 두 번 갈 수 있으므로 background가 두 번 받아도 괜찮은 것만 이것으로 보낼 것
+const ANSWER_LIMIT_MS = 45000;
+function sendUntilAnswered(message, done, isWanted = () => true, tries = 3) {
+  let settled = false;
+  const finish = (reply, isLast) => {
+    if (settled || !isWanted()) return;
+    settled = true;
+    clearTimeout(timer);
+    if (reply || isLast || tries <= 1) done(reply);
+    else setTimeout(() => { if (isWanted()) sendUntilAnswered(message, done, isWanted, tries - 1); }, 700);
+  };
+  const timer = setTimeout(() => finish(undefined, true), ANSWER_LIMIT_MS);
+  sendToBackground(message).then((reply) => finish(reply, false));
 }
 
 // 핑의 답: 전달되지 못한 결과가 있으면 받고, background가 요청을 잊었으면(종료 후 재기동) 다시 보낸다
@@ -2090,7 +2111,7 @@ function setupChat() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
     if (chatLauncherCalled) callChatLauncher();
-    if (isChatBusy(chatList)) refresh();
+    if (chatList.length > 0) refresh(); // 멈춘 background가 있으면 질문을 쓰는 동안 미리 깨어나게 한다
   });
   // 답을 기다리는 동안 background가 잠들지 않게 하고, 놓친 소식도 여기서 받는다
   setInterval(() => { if (isChatBusy(chatList)) refresh(); }, KEEPALIVE_INTERVAL_MS);
@@ -2512,9 +2533,16 @@ function sendQuestion(preset) {
   if (!question || chatSending) return;
   chatSending = true;
   const sent = chatQuote;
-  const message = { action: 'chat-ask', chatId: chatCurrent, question, quote: (chatQuote && chatQuote.text) || '', around: (chatQuote && chatQuote.around) || '', images: attachedImages().map(({ image, text, around }) => ({ image, text, around })), effort: currentChatEffort() };
+  const message = { action: 'chat-ask', askId: newRequestId(), chatId: chatCurrent, question, quote: (chatQuote && chatQuote.text) || '', around: (chatQuote && chatQuote.around) || '', images: attachedImages().map(({ image, text, around }) => ({ image, text, around })), effort: currentChatEffort() };
   if (!chatCurrent) message.page = { url: chatPageUrl(), title: document.title.trim() || location.hostname, text: chatPageText() };
-  sendToBackground(message).then((r) => {
+  const slow = setTimeout(() => {
+    chatUi.hint.className = 'hint wait';
+    chatUi.hint.textContent = '확장 프로그램을 깨우는 중입니다. 켜지면 바로 보냅니다.';
+  }, 1500);
+  sendUntilAnswered(message, (r) => {
+    clearTimeout(slow);
+    chatUi.hint.className = 'hint';
+    chatUi.hint.textContent = '';
     chatSending = false;
     if (!r) { chatUi.hint.textContent = '확장 프로그램이 응답하지 않습니다. 페이지를 새로 고쳐 주세요.'; return; }
     if (!preset) chatUi.input.value = '';
@@ -3167,7 +3195,7 @@ function chatTurn(turn) {
   const answer = chatEl('div', 'answer');
   const foot = chatEl('div', 'foot');
   el.append(question, answer, foot);
-  const act = (action) => () => sendToBackground({ action, chatId: chatCurrent, turnId: turn.id, effort: currentChatEffort() }).then((r) => { if (r) applyChats(r.chats); });
+  const act = (action) => () => sendUntilAnswered({ action, chatId: chatCurrent, turnId: turn.id, effort: currentChatEffort() }, (r) => { if (r) applyChats(r.chats); });
   if (turn.state === 'waiting') foot.append(chatEl('span', 'phase'), chatButton('text', '중지', act('chat-stop')));
   else {
     const note = turn.state === 'error' ? `답하지 못했어요. ${turn.note}` : (turn.state === 'stopped' ? '중지했어요.' : turn.note);
@@ -3347,6 +3375,7 @@ textarea:focus { outline: 2px solid var(--accent); }
 .level.on { background: #4338ca; color: #fff; font-weight: 600; }
 .send { flex: none; height: 38px; padding: 0 14px; border-radius: 10px; background: #4338ca; color: #fff; font-weight: 600; }
 .hint { min-height: 12px; padding: 2px 14px; color: var(--bad); font-size: 13px; }
+.hint.wait { color: var(--dim); }
 @media (prefers-color-scheme: dark) {
   .panel { --bg: #1c1c22; --fg: #ececf1; --soft: #2c2c35; --line: #3b3b46; --dim: #a5a5b3; --accent: #a7a0ff; --bad: #ffb4ab; --bar: #2a2a33; --chip: #353252; --chip-on: #433f68; }
 }

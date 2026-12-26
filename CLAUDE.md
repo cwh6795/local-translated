@@ -102,7 +102,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - `{action: 'toggle-translate', cancel}` — 단축키·페이지 버튼. `cancel`이면 취소만 한다(그사이 번역이 끝났어도 새로 시작하지 않는다). 없으면 시작만 하고(이미 번역 중이면 그대로 둔다) `{ok: true}`로 답한다. 답이 없으면 확장을 다시 설치해 연결이 끊긴 페이지이므로 새로 고치라고 안내한다(`requestToggle`)
 - options → background: `saved-count`, `saved-clear` → `{count}`
 - `{action: 'translate-text', requestId, text, context}`, `{action: 'cancel-text', requestId}` — 선택 번역. 결과는 background → content `{action: 'text-translated', requestId, text | error}`
-- `chat-ask {chatId, question, quote, around, images, effort, page?}`, `chat-stop`, `chat-retry`, `chat-seen`, `chat-delete`, `chat-list`, `chat-ping` — 질문하기. 전부 `at`(지금 주소)을 싣고 `{chats}`를 돌려받는다. background → content는 `chat-state {chats}`, `chat-delta {chatId, turnId, answer, phase}`, `chat-nudge`(핑을 보내 달라는 요청)
+- `chat-ask {askId, chatId, question, quote, around, images, effort, page?}`, `chat-stop`, `chat-retry`, `chat-seen`, `chat-delete`, `chat-list`, `chat-ping` — 질문하기. 전부 `at`(지금 주소)을 싣고 `{chats}`를 돌려받는다. background → content는 `chat-state {chats}`, `chat-delta {chatId, turnId, answer, phase}`, `chat-nudge`(핑을 보내 달라는 요청)
 
 **popup → content**
 - `open-chat` — '이 페이지에 질문하기'
@@ -209,7 +209,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - **숨김은 `pageButtonHidden` 하나이고 질문 버튼도 함께 따른다**: 아래로 스크롤하거나 `pageButtonIdleSec`(기본 3초, 0 = 안 숨김) 동안 가만히 있으면(`wakePageButton`의 타이머) 오른쪽으로 흐려진다. 위로 스크롤, 화면 톡 치기, 마우스를 오른쪽 아래로 가져가기(`onPagePointer`)로 다시 나온다
 
 - **터치는 `touchend`에서 직접 처리하고 `preventDefault`** — `click`만 쓰면 iOS가 두 번 톡 치기를 페이지 확대로 처리하고, 그 판정을 기다리느라 반응도 늦다. `touch-action: manipulation`으로는 안 막혔다(iOS 27.3 시뮬레이터)
-- 누른 직후(`pageButtonPending`)부터 테두리가 돈다 — 쉬던 background가 깨어나는 데 몇 초 걸려 눌렸는지 알 수 없었다. 응답이 없으면 10초 뒤 멈춘다
+- 누른 직후(`pageButtonPending`)부터 테두리가 돈다 — 쉬던 background가 깨어나는 데 몇 초 걸려 눌렸는지 알 수 없었다. 확장이 받았다고 답한 뒤에도 시작되지 않으면 10초 뒤 멈춘다
 - 버튼을 바꾸는 코드는 `renderPageButton()` 하나이고 `withoutObserving()` 안에서 돈다
 
 **알려주는 메시지는 모양이 하나다**(2026-12-25): `#lm-translate-notice`, `#lm-selection-toast`, 설정 화면의 `.save-toast` 모두 진한 검정·실패는 빨강(`#a81c1c`)·모서리 22px·14px 굵게·아래 가운데이고, 안내와 선택 번역 알림이 함께 뜨면 위아래로 쌓인다. 버튼(`번역 중… ×`, 사진 고르기, 질문 버튼)과 말풍선은 이 규칙에 들지 않는다.
@@ -244,6 +244,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
   - CSS 배경 이미지와 `<canvas>`는 대상이 아니다
 - 화면은 `#lm-chat`의 **closed Shadow DOM**(`CHAT_CSS`) — 사이트 CSS·스크립트와 서로 닿지 않는다. 입력 중인 키가 사이트 단축키나 우리 단축키를 건드리지 않게 `isChatHost`로 거른다. 창 윗부분을 아래로 끌어도 내려간다(`setupChatDrag`). 창은 애니메이션이 끝난 뒤에 숨긴다(`showChatPanel`, 시간은 `CHAT_CLOSE_MS`와 CSS가 같아야 함). 터치 기기에서는 입력칸을 직접 누를 때만 키보드를 띄우고(`focusChatInput`), 키보드가 뜬 채 닫으면 미끄러지지 않고 흐려진다(`still`) — 창과 키보드가 함께 움직이면 창이 튄다
 - 진실의 원천은 background의 `chats`이고 storage(`chats`, 본문은 `chatPage:<id>`)에도 적는다. 개인정보 보호 창의 대화는 저장하지 않는다. 최대 20개
+- **아이폰을 잠갔다 돌아오면 확장이 13~30초 동안 답하지 못한다**(iOS 27.3 시뮬레이터 실측, 2026-12-26). 새로 켜지느라 늦거나, 멈춘 채로 남아 Safari가 끝낼 때 빈 답이 온다. 그래서 질문·선택 번역·번역 시작은 `sendUntilAnswered`로 보내 빈 답이면 다시 보낸다. 두 번 받을 수 있으므로 질문은 `askId`로 구분한다. 1.5초가 넘으면 깨우는 중이라고 알리고, 대화가 있는 페이지는 돌아오는 순간 미리 깨운다
 - **답이 도는 중 background가 죽으면** 질문이 `waiting`으로 남고, 페이지가 보내는 다음 `chat-*` 메시지에서 다시 요청한다. 평소에는 background가 10초마다 `chat-nudge`를 보내고 페이지가 핑으로 답해 살려 둔다
 - **Safari를 껐다 켜면 탭 번호가 바뀐다**(iOS 27.3 시뮬레이터 실측). `storage.session`의 `chatRun`이 달라졌으면 옛 번호를 버리고(`releaseOldTabs`), 마지막 주소(`at`)가 같은 탭에 돌려준다(`claimChats`). 번호를 그대로 믿으면 대화를 잃거나 남의 탭에 붙는다. 주인을 못 찾은 대화는 7일 뒤 지운다
 - 전체 질문은 본문(`chatPageText`)을 시스템 프롬프트 맨 앞에 고정해 보내고(이어지는 질문에서 프롬프트 캐시 재사용), 선택 질문은 그 글과 앞뒤만 보낸다. 모델이 읽을 수 있는 양(`modelInfo` — LM Studio·vLLM·llama.cpp가 알려주는 필드가 각각 다르다)의 60%를 넘으면 앞부분만 보내고 몇 %를 읽었는지 알려준다
@@ -456,7 +457,7 @@ translationState = {
 
 ## 알려진 이슈 / 미해결
 
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 56개, `test/content-logic.test.js` 83개, `test/background-logic.test.js` 146개, `test/options-logic.test.js` 39개, 총 324개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 56개, `test/content-logic.test.js` 84개, `test/background-logic.test.js` 146개, `test/options-logic.test.js` 39개, 총 325개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**

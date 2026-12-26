@@ -1930,9 +1930,11 @@ async function handleChatMessage(message, tab) {
   const chat = chats[message.chatId];
   const mine = chat && chat.tabId === tab.id ? chat : null;
   if (message.action === 'chat-ask') {
+    const asked = tabChats(tab.id).find((c) => c.turns.some((t) => t.id === message.askId)); // 답을 못 받은 페이지가 다시 보냈다
+    if (asked) { runChat(chats[asked.id]); return { chatId: asked.id, chats: tabChats(tab.id) }; }
     const target = mine || createChat(message.page, tab, message.at);
     target.turns.push({
-      id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      id: message.askId,
       question: message.question, quote: message.quote || '', around: message.around || '', images: message.images || [], effort: message.effort || '',
       answer: '', state: 'waiting', phase: '', note: '', seen: false,
     });

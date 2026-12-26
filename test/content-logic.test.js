@@ -887,7 +887,7 @@ test('페이지 버튼: 누르면 할 일을 알려주고 그대로 한다', () 
   const tap = (running, translated, isTrusted = true, busyFor = null, pending = null) => {
     const did = [];
     const { tap: go } = new Function('did', `
-      let lastTapAt = 0, pageButtonPending = ${pending}; const cancelManual = () => did.push('cancel'); const setTimeout = () => 1, renderPageButton = () => {}, settlePageButton = () => {};
+      let lastTapAt = 0, pageButtonPending = ${pending}; const cancelManual = () => did.push('cancel'); const ANSWER_LIMIT_MS = 1, waitForStart = () => { pageButtonPending = 1; }, renderPageButton = () => {}, settlePageButton = () => {};
       const manualRunning = ${running};
       const hasTranslation = () => ${translated}, toggleView = () => did.push('toggle');
       const requestToggle = () => did.push('toggle-translate'), cancelAuto = () => did.push('cancel-auto');
@@ -912,19 +912,36 @@ test('페이지 버튼: 누르면 할 일을 알려주고 그대로 한다', () 
 test('번역 요청: 확장과 연결이 끊긴 페이지면 새로 고치라고 알린다', () => {
   const run = (reply) => {
     const did = [];
-    let onTimeout;
     const { requestToggle } = load(['requestToggle'], {
+      toggleRequest: 0, pageButtonPending: 1, waitForStart: (ms) => did.push(ms),
       settlePageButton: () => did.push('settle'), showPageNotice: (text) => did.push(text),
-      setTimeout: (fn) => { onTimeout = fn; return 1; }, clearTimeout: () => did.push('clear'),
-      sendToBackground: () => ({ then: (fn) => { if (reply !== 'never') fn(reply); } }),
+      sendUntilAnswered: (message, done) => done(reply),
     });
     requestToggle();
-    if (reply === 'never') onTimeout();
     return did.join('|');
   };
-  assert.strictEqual(run({ ok: true }), 'clear');
+  assert.strictEqual(run({ ok: true }), '10000');
   assert.ok(run(undefined).includes('새로 고쳐'));
-  assert.ok(run('never').includes('새로 고쳐'));
+});
+
+test('확장에 보내기: 멈춰 있던 확장이 빈 답을 주면 켜질 때까지 다시 보낸다', () => {
+  const run = (replies, { wanted = () => true, limit } = {}) => {
+    const timers = [], got = [];
+    let sent = 0;
+    const { sendUntilAnswered } = load(['sendUntilAnswered'], {
+      ANSWER_LIMIT_MS: 45000,
+      setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout: (id) => { timers[id - 1].off = true; },
+      sendToBackground: () => { const r = replies[sent++]; return { then: (fn) => { if (r !== 'never') fn(r); } }; },
+    });
+    sendUntilAnswered({}, (r) => got.push(r || 'none'), () => wanted(sent));
+    for (let i = 0; i < timers.length; i++) if (!timers[i].off && (limit || timers[i].ms < 45000)) timers[i].fn();
+    return sent + ':' + got.join();
+  };
+  assert.strictEqual(run(['a']), '1:a');
+  assert.strictEqual(run([undefined, 'b']), '2:b');
+  assert.strictEqual(run([undefined, undefined, undefined, 'x']), '3:none', '연결이 끊긴 페이지는 세 번에서 그친다');
+  assert.strictEqual(run(['never'], { limit: true }), '1:none', '답이 영영 안 와도 끝난다');
+  assert.strictEqual(run([undefined, 'b'], { wanted: (sent) => sent === 0 }), '1:', '그사이 취소했으면 다시 보내지 않는다');
 });
 
 test('번역 취소: background의 답을 기다리지 않고 바로 멈춘다', () => {
@@ -934,8 +951,8 @@ test('번역 취소: background의 답을 기다리지 않고 바로 멈춘다',
     hideProgressBar: () => did.push('bar'), settlePageButton: () => did.push('button'),
     unfinishedRoute: null, manualRoute: null, pageKey: () => '/a', history: { length: 1 },
     stopSessionKeepalive: () => did.push('ping'), showPageNotice: (text) => did.push(text),
-    onContinueTap: () => {}, setTimeout: () => 1, clearTimeout: () => {},
-    sendToBackground: (message) => { did.push(message.cancel); return { then() {} }; }, // 답이 안 온다
+    onContinueTap: () => {}, toggleRequest: 0,
+    sendUntilAnswered: (message) => did.push(message.cancel), // 답이 안 온다
   });
   cancelManual();
   assert.strictEqual(did.join(), 'auto,bar,button,ping,번역이 취소되었습니다.,true');
@@ -1538,7 +1555,8 @@ test('질문 창: 터치 기기에서는 키보드를 저절로 띄우지 않는
 test('sendQuestion: 보내면 붙인 사진을 떼고, 실패하면 그대로 둔다', () => {
   let message;
   // 바깥 변수(chatQuote)가 바뀌는지 봐야 해서 load 대신 직접 평가한다
-  const run = (reply) => new Function('sendToBackground', `
+  const run = (reply) => new Function('sendUntilAnswered', `
+    const setTimeout = () => 1, clearTimeout = () => {}, newRequestId = () => 'ask1';
     let chatSending = false, chatView = 'talk', chatCurrent = 'c', chatQuote = { images: [{ el: 1, image: 'a.png', text: '', around: '' }, { el: 2, image: 'b.png', text: '', around: '' }] };
     const chatUi = { input: { value: '' }, hint: {}, body: {} };
     const growChatInput = () => {}, applyChats = () => {}, isTouchDevice = () => false;
@@ -1546,8 +1564,9 @@ test('sendQuestion: 보내면 붙인 사진을 떼고, 실패하면 그대로 �
     ${extract('sendQuestion')}
     const currentChatEffort = () => 'high';
     sendQuestion('번역해줘');
-    return chatQuote;`)((m) => { message = m; return { then: (done) => done(reply) }; });
+    return chatQuote;`)((m, done) => { message = m; done(reply); });
   assert.strictEqual(run({ chatId: 'c', chats: [] }), null);
+  assert.strictEqual(message.askId, 'ask1', '다시 보내도 같은 질문임을 background가 알아본다');
   assert.strictEqual(JSON.stringify(message.images), '[{"image":"a.png","text":"","around":""},{"image":"b.png","text":"","around":""}]', '페이지 요소는 보내지 않는다');
   assert.strictEqual(run(undefined).images.length, 2);
 });
