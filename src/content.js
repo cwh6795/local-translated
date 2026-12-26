@@ -1723,6 +1723,8 @@ function fadeOut(el) {
   withoutObserving(() => el.classList.add('lm-leaving'));
   setTimeout(() => withoutObserving(() => el.remove()), FADE_OUT_MS);
 }
+let tapWakeTimer = null;
+let returnedAt = 0; // 뒤로 가기로 돌아온 시각
 let pageButtonHidden = false; // 아래로 스크롤하는 동안, 그리고 한동안 가만히 있으면 숨김. 질문 버튼도 함께 숨는다
 let pageButtonIdleTimer = null;
 let lastScrollY = 0;
@@ -1949,7 +1951,10 @@ function isPointingAtButtons() {
 function onPagePointer(event) {
   if (event.pointerType !== 'mouse') {
     // 바로 띄우면 이어서 오는 click이 방금 나타난 버튼에 떨어질 수 있다
-    if (event.type === 'pointerup') setTimeout(wakePageButton, 300);
+    if (event.type === 'pointerup') {
+      clearTimeout(tapWakeTimer);
+      tapWakeTimer = setTimeout(wakePageButton, 300);
+    }
   } else if (event.clientX > window.innerWidth - 160 && event.clientY > window.innerHeight - 200) wakePageButton();
 }
 
@@ -1962,6 +1967,7 @@ function onPageScroll() {
   lastScrollY = y;
   lastUserScrollAt = Date.now();
   const hidden = moved > 0 && y > 0;
+  if (!hidden && Date.now() - returnedAt < 1000) return; // Safari가 보던 자리로 되돌리는 스크롤
   if (!hidden) wakePageButton();
   const missing = !pageUi(PAGE_BUTTON_ID); // 사이트가 body를 갈아끼운 경우
   if (hidden === pageButtonHidden && !missing) return;
@@ -1973,9 +1979,40 @@ function setupPageButton() {
   lastScrollY = window.scrollY;
   window.addEventListener('scroll', onPageScroll, { passive: true });
   for (const type of ['pointermove', 'pointerup']) window.addEventListener(type, onPagePointer, { capture: true, passive: true });
+  window.addEventListener('pagehide', hideButtonsOnLeave);
+  window.addEventListener('pageshow', (e) => { if (e.persisted) returnedAt = Date.now(); });
+  const returned = isBackNavigation();
+  if (returned) returnedAt = Date.now();
+  pageButtonHidden = returned && pageButtonIdleSec() > 0;
   renderPageButton();
-  wakePageButton();
-  setTimeout(() => { renderPageButton(); wakePageButton(); }, 3500); // 글을 나중에 채우는 사이트
+  if (!pageButtonHidden) wakePageButton();
+  // 글을 나중에 채우는 사이트. 이미 보여준 버튼을 또 부르면 숨자마자 다시 나온다
+  setTimeout(() => {
+    const had = !!pageUi(PAGE_BUTTON_ID);
+    renderPageButton();
+    if (!had && !returned && pageUi(PAGE_BUTTON_ID)) wakePageButton();
+  }, 3500);
+}
+
+function isBackNavigation() {
+  const [entry] = performance.getEntriesByType('navigation');
+  return !!entry && entry.type === 'back_forward';
+}
+
+// 떠난 페이지는 멈춘 채 남아, 뒤로 가기로 돌아오면 남은 타이머와 움직임이 이어서 돈다.
+// 버튼이 나왔다 들어가 보이지 않게 미리 숨겨 둔다
+function hideButtonsOnLeave() {
+  clearTimeout(tapWakeTimer);
+  if (pageButtonIdleSec() === 0) return;
+  clearTimeout(pageButtonIdleTimer);
+  pageButtonHidden = true;
+  const buttons = [pageUi(PAGE_BUTTON_ID), chatUi && chatUi.launcher].filter(Boolean);
+  for (const el of buttons) el.style.transition = 'none';
+  renderPageButton();
+  for (const el of buttons) {
+    el.getBoundingClientRect(); // 움직임 없이 숨은 모습을 지금 확정한다
+    el.style.transition = '';
+  }
 }
 
 // 단축키·페이지 버튼으로 시작·취소한 번역의 안내 — 팝업이 닫혀 있어 보여줄 곳이 페이지뿐이다

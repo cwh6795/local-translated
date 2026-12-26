@@ -1086,13 +1086,13 @@ test('페이지 버튼: 손을 뗄 때 처리하고 기본 동작(두 번 톡 �
 });
 
 test('페이지 버튼: 아래로 내리면 숨고 올리면 나타난다', () => {
-  const env = { y: 0 };
+  const env = { y: 0, returnedAt: 0 };
   const step = new Function('env', `
     let lastScrollY = 0, pageButtonHidden = false; const PAGE_BUTTON_ID = 'x';
     const document = { documentElement: { scrollHeight: 2000 } }, pageUi = () => ({});
     const window = { innerHeight: 800, get scrollY() { return env.y; } };
     const renderPageButton = () => {}, wakePageButton = () => { pageButtonHidden = false; };
-    ${extract('onPageScroll')}
+    ${extract('onPageScroll').replace(/returnedAt/g, 'env.returnedAt')}
     return (y) => { env.y = y; onPageScroll(); return pageButtonHidden; };`)(env);
   assert.strictEqual(step(100), true);
   assert.strictEqual(step(96), true, '작은 흔들림은 무시');
@@ -1101,12 +1101,31 @@ test('페이지 버튼: 아래로 내리면 숨고 올리면 나타난다', () =
   step(1260);
   assert.strictEqual(step(1200), true, '바닥에서 튕겨 돌아오는 건 위로 스크롤이 아님');
   assert.strictEqual(step(0), false);
+  step(900);
+  env.returnedAt = Date.now();
+  assert.strictEqual(step(300), true, '뒤로 가기 직후 Safari가 되돌리는 스크롤');
+  env.returnedAt = 0;
+  assert.strictEqual(step(200), false);
+});
+
+test('페이지 버튼: 페이지를 떠날 때 움직임 없이 숨고 남은 타이머를 지운다', () => {
+  const run = (idleSec) => new Function('idleSec', `
+    const log = [], el = { style: { set transition(v) { log.push('t:' + v); } }, getBoundingClientRect() { log.push('flush'); } };
+    let pageButtonHidden = false, tapWakeTimer = 'tap', pageButtonIdleTimer = 'idle', chatUi = null;
+    const PAGE_BUTTON_ID = 'x', settings = { pageButtonIdleSec: idleSec }, pageUi = () => el;
+    const clearTimeout = (t) => log.push(t), renderPageButton = () => log.push('hidden:' + pageButtonHidden);
+    ${extract('pageButtonIdleSec')}
+    ${extract('hideButtonsOnLeave')}
+    hideButtonsOnLeave();
+    return log.join();`)(idleSec);
+  assert.strictEqual(run(3), 'tap,idle,t:none,hidden:true,flush,t:');
+  assert.strictEqual(run(0), 'tap', '숨기지 않는 설정');
 });
 
 test('페이지 버튼: 가만히 있으면 숨고, 구석에 마우스를 대거나 화면을 톡 치면 나타난다', () => {
   const env = { pending: null, hover: false, settings: { pageButtonIdleSec: 4 } };
   const ui = new Function('env', `
-    let pageButtonHidden = true, pageButtonIdleTimer = null, chatUi = null, idle = null;
+    let pageButtonHidden = true, pageButtonIdleTimer = null, tapWakeTimer = null, chatUi = null, idle = null;
     const settings = env.settings, PAGE_BUTTON_ID = 'x', window = { innerWidth: 1000, innerHeight: 800 };
     const pageUi = () => ({ matches: () => env.hover }), isTouchDevice = () => false, renderPageButton = () => {};
     const clearTimeout = () => { idle = null; };
