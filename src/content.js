@@ -49,7 +49,9 @@ let settings = {
   model: 'qwen3:8b',
   sourceLang: 'auto',
   highlightTranslated: false,
-  switchEffect: 'fade',
+  highlightColor: '#7f77dd',
+  highlightStrength: 'light',
+  switchEffect: 'wave',
   smoothHeight: true,
   progressStyle: 'bar',
   autoTranslate: true,
@@ -204,11 +206,11 @@ function setupSettingsSync() {
     if (!changes.settings) return;
     const wasAuto = settings.autoTranslate === true;
     const idleSec = settings.pageButtonIdleSec;
-    const wasTinted = settings.highlightTranslated === true;
+    const tintBefore = tintKey();
     settings = normalizeSettings({ ...settings, ...(changes.settings.newValue || {}) });
     renderProgress();
     renderPageButton();
-    if ((settings.highlightTranslated === true) !== wasTinted) retintTranslated();
+    if (tintKey() !== tintBefore) retintTranslated();
     if (settings.pageButtonIdleSec !== idleSec) wakePageButton(); // 바꾼 시간으로 다시 센다
     renderChatPresets();
     if (settings.imageButton === false) hideImageButton();
@@ -1192,12 +1194,38 @@ function tintTranslated(nodes) {
     if (!node.isConnected || !node.data.trim()) continue;
     const name = isLightColor(getComputedStyle(node.parentNode).color) ? 'lm-translated-dark' : 'lm-translated';
     if (!CSS.highlights.has(name)) {
+      applyTintColor();
       const highlight = new Highlight();
       highlight.priority = -1; // 선택 번역의 밑줄이 위에 온다
       CSS.highlights.set(name, highlight);
     }
     // 살아 있는 Range는 수천 개가 쌓이면 페이지가 바뀔 때마다 느려진다
     CSS.highlights.get(name).add(new StaticRange({ startContainer: node, startOffset: 0, endContainer: node, endOffset: node.length }));
+  }
+}
+
+// options.js에 같은 함수가 중복 존재 (모듈 시스템 없음)
+function highlightTint(color, strength, dark) {
+  const [, hex] = /^#([0-9a-f]{6})$/i.exec(color) || ['', '7f77dd'];
+  const [r, g, b] = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16));
+  const alpha = { medium: [0.2, 0.28], strong: [0.35, 0.45] }[strength] || [0.1, 0.16];
+  return `rgba(${r}, ${g}, ${b}, ${alpha[dark ? 1 : 0]})`;
+}
+
+function tintKey() {
+  return [settings.highlightTranslated === true, settings.highlightColor, settings.highlightStrength].join();
+}
+
+// ::highlight()는 요소의 스타일로 색을 줄 수 없어 스타일시트를 붙인다. <style>과 달리 페이지의 CSP에 막히지 않는다
+let tintSheet = null;
+function applyTintColor() {
+  const rule = (name, dark) => `::highlight(${name}) { background-color: ${highlightTint(settings.highlightColor, settings.highlightStrength, dark)}; }`;
+  try {
+    if (!tintSheet) tintSheet = new CSSStyleSheet();
+    tintSheet.replaceSync(rule('lm-translated', false) + rule('lm-translated-dark', true));
+    if (!Array.from(document.adoptedStyleSheets).includes(tintSheet)) document.adoptedStyleSheets = [...document.adoptedStyleSheets, tintSheet];
+  } catch (err) {
+    console.warn(`[LM Translate] 배경색을 바꾸지 못해 기본색으로 보여줍니다: ${err.message}`);
   }
 }
 

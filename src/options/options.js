@@ -26,7 +26,9 @@ const DEFAULT_SETTINGS = {
   contextEnabled: true,
   maxConcurrentRequests: 1,
   highlightTranslated: false,
-  switchEffect: 'fade',
+  highlightColor: '#7f77dd',
+  highlightStrength: 'light',
+  switchEffect: 'wave',
   smoothHeight: true,
   progressStyle: 'bar',
   saveTranslations: true,
@@ -67,6 +69,8 @@ const FIELDS = [
   { id: 'filterEnabled', kind: 'bool' },
   { id: 'contextEnabled', kind: 'bool' },
   { id: 'highlightTranslated', kind: 'bool' },
+  { id: 'highlightColor', kind: 'select' },
+  { id: 'highlightStrength', kind: 'select' },
   { id: 'switchEffect', kind: 'select' },
   { id: 'smoothHeight', kind: 'bool' },
   { id: 'progressStyle', kind: 'select' },
@@ -105,6 +109,7 @@ init();
 function init() {
   setupNavigation();
   setupFieldListeners();
+  setupHighlightSample();
   setupShortcutFields();
   setupTokenReveal();
   setupServerControls();
@@ -221,6 +226,26 @@ function applySettingsToForm(s, skipActive) {
     if (skipActive && el === document.activeElement) continue;
     writeFieldValue(field, el, s[field.id]);
   }
+  renderHighlightSample();
+}
+
+// content.js에 같은 함수가 중복 존재 (모듈 시스템 없음)
+function highlightTint(color, strength, dark) {
+  const [, hex] = /^#([0-9a-f]{6})$/i.exec(color) || ['', '7f77dd'];
+  const [r, g, b] = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16));
+  const alpha = { medium: [0.2, 0.28], strong: [0.35, 0.45] }[strength] || [0.1, 0.16];
+  return `rgba(${r}, ${g}, ${b}, ${alpha[dark ? 1 : 0]})`;
+}
+
+// 고르는 동안에도 바로 보여준다
+function setupHighlightSample() {
+  for (const id of ['highlightColor', 'highlightStrength']) $(`#${id}`).addEventListener('input', renderHighlightSample);
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', renderHighlightSample);
+}
+
+function renderHighlightSample() {
+  const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+  $('#highlightSample').style.backgroundColor = highlightTint($('#highlightColor').value, $('#highlightStrength').value, dark);
 }
 
 function setupFieldListeners() {

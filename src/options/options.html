@@ -260,14 +260,31 @@
             </div>
             <input type="checkbox" role="switch" class="switch" id="highlightTranslated">
           </div>
+          <div class="row highlight-row">
+            <div class="name">
+              <label for="highlightColor">배경색</label>
+              <p class="desc"><span id="highlightSample">번역한 글이 이렇게 보입니다.</span></p>
+            </div>
+            <input type="color" id="highlightColor">
+          </div>
+          <div class="row highlight-row">
+            <div class="name">
+              <label for="highlightStrength">배경 진하기</label>
+            </div>
+            <select id="highlightStrength">
+            <option value="light">옅게</option>
+            <option value="medium">보통</option>
+            <option value="strong">진하게</option>
+          </select>
+          </div>
           <div class="row">
             <div class="name">
               <label for="switchEffect">전환 효과</label>
               <p class="desc">원문과 번역을 오갈 때 바뀌는 모습입니다.</p>
             </div>
             <select id="switchEffect">
-            <option value="fade">겹쳐서 바뀌기</option>
             <option value="wave">위에서부터 차례로</option>
+            <option value="fade">겹쳐서 바뀌기</option>
             <option value="none">효과 없음</option>
           </select>
           </div>

@@ -390,7 +390,7 @@ test('번역한 글 표시: 번역한 글만 칠하고, 원문을 보거나 끄�
   env.originalMap.set('a', { node: legacy }).set('b', { node: untouched });
   const paint = (showingOriginal) => {
     load(['retintTranslated', 'tintTranslated', 'isLightColor'], {
-      ...env, showingOriginal, CSS: { highlights: env.highlights }, canUnderline: () => true, getComputedStyle: (el) => el,
+      ...env, showingOriginal, CSS: { highlights: env.highlights }, canUnderline: () => true, applyTintColor() {}, getComputedStyle: (el) => el,
     }).retintTranslated();
     return Array.from(env.highlights, ([name, h]) => name + ':' + h.nodes.map((n) => n.data).join()).join(' ');
   };
@@ -781,7 +781,7 @@ test('자동 번역: 번역해 둔 페이지에서 설정을 켜면 바로 시�
     const noop = () => {};
     const { setupSettingsSync } = load(['setupSettingsSync'], {
       chrome: { storage: { onChanged: { addListener: (f) => { onChanged = f; } } } },
-      chatUi: null, settings: { autoTranslate: before }, normalizeSettings: (s) => s, manualRunning, hasTranslation: () => translated,
+      chatUi: null, settings: { autoTranslate: before }, tintKey: () => '', normalizeSettings: (s) => s, manualRunning, hasTranslation: () => translated,
       renderProgress: noop, renderPageButton: noop, renderChatPresets: noop, hideImageButton: noop, renderAutoProgress: noop,
       closeSelectionTranslate: noop, startAuto: () => did.push('start'), stopAuto: () => did.push('stop'),
     });

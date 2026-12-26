@@ -379,6 +379,26 @@ svg {
   cursor: pointer;
 }
 
+.row input[type="color"] {
+  flex-shrink: 0;
+  width: 44px;
+  height: 28px;
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+#highlightSample {
+  padding: 1px 3px;
+  color: var(--fg);
+}
+
+/* '번역한 글 표시'를 켰을 때만 */
+.group:has(#highlightTranslated:not(:checked)) .highlight-row {
+  display: none;
+}
+
 .switch {
   -webkit-appearance: none;
   appearance: none;

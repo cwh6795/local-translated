@@ -31,7 +31,9 @@ const DEFAULT_SETTINGS = {
   apiTimeout: 0,             // 0 = auto-calculate
   reasoningEffort: 'none',   // 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   highlightTranslated: false, // 번역한 글에 옅은 배경 (content script가 소비)
-  switchEffect: 'fade',      // 'fade' | 'wave' | 'none' — 원문 ↔ 번역 전환 (content script가 소비)
+  highlightColor: '#7f77dd',
+  highlightStrength: 'light', // 'light' | 'medium' | 'strong'
+  switchEffect: 'wave',      // 'fade' | 'wave' | 'none' — 원문 ↔ 번역 전환 (content script가 소비)
   smoothHeight: true,        // 글 길이가 달라질 때 높이를 서서히 (content script가 소비)
   progressStyle: 'bar',      // 'bar' | 'none' — 페이지 하단 진행 막대 (content script가 소비)
   saveTranslations: true,    // 번역을 저장해 두고 같은 글에 다시 쓴다 (options에서 편집)

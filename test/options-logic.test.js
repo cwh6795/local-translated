@@ -306,6 +306,13 @@ test('팝업의 설정 버튼은 tabs.create + getURL로 연다 (openOptionsPage
     'openOptionsPage 호출부가 남아있으면 안 됨 (주석 언급은 무관)');
 });
 
+test('배경색: 설정 화면의 견본과 페이지가 같은 색을 쓰고, 이상한 값은 기본색으로', () => {
+  const [a, b] = [optionsSrc, contentSrc].map((src) => loadFrom(src, ['highlightTint']).highlightTint);
+  for (const args of [['#ffcc00', 'strong', false], ['#7f77dd', 'light', true], ['red;}', 'x', false]]) assert.strictEqual(a(...args), b(...args));
+  assert.strictEqual(a('#ffcc00', 'medium', false), 'rgba(255, 204, 0, 0.2)');
+  assert.strictEqual(a('red;}', 'x', false), 'rgba(127, 119, 221, 0.1)');
+});
+
 test('팝업: 창을 넘치면 덜 급한 줄부터 접고, 자리가 나면 편다', () => {
   const on = new Set();
   const heights = { tight: 25, 'fold-run': 76, 'fold-effort': 34 };
