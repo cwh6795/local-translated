@@ -208,7 +208,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 - **숨김은 `pageButtonHidden` 하나이고 질문 버튼도 함께 따른다**: 아래로 스크롤하거나 `pageButtonIdleSec`(기본 3초, 0 = 안 숨김) 동안 가만히 있으면(`wakePageButton`의 타이머) 오른쪽으로 흐려진다. 위로 스크롤, 화면 톡 치기, 마우스를 오른쪽 아래로 가져가기(`onPagePointer`)로 다시 나온다. 질문 창이 열려 있는 동안에는 이 설정과 상관없이 둘 다 숨긴다
 
-- **뒤로 가기로 돌아온 페이지에서는 버튼을 숨긴 채 둔다**(2026-12-26, 나왔다 들어가는 것이 거슬린다는 요청). 떠난 페이지는 멈춘 채 남아 돌아오면 남은 타이머가 이어서 돌므로 `pagehide`에서 타이머를 지우고 움직임 없이 숨긴다(`hideButtonsOnLeave`). 새로 읽어 온 경우는 `isBackNavigation`으로 안다
+- **뒤로 가기로 돌아온 페이지에서는 버튼을 숨긴 채 둔다**(2026-12-26, 나왔다 들어가는 것이 거슬린다는 요청). 떠난 페이지는 멈춘 채 남아 돌아오면 남은 타이머가 이어서 돌므로 `pagehide`에서 타이머를 지우고 움직임 없이 숨긴다(`hideButtonsOnLeave`). 새로 읽어 온 경우는 `isBackNavigation`으로 안다. Reddit처럼 화면만 바꾸는 사이트는 `pagehide` 없이 `popstate`만 온다. 돌아온 뒤 사용자가 만지기 전(`returnedAt`)의 위로 스크롤은 사이트가 자리를 되돌리는 것이라 무시하고, 밀어서 뒤로 가는 손짓도 `pointerup`으로 끝나므로 톡 치기는 움직인 거리로 가린다
 - **터치는 `touchend`에서 직접 처리하고 `preventDefault`** — `click`만 쓰면 iOS가 두 번 톡 치기를 페이지 확대로 처리하고, 그 판정을 기다리느라 반응도 늦다. `touch-action: manipulation`으로는 안 막혔다(iOS 27.3 시뮬레이터)
 - 누른 직후(`pageButtonPending`)부터 테두리가 돈다 — 쉬던 background가 깨어나는 데 몇 초 걸려 눌렸는지 알 수 없었다. 확장이 받았다고 답한 뒤에도 시작되지 않으면 10초 뒤 멈춘다
 - 버튼을 바꾸는 코드는 `renderPageButton()` 하나이고 `withoutObserving()` 안에서 돈다

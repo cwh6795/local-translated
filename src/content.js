@@ -1724,7 +1724,8 @@ function fadeOut(el) {
   setTimeout(() => withoutObserving(() => el.remove()), FADE_OUT_MS);
 }
 let tapWakeTimer = null;
-let returnedAt = 0; // 뒤로 가기로 돌아온 시각
+let returnedAt = 0; // 뒤로 가기로 돌아온 시각. 그 뒤로 사용자가 만지면 0
+let pressedAt = null; // 손가락이 닿은 자리
 let pageButtonHidden = false; // 아래로 스크롤하는 동안, 그리고 한동안 가만히 있으면 숨김. 질문 버튼도 함께 숨는다
 let pageButtonIdleTimer = null;
 let lastScrollY = 0;
@@ -1947,11 +1948,18 @@ function isPointingAtButtons() {
   return [pageUi(PAGE_BUTTON_ID), chatUi && chatUi.launcher].some((el) => el && el.matches(':hover'));
 }
 
+function onPageTouched(event) {
+  if (event.type === 'pointerdown') pressedAt = { x: event.clientX, y: event.clientY };
+  // 트랙패드로 밀어서 돌아온 직후에는 남은 관성이 wheel로 온다
+  if (event.type !== 'wheel' || Date.now() - returnedAt > 1000) returnedAt = 0;
+}
+
 // 숨은 버튼을 다시 부르기 — 마우스는 구석으로 가져갈 때, 터치는 톡 칠 때(스크롤은 pointerup 대신 pointercancel이 온다)
 function onPagePointer(event) {
   if (event.pointerType !== 'mouse') {
     // 바로 띄우면 이어서 오는 click이 방금 나타난 버튼에 떨어질 수 있다
-    if (event.type === 'pointerup') {
+    // 밀어서 뒤로 가는 손짓도 pointerup으로 끝난다
+    if (event.type === 'pointerup' && pressedAt && Math.hypot(event.clientX - pressedAt.x, event.clientY - pressedAt.y) < 10) {
       clearTimeout(tapWakeTimer);
       tapWakeTimer = setTimeout(wakePageButton, 300);
     }
@@ -1967,7 +1975,7 @@ function onPageScroll() {
   lastScrollY = y;
   lastUserScrollAt = Date.now();
   const hidden = moved > 0 && y > 0;
-  if (!hidden && Date.now() - returnedAt < 1000) return; // Safari가 보던 자리로 되돌리는 스크롤
+  if (!hidden && returnedAt) return; // Safari나 사이트가 보던 자리로 되돌리는 스크롤
   if (!hidden) wakePageButton();
   const missing = !pageUi(PAGE_BUTTON_ID); // 사이트가 body를 갈아끼운 경우
   if (hidden === pageButtonHidden && !missing) return;
@@ -1981,6 +1989,9 @@ function setupPageButton() {
   for (const type of ['pointermove', 'pointerup']) window.addEventListener(type, onPagePointer, { capture: true, passive: true });
   window.addEventListener('pagehide', hideButtonsOnLeave);
   window.addEventListener('pageshow', (e) => { if (e.persisted) returnedAt = Date.now(); });
+  // 새로 열지 않고 화면만 바꾸는 사이트에서는 pagehide 없이 이것만 온다
+  window.addEventListener('popstate', () => { returnedAt = Date.now(); hideButtonsOnLeave(); });
+  for (const type of ['pointerdown', 'wheel', 'keydown']) window.addEventListener(type, onPageTouched, { capture: true, passive: true });
   const returned = isBackNavigation();
   if (returned) returnedAt = Date.now();
   pageButtonHidden = returned && pageButtonIdleSec() > 0;

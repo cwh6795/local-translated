@@ -1141,8 +1141,10 @@ test('페이지 버튼: 아래로 내리면 숨고 올리면 나타난다', () =
   assert.strictEqual(step(1200), true, '바닥에서 튕겨 돌아오는 건 위로 스크롤이 아님');
   assert.strictEqual(step(0), false);
   step(900);
-  env.returnedAt = Date.now();
-  assert.strictEqual(step(300), true, '뒤로 가기 직후 Safari가 되돌리는 스크롤');
+  env.returnedAt = Date.now() - 5000;
+  assert.strictEqual(step(300), true, '돌아온 뒤 만지기 전에는 늦게 되돌리는 스크롤도 무시');
+  assert.strictEqual(step(0), true, '화면만 바꾸는 사이트가 맨 위로 옮기는 것도');
+  step(900);
   env.returnedAt = 0;
   assert.strictEqual(step(200), false);
 });
@@ -1164,13 +1166,14 @@ test('페이지 버튼: 페이지를 떠날 때 움직임 없이 숨고 남은 �
 test('페이지 버튼: 가만히 있으면 숨고, 구석에 마우스를 대거나 화면을 톡 치면 나타난다', () => {
   const env = { pending: null, hover: false, settings: { pageButtonIdleSec: 4 } };
   const ui = new Function('env', `
-    let pageButtonHidden = true, pageButtonIdleTimer = null, tapWakeTimer = null, chatUi = null, idle = null;
+    let pageButtonHidden = true, pageButtonIdleTimer = null, tapWakeTimer = null, chatUi = null, idle = null, pressedAt = null, returnedAt = 0;
     const settings = env.settings, PAGE_BUTTON_ID = 'x', window = { innerWidth: 1000, innerHeight: 800 };
     const pageUi = () => ({ matches: () => env.hover }), isTouchDevice = () => false, renderPageButton = () => {};
     const clearTimeout = () => { idle = null; };
     const setTimeout = (fn, ms) => { if (ms === 4000) idle = fn; else fn(); return 1; };
-    ${['pageButtonIdleSec', 'wakePageButton', 'isPointingAtButtons', 'onPagePointer'].map(extract).join('\n').replace(/pageButtonPending/g, 'env.pending')}
-    return { pointer: (e) => { onPagePointer(e); return pageButtonHidden; }, wait: () => { if (idle) idle(); return pageButtonHidden; } };`)(env);
+    ${['pageButtonIdleSec', 'wakePageButton', 'isPointingAtButtons', 'onPageTouched', 'onPagePointer'].map(extract).join('\n').replace(/pageButtonPending/g, 'env.pending')}
+    return { press: (clientX, clientY) => onPageTouched({ type: 'pointerdown', clientX, clientY }), touched: (type, ago) => { returnedAt = Date.now() - ago; onPageTouched({ type }); return returnedAt === 0; },
+      pointer: (e) => { onPagePointer(e); return pageButtonHidden; }, wait: () => { if (idle) idle(); return pageButtonHidden; } };`)(env);
   assert.strictEqual(ui.pointer({ type: 'pointermove', pointerType: 'mouse', clientX: 300, clientY: 700 }), true, '본문 위에서는 그대로');
   assert.strictEqual(ui.pointer({ type: 'pointermove', pointerType: 'mouse', clientX: 950, clientY: 700 }), false);
   env.hover = true;
@@ -1181,7 +1184,11 @@ test('페이지 버튼: 가만히 있으면 숨고, 구석에 마우스를 대�
   env.pending = null;
   assert.strictEqual(ui.wait(), true);
   assert.strictEqual(ui.pointer({ type: 'pointermove', pointerType: 'touch', clientX: 950, clientY: 700 }), true);
+  ui.press(1, 100);
+  assert.strictEqual(ui.pointer({ type: 'pointerup', pointerType: 'touch', clientX: 600, clientY: 100 }), true, '밀어서 뒤로 가기');
+  ui.press(98, 101);
   assert.strictEqual(ui.pointer({ type: 'pointerup', pointerType: 'touch', clientX: 100, clientY: 100 }), false);
+  assert.ok(ui.touched('keydown', 100) && ui.touched('wheel', 1500) && !ui.touched('wheel', 100), '돌아온 직후의 wheel은 밀던 관성');
   env.settings.pageButtonIdleSec = 0;
   ui.pointer({ type: 'pointermove', pointerType: 'mouse', clientX: 950, clientY: 700 });
   assert.strictEqual(ui.wait(), false, '0이면 숨기지 않는다');
