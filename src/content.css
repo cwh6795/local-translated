@@ -503,6 +503,15 @@ body:has(> #lm-selection-toast) > #lm-translate-notice {
   background: #1c1c22;
 }
 
+/* 번역한 글 표시(settings.highlightTranslated). 어두운 화면 쪽은 밝은 글자에 쓴다 */
+::highlight(lm-translated) {
+  background-color: rgba(127, 119, 221, 0.1);
+}
+
+::highlight(lm-translated-dark) {
+  background-color: rgba(150, 143, 240, 0.15);
+}
+
 ::highlight(lm-selection) {
   background-color: rgba(99, 88, 238, 0.12);
   text-decoration: underline 2px rgba(99, 88, 238, 0.75);

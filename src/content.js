@@ -42,12 +42,13 @@ const INLINE_TAGS = new Set([
 // ── 상태 ─────────────────────────────────────────────────
 
 // content script가 실제로 소비하는 설정은 maxSegmentChars(getMaxSegmentChars),
-// progressStyle(ensureProgressIndicator), autoTranslate(startAuto), shortcut*(onShortcutKey),
+// highlightTranslated(tintTranslated), progressStyle(ensureProgressIndicator), autoTranslate(startAuto), shortcut*(onShortcutKey),
 // pageButton(renderPageButton)뿐. 나머지 키는 storage에서 그대로 들어와 보관만 됨
 let settings = {
   serverUrl: 'http://localhost:1234',
   model: 'qwen3:8b',
   sourceLang: 'auto',
+  highlightTranslated: false,
   progressStyle: 'bar',
   autoTranslate: true,
   shortcutTranslate: 'Alt+KeyA',
@@ -201,9 +202,11 @@ function setupSettingsSync() {
     if (!changes.settings) return;
     const wasAuto = settings.autoTranslate === true;
     const idleSec = settings.pageButtonIdleSec;
+    const wasTinted = settings.highlightTranslated === true;
     settings = normalizeSettings({ ...settings, ...(changes.settings.newValue || {}) });
     renderProgress();
     renderPageButton();
+    if ((settings.highlightTranslated === true) !== wasTinted) retintTranslated();
     if (settings.pageButtonIdleSec !== idleSec) wakePageButton(); // 바꾼 시간으로 다시 센다
     renderChatPresets();
     if (settings.imageButton === false) hideImageButton();
@@ -631,11 +634,16 @@ function injectUnit(unit, translated, plain) {
     children: Array.prototype.slice.call(host.childNodes),
   }));
   const originalNext = nodes.map((n) => n.nextSibling);
-  const inserted = buildNodesFromTree(newTreeChildren, unit.markers, places, (t) => document.createTextNode(t));
+  const texts = []; // 코드·그림처럼 그대로 둔 것은 빼고 실제로 번역한 글만
+  const inserted = buildNodesFromTree(newTreeChildren, unit.markers, places, (t) => {
+    const node = document.createTextNode(t);
+    texts.push(node);
+    return node;
+  });
   for (const n of nodes) if (n.parentNode === parent) parent.removeChild(n);
   for (const n of inserted) parent.insertBefore(n, anchor);
   for (const n of inserted) markTranslated(n);
-  unit.record = { parent, originalNodes: nodes, originalNext, insertedNodes: inserted, snapshots, unit };
+  unit.record = { parent, originalNodes: nodes, originalNext, insertedNodes: inserted, snapshots, unit, texts };
   unitUndoRecords.push(unit.record);
   return 'ok';
 }
@@ -1173,9 +1181,42 @@ function viewState() {
   return { hasTranslation: hasTranslation(), showingOriginal };
 }
 
+// ── 번역한 글 표시 (settings.highlightTranslated) ──
+// 옅은 배경. 페이지의 요소나 스타일을 바꾸지 않도록 CSS Highlight로 칠하고, 밝은 글자 위에는 더 진한 쪽을 쓴다
+
+function tintTranslated(nodes) {
+  if (settings.highlightTranslated !== true || showingOriginal || !canUnderline()) return;
+  for (const node of nodes) {
+    if (!node.isConnected || !node.data.trim()) continue;
+    const name = isLightColor(getComputedStyle(node.parentNode).color) ? 'lm-translated-dark' : 'lm-translated';
+    if (!CSS.highlights.has(name)) {
+      const highlight = new Highlight();
+      highlight.priority = -1; // 선택 번역의 밑줄이 위에 온다
+      CSS.highlights.set(name, highlight);
+    }
+    // 살아 있는 Range는 수천 개가 쌓이면 페이지가 바뀔 때마다 느려진다
+    CSS.highlights.get(name).add(new StaticRange({ startContainer: node, startOffset: 0, endContainer: node, endOffset: node.length }));
+  }
+}
+
+function isLightColor(color) {
+  const [r, g, b] = (color.match(/^rgba?\(([^)]*)/) || ['', ''])[1].split(/[ ,/]+/).map(Number);
+  return r * 0.299 + g * 0.587 + b * 0.114 > 140;
+}
+
+function retintTranslated() {
+  if (!canUnderline()) return;
+  CSS.highlights.delete('lm-translated');
+  CSS.highlights.delete('lm-translated-dark');
+  if (settings.highlightTranslated !== true || showingOriginal) return;
+  for (const r of unitUndoRecords) tintTranslated(r.texts);
+  tintTranslated(Array.from(originalMap.values(), (entry) => entry.node).filter((node) => translatedNodes.has(node)));
+}
+
 function toggleView() {
   if (manualRunning || !hasTranslation()) return;
   keepScrollPosition(showingOriginal ? showTranslation : showOriginal);
+  retintTranslated();
   if (!showingOriginal) {
     if (!continueManual()) resumeAuto(); // 자동 번역을 껐더라도 번역을 다시 보면 켜진다
   }
@@ -4092,7 +4133,7 @@ function setupMessageHandler() {
           if (status === 'ok') {
             const record = unitUndoRecords[unitUndoRecords.length - 1];
             if (showingOriginal) hideUnitRecord(record);
-            else fadeInUnit(record);
+            else { fadeInUnit(record); tintTranslated(record.texts); }
           }
           return { id, status };
         })); });
@@ -4130,6 +4171,7 @@ function setupMessageHandler() {
           injectTranslations(message.translations);
           if (showingOriginal) hideNodeTranslations();
         });
+        retintTranslated();
         hideProgressBar();
         sendResponse({ ok: true });
         return false;
@@ -4142,7 +4184,7 @@ function setupMessageHandler() {
 
       case 'showProgress':
         stopAuto('restart'); // 수동 번역이 페이지 전체를 다룬다. 끝나면 auto-arm으로 다시 켜진다
-        showTranslation(); // 원문을 보던 중이면 — 이미 번역한 글을 또 추출하지 않도록
+        if (showingOriginal) { showTranslation(); retintTranslated(); } // 원문을 보던 중이면 — 이미 번역한 글을 또 추출하지 않도록
         manualRunning = true;
         unfinishedRoute = null;
         manualRoute = { key: pageKey(), historyLength: history.length };

@@ -375,6 +375,32 @@ test('extractTextNodes 필터가 isAlreadyTranslated를 사용하고 죽은 data
     '텍스트 노드에는 dataset이 없어 항상 통과되던 죽은 체크가 제거돼야 함');
 });
 
+test('번역한 글 표시: 번역한 글만 칠하고, 원문을 보거나 끄면 지운다', () => {
+  const env = {
+    settings: { highlightTranslated: true }, highlights: new Map(), translatedNodes: new Set(),
+    unitUndoRecords: [], originalMap: new Map(),
+    Highlight: class { constructor() { this.nodes = []; } add(r) { this.nodes.push(r.startContainer); } },
+    StaticRange: class { constructor(o) { Object.assign(this, o); } },
+  };
+  const node = (data, color = 'rgb(20, 20, 20)', isConnected = true) => ({ data, length: data.length, isConnected, parentNode: { color } });
+  const plain = node('번역'), dark = node('어두운 화면', 'rgba(230, 230, 240, 0.9)');
+  env.unitUndoRecords.push({ texts: [plain, node(' '), node('떨어진 글', undefined, false)] }, { texts: [dark] });
+  const legacy = node('노드별'), untouched = node('원문');
+  env.translatedNodes.add(legacy);
+  env.originalMap.set('a', { node: legacy }).set('b', { node: untouched });
+  const paint = (showingOriginal) => {
+    load(['retintTranslated', 'tintTranslated', 'isLightColor'], {
+      ...env, showingOriginal, CSS: { highlights: env.highlights }, canUnderline: () => true, getComputedStyle: (el) => el,
+    }).retintTranslated();
+    return Array.from(env.highlights, ([name, h]) => name + ':' + h.nodes.map((n) => n.data).join()).join(' ');
+  };
+  assert.strictEqual(paint(false), 'lm-translated:번역,노드별 lm-translated-dark:어두운 화면');
+  assert.strictEqual(paint(true), '');
+  paint(false);
+  env.settings.highlightTranslated = false;
+  assert.strictEqual(paint(false), '');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 // ── keepalive 동기 코어 (iOS 이식 1단계) ────────────────
@@ -794,7 +820,7 @@ test('자동 번역: 꺼도 번역을 다시 보면 켜지고, 기다리던 글�
       const continueManual = () => false;
       const { unitMap, settings } = env, AUTO_ACTIVITY_EVENTS = [], AUTO = { NAV_CLICK_MS: 2000 }, history = { length: 1 };
       const document = { removeEventListener() {} }, noop = () => {}, clearTimeout = noop, clearInterval = noop, renderAutoProgress = noop, renderPageButton = noop,
-        reportAutoState = noop, scheduleAutoFlush = noop, fadeOut = noop, pageUi = noop, pageKey = () => route, hasTranslation = () => true;
+        reportAutoState = noop, retintTranslated = noop, scheduleAutoFlush = noop, fadeOut = noop, pageUi = noop, pageKey = () => route, hasTranslation = () => true;
       const showOriginal = () => { showingOriginal = true; }, showTranslation = () => { showingOriginal = false; }, keepScrollPosition = (fn) => fn();
       const startAuto = () => { env.started++; auto = {}; };
       ${['stopAuto', 'isRouteChange', 'canResumeAuto', 'resumeAuto', 'toggleView'].map(extract).join('\n')}
@@ -965,7 +991,7 @@ test('취소한 번역: 번역을 다시 볼 때 남은 글이 있으면 이어�
       let manualRunning = true, showingOriginal = false, unfinishedRoute = null, manualRoute = null, key = '/a';
       const { unitMap } = env, AUTO = { NAV_CLICK_MS: 2000 }, history = { length: 1 }, noop = () => {};
       const stopAuto = noop, hideProgressBar = noop, settlePageButton = noop, stopSessionKeepalive = noop, renderPageButton = noop;
-      const fadeOut = noop, pageUi = noop, pageButtonPending = null;
+      const fadeOut = noop, pageUi = noop, pageButtonPending = null, retintTranslated = noop;
       const withoutObserving = (fn) => fn(), keepScrollPosition = (fn) => fn(), hasTranslation = () => true, pageKey = () => key;
       const showOriginal = () => { showingOriginal = true; }, showTranslation = () => { showingOriginal = false; };
       const resumeAuto = () => env.did.push('auto'), startManual = () => env.did.push('start'), startAuto = () => env.did.push('arm');
