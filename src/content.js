@@ -1267,7 +1267,7 @@ function toggleView(done) {
 
 // ── 문단 하나만 원문 보기 ────────────────────────────────
 //
-// 번역된 문단을 ⌥+클릭하면(터치 기기는 글을 선택하고 '원문') 그 문단만 원문으로 바꾼다. 원문을 보는 동안에만
+// 번역된 문단을 ⌥+클릭하면(터치 기기는 글을 선택하고 '문단 원문') 그 문단만 원문으로 바꾼다. 원문을 보는 동안에만
 // 문단 끝에 '번역으로 · 다시 번역'이 붙는다. 기록은 페이지 전체의 원문 ↔ 번역 전환과 같은 것을 쓴다.
 // 원문 노드를 translatedNodes에 넣어 두지 않으면(marks) 자동 번역이 새로 나타난 글로 보고 번역한다.
 
@@ -1289,30 +1289,69 @@ function setupParagraphs() {
   }, true);
 }
 
-// 이 글이 속한 번역된 문단. point를 주면 실제로 그 문단의 글 위여야 한다 — 큰 상자의 빈 곳을 누른 것일 수 있다
+// 누른 글이 속한 번역된 문단. 실제로 그 문단의 글 위여야 한다 — 큰 상자의 빈 곳을 누른 것일 수 있다
 function translatedBlockAt(node, point) {
   if (showingOriginal) return null;
   const shown = unitUndoRecords.filter((r) => !r.translated && r.insertedNodes.some((n) => n.isConnected));
-  for (let el = node.nodeType === 1 ? node : node.parentElement; el; el = el.parentElement) {
+  for (let el = node; el; el = el.parentElement) {
     const mine = shown.filter((r) => r.unit.block === el);
-    if (mine.length > 0) return !point || mine.some((r) => isInRecord(r, point)) ? el : null;
+    if (mine.length > 0) return mine.some((r) => isInRecord(r, point)) ? el : null;
   }
   return null;
 }
 
-function isInRecord({ insertedNodes }, { clientX, clientY }) {
+function isInRecord(record, { clientX, clientY }) {
+  const box = recordBox(record);
+  return clientX >= box.left && clientX <= box.right && clientY >= box.top && clientY <= box.bottom;
+}
+
+function recordBox({ insertedNodes }) {
   const nodes = insertedNodes.filter((n) => n.isConnected);
   const range = document.createRange();
   range.setStartBefore(nodes[0]);
   range.setEndAfter(nodes[nodes.length - 1]);
-  const box = range.getBoundingClientRect();
-  return clientX >= box.left && clientX <= box.right && clientY >= box.top && clientY <= box.bottom;
+  return range.getBoundingClientRect();
 }
 
-function openSelectedParagraph(block) {
+// 선택이 걸친 번역된 문단들
+function translatedBlocksIn(range) {
+  if (showingOriginal) return [];
+  const blocks = new Set();
+  for (const r of unitUndoRecords) {
+    if (!r.translated && r.insertedNodes.some((n) => n.isConnected && isNodeSelected(range, n))) blocks.add(r.unit.block);
+  }
+  return Array.from(blocks);
+}
+
+// 끝이 다음 문단의 첫머리에 닿기만 한 것은 선택한 것이 아니다
+function isNodeSelected(range, node) {
+  if (!range.intersectsNode(node)) return false;
+  const { startContainer, startOffset, endContainer, endOffset } = range;
+  if (endOffset === 0 && node.contains(endContainer) && !node.contains(startContainer)) return false;
+  return !(startContainer.nodeType === 3 && startOffset === startContainer.length
+    && node.contains(startContainer) && !node.contains(endContainer));
+}
+
+function openSelectedParagraphs(blocks) {
   removeSelectionButton();
   window.getSelection().removeAllRanges();
-  openParagraph(block);
+  blocks.forEach(openParagraph);
+}
+
+// 글을 선택한 동안 '문단 원문'을 누르면 어디까지 바뀌는지 보여준다. 페이지의 요소는 건드리지 않고 위에 얹는다
+function showParagraphScopes(blocks) {
+  const old = Array.from(document.querySelectorAll('.lm-paragraph-scope:not(.lm-leaving)'));
+  blocks.forEach((block) => {
+    const boxes = unitUndoRecords.filter((r) => r.unit.block === block && !r.translated && r.insertedNodes.some((n) => n.isConnected)).map(recordBox);
+    if (boxes.length === 0) return;
+    const [left, top] = [Math.min(...boxes.map((b) => b.left)), Math.min(...boxes.map((b) => b.top))];
+    const el = old.shift() || makeSelectionUi('div', 'lm-paragraph-scope');
+    if (!el.isConnected) document.body.appendChild(el);
+    el.style.width = `${Math.max(...boxes.map((b) => b.right)) - left + 12}px`;
+    el.style.height = `${Math.max(...boxes.map((b) => b.bottom)) - top + 6}px`;
+    moveTo(el, left - 8, top - 3);
+  });
+  old.forEach(fadeOut);
 }
 
 function openParagraph(block) {
@@ -2059,13 +2098,13 @@ function updateSelectionButton() {
   const range = sel.getRangeAt(0).cloneRange();
   const holder = range.commonAncestorContainer;
   const el = holder.nodeType === 1 ? holder : holder.parentElement;
-  // 터치 기기에는 ⌥+클릭이 없어, 번역된 글을 선택하면 '원문' 버튼을 낸다
-  const paragraph = isTouchDevice() ? translatedBlockAt(range.startContainer) : null;
-  const text = paragraph ? sel.toString().trim() : selectionText(sel.toString());
+  // 터치 기기에는 ⌥+클릭이 없어, 번역된 글을 선택하면 '문단 원문' 버튼을 낸다
+  const paragraphs = isTouchDevice() ? translatedBlocksIn(range) : [];
+  const text = paragraphs.length > 0 ? sel.toString().trim() : selectionText(sel.toString());
   if (!text || isTypingTarget(document.activeElement) || (el && el.isContentEditable)) return removeSelectionButton();
   const box = rangeBox(range);
   if (!box) return removeSelectionButton();
-  selectionTarget = { text, context: el ? selectionContext(text, el.textContent.slice(0, 20000)) : '', range, box, el, paragraph };
+  selectionTarget = { text, context: el ? selectionContext(text, el.textContent.slice(0, 20000)) : '', range, box, el, paragraphs };
   showSelectionButton();
 }
 
@@ -2100,20 +2139,21 @@ function showSelectionButton() {
     if (!el) {
       el = makeSelectionUi('button', '', () => {
         if (!selectionTarget) return;
-        if (selectionTarget.paragraph) openSelectedParagraph(selectionTarget.paragraph);
+        if (selectionTarget.paragraphs.length > 0) openSelectedParagraphs(selectionTarget.paragraphs);
         else translateSelection(selectionTarget);
       });
       el.id = SELECTION_BUTTON_ID;
       document.body.appendChild(el);
     }
-    el.textContent = selectionTarget.paragraph ? '원문' : touch ? '선택 번역' : '번역';
+    el.textContent = selectionTarget.paragraphs.length > 0 ? '문단 원문' : touch ? '선택 번역' : '번역';
     let ask = pageUi(ASK_BUTTON_ID);
     if (!ask) {
       ask = makeSelectionUi('button', '', () => { if (selectionTarget) askAboutSelection(selectionTarget); });
       ask.id = ASK_BUTTON_ID;
-      ask.textContent = '질문하기';
+      ask.textContent = touch ? '선택한 글 질문' : '질문하기';
       document.body.appendChild(ask);
     }
+    showParagraphScopes(selectionTarget.paragraphs);
     if (touch) return; // 화면 오른쪽 아래에 고정 (content.css)
     // 둘을 나란히 — 오른쪽 끝에서 질문하기가 잘리지 않게 그만큼 왼쪽에서 시작한다
     const room = document.documentElement.clientWidth - ask.offsetWidth - el.offsetWidth - 16;
@@ -2327,7 +2367,7 @@ function placeChip(job) {
 }
 
 function queueJobRefresh() {
-  if (refreshQueued || selectionJobs.length === 0) return;
+  if (refreshQueued || (selectionJobs.length === 0 && !(selectionTarget && selectionTarget.paragraphs.length > 0))) return;
   refreshQueued = true;
   requestAnimationFrame(() => {
     refreshQueued = false;
@@ -2336,6 +2376,7 @@ function queueJobRefresh() {
 }
 
 function refreshJobPositions() {
+  if (selectionTarget) showParagraphScopes(selectionTarget.paragraphs);
   for (const job of selectionJobs) {
     job.box = rangeBox(job.range) || job.box; // 글이 사라졌으면 마지막 자리에 둔다
     if (job.chip) placeChip(job);
@@ -2429,6 +2470,7 @@ function showJob(job) {
 function removeSelectionButton() {
   selectionTarget = null;
   [SELECTION_BUTTON_ID, ASK_BUTTON_ID].forEach((id) => fadeOut(pageUi(id)));
+  document.querySelectorAll('.lm-paragraph-scope').forEach(fadeOut);
 }
 
 // 페이지 이동·설정 끔 — 맡긴 번역까지 모두 그만둔다

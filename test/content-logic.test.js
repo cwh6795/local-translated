@@ -1170,6 +1170,21 @@ const loadJobs = (jobs, inView) => {
 };
 const waitingJob = (id) => ({ id, state: 'waiting', seen: false, retries: 0, range: { collapsed: false }, keepalive: { stop() {} } });
 
+test('문단 원문: 선택이 걸친 문단만 고르고, 경계에 닿기만 한 문단은 뺀다', () => {
+  const p = [0, 1, 2].map((i) => ({ i, nodeType: 3, length: 10, isConnected: true, contains(n) { return n === this; } }));
+  const unitUndoRecords = p.map((n) => ({ insertedNodes: [n], unit: { block: n.i } }));
+  const { translatedBlocksIn } = load(['translatedBlocksIn', 'isNodeSelected'], { showingOriginal: false, unitUndoRecords });
+  const pick = (a, startOffset, b, endOffset) => translatedBlocksIn({
+    startContainer: p[a], startOffset, endContainer: p[b], endOffset, intersectsNode: (n) => n.i >= a && n.i <= b,
+  }).join();
+  assert.strictEqual(pick(1, 2, 1, 5), '1');
+  assert.strictEqual(pick(0, 3, 2, 4), '0,1,2');
+  assert.strictEqual(pick(1, 2, 2, 0), '1', '다음 문단의 첫머리');
+  assert.strictEqual(pick(0, 10, 1, 4), '1', '앞 문단의 끝');
+  unitUndoRecords[1].translated = [];
+  assert.strictEqual(pick(0, 3, 2, 4), '0,2', '이미 원문인 문단');
+});
+
 test('선택 번역: 말풍선을 닫아도 번역은 남고, ×를 눌러야 취소된다', () => {
   const [a, b] = [waitingJob(1), waitingJob(2)];
   const f = loadJobs([a, b], true);

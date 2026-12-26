@@ -315,6 +315,16 @@ body:has(> #lm-selection-toast) > #lm-translate-notice {
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
 }
 
+/* 글을 선택한 동안, '문단 원문'을 누르면 바뀔 문단 */
+.lm-selection-ui.lm-paragraph-scope {
+  z-index: 2147483645;
+  border-left: 3px solid rgba(99, 88, 238, 0.6);
+  border-radius: 2px 8px 8px 2px;
+  background: rgba(99, 88, 238, 0.08);
+  box-shadow: none;
+  pointer-events: none;
+}
+
 /* 원문으로 보는 문단 끝의 버튼. 글자색은 그 문단을 따라가 어두운 페이지에서도 보인다 */
 .lm-selection-ui.lm-paragraph-bar {
   position: static;
