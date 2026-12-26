@@ -1420,21 +1420,30 @@ function renderParagraphBar(p) {
     else p.block.append(p.bar);
   }
   const waiting = !!p.job;
-  const note = waiting ? '이 문단만 번역 중…' : p.error;
   p.bar.textContent = '';
-  if (note) {
+  const pill = makeSelectionUi('span', 'lm-paragraph-pill');
+  p.bar.append(pill);
+  const actions = waiting
+    ? [['이 문단만 번역 중. 누르면 취소', 'again', () => { cancelParagraph(p); withoutObserving(() => renderParagraphBar(p)); }]]
+    : [['번역으로', 'translate', () => switchParagraph(p)], ['이 문단만 다시 번역', 'again', () => retranslateParagraph(p)]];
+  for (const [name, icon, run] of actions) {
+    const button = makeSelectionUi('button', `lm-paragraph-button${waiting ? ' lm-busy' : ''}`, run);
+    button.title = name;
+    button.setAttribute('aria-label', name);
+    button.append(svgIcon(icon === 'again' ? AGAIN_ICON : PAGE_ICONS[icon]));
+    if (waiting) {
+      const ring = svgIcon(PAGE_ICONS.ring);
+      ring.setAttribute('class', 'lm-ring');
+      ring.firstChild.setAttribute('pathLength', '100');
+      button.append(ring);
+    }
+    pill.append(button);
+  }
+  if (p.error && !waiting) {
     const label = makeSelectionUi('span', 'lm-paragraph-note');
     label.setAttribute('role', 'status');
-    label.textContent = note;
+    label.textContent = p.error;
     p.bar.append(label);
-  }
-  const actions = waiting
-    ? [['취소', () => { cancelParagraph(p); withoutObserving(() => renderParagraphBar(p)); }]]
-    : [['번역으로', () => switchParagraph(p)], ['다시 번역', () => retranslateParagraph(p)]];
-  for (const [text, run] of actions) {
-    const button = makeSelectionUi('button', 'lm-paragraph-button', run);
-    button.textContent = text;
-    p.bar.append(button);
   }
 }
 
@@ -1759,6 +1768,7 @@ function pageButtonLabel(running, translated, original, pending, autoBusy) {
 }
 
 // 누르면 할 일: 번역(文A) 또는 원문으로 되돌리기
+const AGAIN_ICON = 'M20 11A8.1 8.1 0 0 0 4.5 9M4 5v4h4M4 13a8.1 8.1 0 0 0 15.5 2M20 19v-4h-4'; // 팝업의 '새로 번역'과 같은 그림
 const PAGE_ICONS = {
   translate: 'M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6',
   original: 'M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',

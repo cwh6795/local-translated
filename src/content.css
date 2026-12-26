@@ -351,17 +351,78 @@ body:has(> #lm-selection-toast) > #lm-translate-notice {
   opacity: 0.75;
 }
 
-.lm-paragraph-bar > .lm-paragraph-button {
-  height: 26px;
-  padding: 0 11px;
-  border-radius: 13px;
+.lm-paragraph-bar > .lm-paragraph-pill {
+  display: inline-flex;
+  border-radius: 15px;
   background: rgba(127, 127, 140, 0.2);
-  font-weight: 500;
-  white-space: nowrap;
+}
+
+.lm-paragraph-pill > .lm-paragraph-button {
+  position: relative;
+  width: 38px;
+  height: 30px;
+  padding: 0;
+  border-radius: 15px;
+  color: inherit;
+  box-shadow: none;
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
   -webkit-tap-highlight-color: transparent;
+}
+
+.lm-paragraph-pill > .lm-paragraph-button:hover,
+.lm-paragraph-pill > .lm-paragraph-button:active {
+  background: rgba(127, 127, 140, 0.22);
+}
+
+.lm-paragraph-pill > .lm-paragraph-button.lm-busy {
+  width: 30px;
+}
+
+.lm-paragraph-pill > .lm-paragraph-button + .lm-paragraph-button::before {
+  content: '';
+  position: absolute;
+  top: 25%;
+  left: 0;
+  width: 1px;
+  height: 50%;
+  background: rgba(127, 127, 140, 0.45);
+}
+
+.lm-paragraph-button > svg {
+  all: initial;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 16px;
+  height: 16px;
+  margin: -8px 0 0 -8px;
+  color: inherit;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.lm-paragraph-button > .lm-ring {
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  stroke: #6358ee;
+  stroke-dasharray: 25 75;
+  animation: lm-spin 1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lm-paragraph-button > .lm-ring {
+    stroke-dasharray: 100 0;
+    animation: none;
+  }
 }
 
 @media (pointer: coarse) {
@@ -370,10 +431,24 @@ body:has(> #lm-selection-toast) > #lm-translate-notice {
     line-height: 36px;
   }
 
-  .lm-paragraph-bar > .lm-paragraph-button {
-    height: 36px;
-    padding: 0 15px;
+  .lm-paragraph-bar > .lm-paragraph-pill {
     border-radius: 18px;
+  }
+
+  .lm-paragraph-pill > .lm-paragraph-button {
+    width: 48px;
+    height: 36px;
+    border-radius: 18px;
+  }
+
+  .lm-paragraph-pill > .lm-paragraph-button.lm-busy {
+    width: 36px;
+  }
+
+  .lm-paragraph-button > svg:not(.lm-ring) {
+    width: 18px;
+    height: 18px;
+    margin: -9px 0 0 -9px;
   }
 }
 
