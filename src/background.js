@@ -2256,9 +2256,9 @@ async function modelInfo(config) {
   return { context: CHAT_UNKNOWN_CONTEXT, vision };
 }
 
-// 순서대로 LM Studio, vLLM, llama.cpp
+// 순서대로 LM Studio, vLLM, llama.cpp, llama.cpp에서 아직 올라가지 않은 모델(모델 자동 전환)
 function contextLength(model) {
-  return (model && (model.loaded_context_length || model.max_model_len || (model.meta && model.meta.n_ctx))) || 0;
+  return (model && (model.loaded_context_length || model.max_model_len || (model.meta && model.meta.n_ctx) || model.context_length)) || 0;
 }
 
 // 사진을 볼 수 있는 모델인가. 서버가 알려주지 않으면 null — 일단 보내 본다

@@ -858,6 +858,7 @@ test('모델 정보: LM Studio·vLLM·llama.cpp가 각자 알려주는 값을 �
   assert.strictEqual(contextLength({ loaded_context_length: 8192 }), 8192);
   assert.strictEqual(contextLength({ max_model_len: 40960 }), 40960);
   assert.strictEqual(contextLength({ meta: { n_ctx: 32768, n_ctx_train: 1048576 } }), 32768, '학습 최대치가 아니라 지금 띄운 크기');
+  assert.strictEqual(contextLength({ context_length: 16384, status: { value: 'unloaded' } }), 16384, '아직 올라가지 않은 모델');
   assert.ok(!contextLength({ id: 'm' }) && !contextLength({ meta: null }) && !contextLength(null));
   assert.strictEqual(readsImages({ architecture: { input_modalities: ['text', 'image'] } }), true);
   assert.strictEqual(readsImages({ architecture: { input_modalities: ['text'] } }), false);
