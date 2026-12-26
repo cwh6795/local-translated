@@ -1838,7 +1838,7 @@ function renderPageButton() {
     el.setAttribute('aria-label', label);
     el.title = shortcut ? `${label} (${shortcutText(shortcut)})` : label;
     el.classList.toggle('lm-busy', busy);
-    el.classList.toggle('lm-hidden', pageButtonHidden);
+    el.classList.toggle('lm-hidden', pageButtonHidden || chatOpen); // 질문 창 위에 겹치지 않게
   });
   renderChatLauncher();
 }
@@ -2704,6 +2704,7 @@ function openChat(mode, quote) {
   chatDrawn = '';
   markChatSeen();
   renderChat();
+  renderPageButton();
   // 긴 답도 처음부터 읽도록 마지막 질문을 맨 위에
   const last = chatUi.body.lastElementChild;
   if (last) chatUi.body.scrollTop += last.getBoundingClientRect().top - chatUi.body.getBoundingClientRect().top - 14;
@@ -2730,6 +2731,7 @@ function closeChat() {
   chatDeleteArmed = null;
   if (chatUi) chatUi.input.blur(); // 창이 내려가는 동안 키보드가 남지 않게
   wakePageButton(); // 창이 어디로 갔는지 알 수 있게 버튼을 잠시 보여준다
+  renderPageButton();
   renderChat();
 }
 

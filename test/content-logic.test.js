@@ -952,10 +952,11 @@ test('페이지 버튼: 누르면 할 일을 알려주고 그대로 한다', () 
     return el;
   };
   const twists = [];
+  let chatOpen = false;
   const look = (running, translated, original, pending, autoBusy, el = button()) => {
     load(['renderPageButton', 'pageButtonLabel'], {
       isAutoBusy: () => !!autoBusy, autoBusySince: 0,
-      settings: {}, manualRunning: running, twistPageButton: (_, direction) => twists.push(direction), showingOriginal: original, pageButtonPending: pending ? 1 : null, pageButtonHidden: false, PAGE_BUTTON_ID: 'b',
+      settings: {}, manualRunning: running, twistPageButton: (_, direction) => twists.push(direction), showingOriginal: original, pageButtonPending: pending ? 1 : null, pageButtonHidden: false, chatOpen, PAGE_BUTTON_ID: 'b',
       hasTranslation: () => translated, shouldShowPageButton: () => true, isKoreanPage: () => false, withoutObserving: (f) => f(), pageUi: () => el, renderChatLauncher: () => {},
     }).renderPageButton();
     return el.dataset.icon + (el.on['lm-busy'] ? '…' : '');
@@ -976,6 +977,10 @@ test('페이지 버튼: 누르면 할 일을 알려주고 그대로 한다', () 
   look(true, false, false, false, false, el);
   look(false, false, false, false, false, el);
   assert.strictEqual(twists.join(), '1,1,-1', '적용 전에 취소하면 반대로');
+  assert.strictEqual(el.on['lm-hidden'], false);
+  chatOpen = true;
+  look(false, false, false, false, false, el);
+  assert.strictEqual(el.on['lm-hidden'], true, '질문 창이 열려 있으면 늘 숨긴다');
 
   const tap = (running, translated, isTrusted = true, busyFor = null, pending = null) => {
     const did = [];

@@ -206,7 +206,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 2026-12-24 추가. 페이지 우하단에 뜨는 버튼(`#lm-translate-button`). 44px 동그라미에 그림(`PAGE_ICONS`)으로 **누르면 할 일**을 보여준다: 번역 전 번역 그림(文A), 번역 후 되돌리기 화살표(원문)/번역 그림 전환. 누른 직후부터 번역이 끝날 때까지는 번역 그림에 테두리가 돌고(`lm-busy`) 누르면 취소된다 — `×`나 글자(`가`·`A`)가 아니라 이 모양을 사용자가 골랐다. 취소하면 `번역이 취소되었습니다.` 안내가 뜬다. 그림이 바뀔 때는 돌면서 바뀌고, 그림이 그대로인 번역 시작·적용 전 취소에는 살짝 비튼다(`twistPageButton`). 세 그림(`pageButtonArt`)은 늘 들어 있고 `data-icon`과 `lm-busy`로 보일 것만 고른다 — 갈아끼우면 움직임이 사라진다. 뜻은 `aria-label`과 툴팁에 글자로 남는다. 값은 `'auto'`(외국어 페이지에만, 기본. 언어는 `lang`이 아니라 실제 글로 판단 — `looksKorean`) / `'on'` / `'off'`. 번역 중의 `취소`도 똑같이 숨는다.
 
-- **숨김은 `pageButtonHidden` 하나이고 질문 버튼도 함께 따른다**: 아래로 스크롤하거나 `pageButtonIdleSec`(기본 3초, 0 = 안 숨김) 동안 가만히 있으면(`wakePageButton`의 타이머) 오른쪽으로 흐려진다. 위로 스크롤, 화면 톡 치기, 마우스를 오른쪽 아래로 가져가기(`onPagePointer`)로 다시 나온다
+- **숨김은 `pageButtonHidden` 하나이고 질문 버튼도 함께 따른다**: 아래로 스크롤하거나 `pageButtonIdleSec`(기본 3초, 0 = 안 숨김) 동안 가만히 있으면(`wakePageButton`의 타이머) 오른쪽으로 흐려진다. 위로 스크롤, 화면 톡 치기, 마우스를 오른쪽 아래로 가져가기(`onPagePointer`)로 다시 나온다. 질문 창이 열려 있는 동안에는 이 설정과 상관없이 둘 다 숨긴다
 
 - **뒤로 가기로 돌아온 페이지에서는 버튼을 숨긴 채 둔다**(2026-12-26, 나왔다 들어가는 것이 거슬린다는 요청). 떠난 페이지는 멈춘 채 남아 돌아오면 남은 타이머가 이어서 돌므로 `pagehide`에서 타이머를 지우고 움직임 없이 숨긴다(`hideButtonsOnLeave`). 새로 읽어 온 경우는 `isBackNavigation`으로 안다
 - **터치는 `touchend`에서 직접 처리하고 `preventDefault`** — `click`만 쓰면 iOS가 두 번 톡 치기를 페이지 확대로 처리하고, 그 판정을 기다리느라 반응도 늦다. `touch-action: manipulation`으로는 안 막혔다(iOS 27.3 시뮬레이터)
