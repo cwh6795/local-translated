@@ -798,7 +798,7 @@ test('새로 번역: 보이는 번역을 새것으로 바꾸고, 잘못된 응�
     ['serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL, 'parseMarkerString', 'validateAgainstMarkers',
      'stripMarkers', 'buildNodesFromTree', 'markerPlace', 'liveNodes', 'markTranslated', 'injectUnit', 'replaceUnit', 'shownNodes', 'siblingsText',
      'setChildrenOf', 'hideUnitRecord', 'collectRuns', 'translatedPart'],
-    { console: silentConsole, translatedNodes: new WeakSet(), unitUndoRecords: records, isProtectedInline: () => false,
+    { console: silentConsole, paragraphs: [], translatedNodes: new WeakSet(), unitUndoRecords: records, isProtectedInline: () => false,
       document: { createTextNode: (t) => makeText(t) } });
   const a = makeEl('a', [makeText('here')], { href: '/x' });
   const p = makeEl('p', [makeText('Click '), a, makeText(' now.')]);
@@ -812,6 +812,49 @@ test('새로 번역: 보이는 번역을 새것으로 바꾸고, 잘못된 응�
   assert.strictEqual(fns.shownNodes(unit)[0], p.childNodes[0]);
   fns.hideUnitRecord(unit.record);
   assert.strictEqual(p.textContent, 'Click here now.', '원문 보기는 처음 원문으로');
+});
+
+test('문단만 원문 보기: 그 문단만 바뀌고, 다시 번역한 것이 자리를 잡으며, 원문은 새 글로 보이지 않는다', () => {
+  const translatedNodes = new WeakSet();
+  const sent = [], noop = () => {};
+  const names = ['serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL, 'parseMarkerString', 'validateAgainstMarkers',
+    'stripMarkers', 'buildNodesFromTree', 'markerPlace', 'liveNodes', 'markTranslated', 'injectUnit', 'replaceUnit', 'siblingsText',
+    'setChildrenOf', 'hideUnitRecord', 'showUnitRecord', 'showRecords', 'collectRuns', 'translatedPart',
+    'openParagraph', 'markOriginal', 'closeParagraph', 'cancelParagraph', 'retranslateParagraph', 'dropStrayMarkers', 'finishParagraph'];
+  const env = {
+    console: silentConsole, translatedNodes, isProtectedInline: () => false, document: { createTextNode: (t) => makeText(t) },
+    withoutObserving: (f) => f(), changeSmoothly: (u, f) => f(), fadeInUnit: noop, paintParagraphs: noop, retintTranslated: noop,
+    renderParagraphBar: (p) => { p.bar = { remove: noop }; }, auto: null, newRequestId: () => 'r1', passageAround: () => '',
+    startTextJob: (job) => sent.push(job.text + '|' + job.previous), stopJobPing: noop, rememberTranslation: noop,
+    sendToBackground: (m) => sent.push(m.action), showPageNotice: (t) => sent.push(t),
+  };
+  const keys = Object.keys(env);
+  const fns = new Function(...keys, `let unitUndoRecords = [], paragraphs = [];
+    ${names.map(extract).join('\n')}
+    return { ${names.join(', ')}, open: () => paragraphs, records: () => unitUndoRecords };`)(...keys.map((k) => env[k]));
+  const make = (word) => {
+    const el = makeEl('p', [makeText('Click '), makeEl('a', [makeText(word)], { href: '/x' }), makeText(' now.')]);
+    const unit = buildUnit(fns, el);
+    unit.block = el;
+    fns.injectUnit(unit, `<a0>${word}-번역</a0>를 클릭.`, false);
+    return el;
+  };
+  const p = make('here'), other = make('there');
+  fns.openParagraph(p);
+  assert.strictEqual(p.textContent + other.textContent, 'Click here now.there-번역를 클릭.');
+  assert.ok(translatedNodes.has(p.childNodes[0]) && translatedNodes.has(p.childNodes[1].childNodes[0]), '자동 번역이 다시 집지 않는다');
+  const open = fns.open()[0], original = p.childNodes[0];
+  fns.retranslateParagraph(open);
+  assert.strictEqual(sent.pop(), 'Click <a0>here</a0> now.|here-번역를 클릭.');
+  fns.finishParagraph(open, '링크가 빠진 답', undefined);
+  assert.strictEqual(p.textContent + open.error, 'Click here now.다시 번역하지 못했습니다', '틀린 답이면 원문 그대로');
+  fns.finishParagraph(open, '<k0>지금</k0> <a0>여기</a0>를 누르세요.', undefined);
+  assert.strictEqual(p.textContent, '지금 여기를 누르세요.');
+  assert.strictEqual(sent.join() + fns.open().length + fns.records().length, 'save-translation02');
+  assert.ok(!translatedNodes.has(original), '원문 표시를 걷는다');
+  fns.openParagraph(p);
+  fns.closeParagraph(fns.open()[0]);
+  assert.strictEqual(p.textContent, '지금 여기를 누르세요.');
 });
 
 test('원문 ↔ 번역: 원본 노드 실체가 원래 순서로 돌아오고, 다시 번역으로 바꿀 수 있다', () => {

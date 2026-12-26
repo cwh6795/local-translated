@@ -649,6 +649,7 @@ function injectUnit(unit, translated, plain) {
   for (const n of inserted) markTranslated(n);
   unit.record = { parent, originalNodes: nodes, originalNext, insertedNodes: inserted, snapshots, unit, texts };
   unitUndoRecords.push(unit.record);
+  unit.translated = translated;
   return 'ok';
 }
 
@@ -656,6 +657,8 @@ function injectUnit(unit, translated, plain) {
 function replaceUnit(unit, translated) {
   if (!validateAgainstMarkers(parseMarkerString(translated), unit.markers)) return 'kept';
   const old = unit.record;
+  const open = paragraphs.find((p) => p.records.includes(old));
+  if (open) closeParagraph(open);
   hideUnitRecord(old);
   unitUndoRecords = unitUndoRecords.filter((r) => r !== old);
   for (const n of old.insertedNodes) translatedNodes.delete(n);
@@ -1262,6 +1265,186 @@ function toggleView(done) {
   });
 }
 
+// ── 문단 하나만 원문 보기 ────────────────────────────────
+//
+// 번역된 문단을 ⌥+클릭하면(터치 기기는 글을 선택하고 '원문') 그 문단만 원문으로 바꾼다. 원문을 보는 동안에만
+// 문단 끝에 '번역으로 · 다시 번역'이 붙는다. 기록은 페이지 전체의 원문 ↔ 번역 전환과 같은 것을 쓴다.
+// 원문 노드를 translatedNodes에 넣어 두지 않으면(marks) 자동 번역이 새로 나타난 글로 보고 번역한다.
+
+let paragraphs = []; // 원문으로 보는 문단 { block, records, marks, bar, job, error }
+
+function setupParagraphs() {
+  window.addEventListener('click', (e) => {
+    if (!e.isTrusted || !e.altKey || e.button !== 0 || !e.target.closest) return;
+    if (isOwnSelectionUi(e.target) || isTypingTarget(e.target)) return;
+    if (e.target.closest('a, button, input, textarea, select, label, summary')) return; // 링크의 ⌥+클릭은 Safari의 내려받기
+    if (pressStart && Math.hypot(e.clientX - pressStart.x, e.clientY - pressStart.y) >= 10) return; // 끌어서 선택함
+    const open = paragraphs.find((p) => p.block.contains(e.target));
+    const block = open ? null : translatedBlockAt(e.target, e);
+    if (!open && !block) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (open) switchParagraph(open);
+    else openParagraph(block);
+  }, true);
+}
+
+// 이 글이 속한 번역된 문단. point를 주면 실제로 그 문단의 글 위여야 한다 — 큰 상자의 빈 곳을 누른 것일 수 있다
+function translatedBlockAt(node, point) {
+  if (showingOriginal) return null;
+  const shown = unitUndoRecords.filter((r) => !r.translated && r.insertedNodes.some((n) => n.isConnected));
+  for (let el = node.nodeType === 1 ? node : node.parentElement; el; el = el.parentElement) {
+    const mine = shown.filter((r) => r.unit.block === el);
+    if (mine.length > 0) return !point || mine.some((r) => isInRecord(r, point)) ? el : null;
+  }
+  return null;
+}
+
+function isInRecord({ insertedNodes }, { clientX, clientY }) {
+  const nodes = insertedNodes.filter((n) => n.isConnected);
+  const range = document.createRange();
+  range.setStartBefore(nodes[0]);
+  range.setEndAfter(nodes[nodes.length - 1]);
+  const box = range.getBoundingClientRect();
+  return clientX >= box.left && clientX <= box.right && clientY >= box.top && clientY <= box.bottom;
+}
+
+function openSelectedParagraph(block) {
+  removeSelectionButton();
+  window.getSelection().removeAllRanges();
+  openParagraph(block);
+}
+
+function openParagraph(block) {
+  const records = unitUndoRecords.filter((r) => r.unit.block === block && !r.translated && r.insertedNodes.some((n) => n.isConnected));
+  if (records.length === 0) return;
+  const p = { block, records, marks: [], bar: null, job: null, error: '' };
+  withoutObserving(() => changeSmoothly(records.map((r) => r.unit), () => {
+    for (let i = records.length - 1; i >= 0; i--) hideUnitRecord(records[i]);
+    for (const r of records) r.originalNodes.forEach((n) => markOriginal(n, p.marks));
+    paragraphs.push(p);
+    renderParagraphBar(p);
+    for (const r of records) fadeInUnit({ parent: r.parent, insertedNodes: r.originalNodes });
+  }));
+  paintParagraphs();
+  retintTranslated();
+}
+
+function markOriginal(node, marks) {
+  if (!translatedNodes.has(node)) { translatedNodes.add(node); marks.push(node); }
+  for (let c = node.firstChild; c; c = c.nextSibling) markOriginal(c, marks);
+}
+
+// 사용자가 번역으로 되돌림
+function switchParagraph(p) {
+  withoutObserving(() => changeSmoothly(p.records.map((r) => r.unit), () => {
+    closeParagraph(p);
+    for (const r of p.records) fadeInUnit(r);
+  }));
+  retintTranslated();
+}
+
+// show가 false면 표시만 걷는다 — 페이지 전체를 원문으로 보거나 다른 페이지로 갈 때
+function closeParagraph(p, show = true) {
+  cancelParagraph(p);
+  paragraphs = paragraphs.filter((x) => x !== p);
+  for (const n of p.marks) translatedNodes.delete(n);
+  p.bar.remove();
+  if (show) showRecords(p.records);
+  paintParagraphs();
+}
+
+function cancelParagraph(p) {
+  const { job } = p;
+  p.job = null;
+  if (!job) return;
+  stopJobPing(job);
+  if (job.state === 'waiting') sendToBackground({ action: 'cancel-text', requestId: job.id });
+}
+
+function paintParagraphs() {
+  if (!canUnderline()) return;
+  const texts = paragraphs.flatMap((p) => p.marks).filter((n) => n.nodeType === 3 && n.isConnected && n.data.trim());
+  if (texts.length === 0) { CSS.highlights.delete('lm-original'); return; }
+  CSS.highlights.set('lm-original', new Highlight(...texts.map((n) => new StaticRange({
+    startContainer: n, startOffset: 0, endContainer: n, endOffset: n.length,
+  }))));
+}
+
+function renderParagraphBar(p) {
+  if (!p.bar) {
+    p.bar = makeSelectionUi('span', 'lm-paragraph-bar');
+    p.bar.addEventListener('click', (e) => e.preventDefault(), true); // 문단이 링크 안에 있어도 이동하지 않게
+    const { display, webkitLineClamp } = getComputedStyle(p.block);
+    // 나란히 놓는 상자나 줄 수를 제한한 글 안에 넣으면 배치가 틀어지거나 잘린다
+    if (/flex|grid|-webkit-box/.test(display) || (webkitLineClamp && webkitLineClamp !== 'none')) p.block.after(p.bar);
+    else p.block.append(p.bar);
+  }
+  const waiting = !!p.job;
+  const note = waiting ? '이 문단만 번역 중…' : p.error;
+  p.bar.textContent = '';
+  if (note) {
+    const label = makeSelectionUi('span', 'lm-paragraph-note');
+    label.setAttribute('role', 'status');
+    label.textContent = note;
+    p.bar.append(label);
+  }
+  const actions = waiting
+    ? [['취소', () => { cancelParagraph(p); withoutObserving(() => renderParagraphBar(p)); }]]
+    : [['번역으로', () => switchParagraph(p)], ['다시 번역', () => retranslateParagraph(p)]];
+  for (const [text, run] of actions) {
+    const button = makeSelectionUi('button', 'lm-paragraph-button', run);
+    button.textContent = text;
+    p.bar.append(button);
+  }
+}
+
+function retranslateParagraph(p) {
+  const units = p.records.map((r) => r.unit);
+  p.error = '';
+  p.job = {
+    id: newRequestId(), paragraph: p, state: 'waiting', retries: 0,
+    text: units.map((u) => u.text).join('\n'),
+    previous: units.map((u) => stripMarkers(u.translated)).join('\n'),
+    context: passageAround(p.block, p.records[0].originalText.split('\u0000').join('')),
+  };
+  startTextJob(p.job);
+  withoutObserving(() => renderParagraphBar(p));
+}
+
+// 원문에 없는 서식 표시를 모델이 끼워 넣기도 한다 (Qwen4가 <k0>를 넣음)
+function dropStrayMarkers(translated, source) {
+  return translated.replace(/<\/?[a-z][a-z-]*\d+\/?>/g, (tag) => (source.includes(tag) ? tag : ''));
+}
+
+function finishParagraph(p, text, error) {
+  p.job = null;
+  const lines = (text || '').split('\n');
+  // 서식 표시가 틀렸거나 원문 그대로인 줄은 쓰지 않는다
+  const fresh = p.records.map(({ unit }, i) => ({ unit, translated: dropStrayMarkers(lines[i] || '', unit.text) })).filter(({ unit, translated }) => translated
+    && translated !== unit.text && validateAgainstMarkers(parseMarkerString(translated), unit.markers));
+  if (fresh.length === 0) {
+    p.error = error || '다시 번역하지 못했습니다';
+    withoutObserving(() => renderParagraphBar(p));
+    return;
+  }
+  const same = fresh.every(({ unit, translated }) => translated === unit.translated);
+  const applied = [];
+  withoutObserving(() => changeSmoothly(p.records.map((r) => r.unit), () => {
+    closeParagraph(p);
+    for (const { unit, translated } of fresh) {
+      // 원문을 보는 동안 사이트가 바꿨으면 기록이 사라졌다. 낡은 번역으로 덮지 않는다
+      if (!unitUndoRecords.includes(unit.record) || replaceUnit(unit, translated) !== 'ok') continue;
+      rememberTranslation(unit.text, translated);
+      applied.push({ text: unit.text, translated });
+      fadeInUnit(unit.record);
+    }
+  }));
+  retintTranslated();
+  if (applied.length > 0) sendToBackground({ action: 'save-translation', items: applied });
+  if (same) showPageNotice('다시 번역했지만 같은 번역이 나왔습니다.');
+}
+
 // ── 바뀔 때의 움직임 (settings.switchEffect, settings.smoothHeight) ──
 
 const SWITCH_MS = 280;
@@ -1340,7 +1523,7 @@ function smoothBlocks(units) {
 // 글만 든 평범한 블록. 표의 칸, 줄 수를 제한한 글, 다른 블록을 품은 상자는 높이를 움직이면 배치가 흐트러진다
 function isSmoothBlock(el) {
   if (!['block', 'list-item', 'flow-root'].includes(getComputedStyle(el).display)) return false;
-  return Array.from(el.children).every((c) => /^(inline|none|contents)/.test(getComputedStyle(c).display));
+  return Array.from(el.children).every((c) => /lm-paragraph-bar/.test(c.className) || /^(inline|none|contents)/.test(getComputedStyle(c).display));
 }
 
 // 취소·실패로 끝난 번역을 이어서 한다. 그런 번역이 없으면 false
@@ -1362,10 +1545,22 @@ function countLeftover() {
   return units.length;
 }
 
+// 원문을 보는 동안 사이트가 바꾼 글은 기록을 버리고 새 글로 본다
+function showRecords(records) {
+  const stale = records.filter((r) => !showUnitRecord(r));
+  if (stale.length === 0) return;
+  unitUndoRecords = unitUndoRecords.filter((r) => !stale.includes(r));
+  for (const r of stale) {
+    if (auto) r.originalNodes.forEach((n) => auto.seen.delete(n));
+    if (r.parent.isConnected) scheduleAutoScan(r.parent);
+  }
+}
+
 function showOriginal() {
   if (showingOriginal) return;
   showingOriginal = true;
   withoutObserving(() => {
+    paragraphs.slice().forEach((p) => closeParagraph(p, false));
     for (let i = unitUndoRecords.length - 1; i >= 0; i--) hideUnitRecord(unitUndoRecords[i]);
     hideNodeTranslations();
   });
@@ -1375,12 +1570,7 @@ function showTranslation() {
   if (!showingOriginal) return;
   showingOriginal = false;
   withoutObserving(() => {
-    unitUndoRecords = unitUndoRecords.filter((r) => {
-      if (showUnitRecord(r)) return true;
-      if (auto) r.originalNodes.forEach((n) => auto.seen.delete(n));
-      if (r.parent.isConnected) scheduleAutoScan(r.parent);
-      return false;
-    });
+    showRecords(unitUndoRecords);
     showNodeTranslations();
   });
   if (auto && auto.roots.size > 0) scheduleAutoScan(document.body); // 원문을 보는 동안 미룬 것
@@ -1788,6 +1978,7 @@ let pressStart = null;
 let refreshQueued = false;
 
 function setupSelectionTranslate() {
+  setupParagraphs();
   document.addEventListener('selectionchange', () => {
     clearTimeout(selectionTimer);
     selectionTimer = setTimeout(updateSelectionButton, SELECTION_DELAY_MS);
@@ -1803,7 +1994,7 @@ function setupSelectionTranslate() {
   if (typeof ResizeObserver === 'function' && document.body) new ResizeObserver(queueJobRefresh).observe(document.body);
   // 가려진 탭은 타이머가 느려져 background가 요청을 잊을 수 있다. 돌아오면 바로 확인한다
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) selectionJobs.forEach((job) => { if (job.ping) job.ping(); });
+    if (!document.hidden) textJobs().forEach((job) => { if (job.ping) job.ping(); });
   });
 }
 
@@ -1868,11 +2059,13 @@ function updateSelectionButton() {
   const range = sel.getRangeAt(0).cloneRange();
   const holder = range.commonAncestorContainer;
   const el = holder.nodeType === 1 ? holder : holder.parentElement;
-  const text = selectionText(sel.toString());
+  // 터치 기기에는 ⌥+클릭이 없어, 번역된 글을 선택하면 '원문' 버튼을 낸다
+  const paragraph = isTouchDevice() ? translatedBlockAt(range.startContainer) : null;
+  const text = paragraph ? sel.toString().trim() : selectionText(sel.toString());
   if (!text || isTypingTarget(document.activeElement) || (el && el.isContentEditable)) return removeSelectionButton();
   const box = rangeBox(range);
   if (!box) return removeSelectionButton();
-  selectionTarget = { text, context: el ? selectionContext(text, el.textContent.slice(0, 20000)) : '', range, box, el };
+  selectionTarget = { text, context: el ? selectionContext(text, el.textContent.slice(0, 20000)) : '', range, box, el, paragraph };
   showSelectionButton();
 }
 
@@ -1905,11 +2098,15 @@ function showSelectionButton() {
   withoutObserving(() => {
     let el = pageUi(SELECTION_BUTTON_ID);
     if (!el) {
-      el = makeSelectionUi('button', '', () => { if (selectionTarget) translateSelection(selectionTarget); });
+      el = makeSelectionUi('button', '', () => {
+        if (!selectionTarget) return;
+        if (selectionTarget.paragraph) openSelectedParagraph(selectionTarget.paragraph);
+        else translateSelection(selectionTarget);
+      });
       el.id = SELECTION_BUTTON_ID;
-      el.textContent = touch ? '선택 번역' : '번역';
       document.body.appendChild(el);
     }
+    el.textContent = selectionTarget.paragraph ? '원문' : touch ? '선택 번역' : '번역';
     let ask = pageUi(ASK_BUTTON_ID);
     if (!ask) {
       ask = makeSelectionUi('button', '', () => { if (selectionTarget) askAboutSelection(selectionTarget); });
@@ -1970,11 +2167,21 @@ function translateSelection(target) {
     finishSelectionRequest(job.id, null, `선택한 글이 너무 깁니다. ${SELECTION_MAX_CHARS.toLocaleString()}자까지 번역할 수 있습니다.`);
     return;
   }
+  startTextJob(job);
+  renderJobs();
+}
+
+// 맡긴 글 — 선택 번역과 문단 다시 번역이 같은 길로 요청하고 결과를 받는다
+function textJobs() {
+  return selectionJobs.concat(paragraphs.map((p) => p.job).filter(Boolean));
+}
+
+function startTextJob(job) {
   const request = () => sendUntilAnswered({
-    action: 'translate-text', requestId: job.id, text: job.text, context: job.context,
+    action: 'translate-text', requestId: job.id, text: job.text, context: job.context, previous: job.previous,
   }, (r) => {
     if (!r) finishSelectionRequest(job.id, null, '확장 프로그램이 응답하지 않습니다. 페이지를 새로 고쳐 주세요.');
-  }, () => job.state === 'waiting' && selectionJobs.includes(job));
+  }, () => job.state === 'waiting' && textJobs().includes(job));
   job.ping = () => sendToBackground({ action: 'keepalive', requestId: job.id }).then((r) => onSelectionPing(job.id, r, request));
   job.keepalive = createKeepalive(job.id, {
     send: () => job.ping(),
@@ -1984,7 +2191,6 @@ function translateSelection(target) {
   });
   job.keepalive.start();
   request();
-  renderJobs();
 }
 
 function isSameRange(a, b) {
@@ -2020,7 +2226,7 @@ function sendUntilAnswered(message, done, isWanted = () => true, tries = 3) {
 
 // 핑의 답: 전달되지 못한 결과가 있으면 받고, background가 요청을 잊었으면(종료 후 재기동) 다시 보낸다
 function onSelectionPing(id, reply, request) {
-  const job = selectionJobs.find((j) => j.id === id);
+  const job = textJobs().find((j) => j.id === id);
   if (!reply || !job || job.state !== 'waiting') return;
   if (reply.result) finishSelectionRequest(id, reply.result.text, reply.result.error);
   else if (reply.known === false && job.retries < SELECTION_MAX_RETRIES) {
@@ -2032,11 +2238,12 @@ function onSelectionPing(id, reply, request) {
 }
 
 function finishSelectionRequest(id, text, error) {
-  const job = selectionJobs.find((j) => j.id === id);
+  const job = textJobs().find((j) => j.id === id);
   if (!job || job.state !== 'waiting') return; // 이미 취소했거나 두 번 온 답
   stopJobPing(job);
   job.state = error ? 'error' : 'done';
   job.result = error || text;
+  if (job.paragraph) { finishParagraph(job.paragraph, text, error); return; }
   // 보고 있던 글이면 바로 펼친다. 다른 말풍선을 읽거나 글을 선택하는 중이거나 지나친 글이면 알림으로
   if (!openJob && !selectionTarget && !document.hidden && isJobInView(job)) openBubble(job);
   else renderJobs();
@@ -2382,7 +2589,7 @@ function readableText(root, image) {
     if (node === image) { out.push(IMAGE_MARK); return; }
     if (node.nodeType === 3) { out.push(node.nodeValue.replace(/\s+/g, ' ')); return; }
     if (node.nodeType !== 1 || CHAT_SKIP_TAGS.has(node.tagName.toUpperCase())) return;
-    if (/^lm-/.test(node.id) || node.getAttribute('aria-hidden') === 'true') return;
+    if (/^lm-/.test(node.id) || /lm-paragraph-bar/.test(node.className) || node.getAttribute('aria-hidden') === 'true') return;
     if (/^(navigation|banner|contentinfo|complementary|search)$/.test(node.getAttribute('role') || '')) return;
     const style = getComputedStyle(node);
     if (style.display === 'none' || style.visibility === 'hidden') return;
@@ -3582,6 +3789,7 @@ function setupRouteReset() {
     autoStopReason = 'navigation'; // 그 전에 꺼 두었더라도 다시 켜지 않는다
     originalMap.clear();
     unitMap.clear();
+    withoutObserving(() => paragraphs.slice().forEach((p) => closeParagraph(p, false)));
     unitUndoRecords = [];
     showingOriginal = false;
     if (selectionPage !== location.pathname + location.search) closeSelectionTranslate(); // 페이지 안 이동(#)은 제외
@@ -4173,7 +4381,7 @@ function retryMissed(ids) {
 // 무한 스크롤에서 사이트가 버린 노드를 되돌리기 기록이 계속 붙잡고 있지 않도록
 function pruneUndoRecords() {
   if (unitUndoRecords.length < AUTO.UNDO_PRUNE_AT) return;
-  unitUndoRecords = unitUndoRecords.filter((r) => r.insertedNodes.some((n) => n.isConnected));
+  unitUndoRecords = unitUndoRecords.filter((r) => (r.translated ? r.originalNodes : r.insertedNodes).some((n) => n.isConnected));
 }
 
 // ── 메시지 처리 (popup ↔ content script) ─────────────────
@@ -4208,6 +4416,7 @@ function setupMessageHandler() {
 
       case 'extract-units': {
         console.log('[LM Translate] extract-units requested');
+        withoutObserving(() => paragraphs.slice().forEach((p) => closeParagraph(p)));
         const units = extractUnits();
         if (message.fresh) { // 이미 번역한 글도 다시 보낸다. 화면은 새 번역이 올 때까지 그대로 둔다
           for (const { unit, insertedNodes } of unitUndoRecords) {

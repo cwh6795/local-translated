@@ -464,8 +464,12 @@ function setupMessageListener() {
       return false;
     }
     if (message.action === 'translate-text' && sender.tab) {
-      handleTranslateText(sender.tab.id, message);
+      handleTranslateText(sender.tab.id, message, sender.tab.url);
       sendResponse({ ok: true }); // 결과는 text-translated로 따로 — start-translate와 같은 이유
+      return false;
+    }
+    if (message.action === 'save-translation' && sender.tab) { // 문단만 다시 번역한 것 — 다음에 이 글을 만나면 새 번역을 쓴다
+      loadSettings().then(() => openSaved(sender.tab.id, settings)).then((saved) => { if (saved) writeSaved(saved, message.items); });
       return false;
     }
     if (message.action === 'cancel-text') {
@@ -1808,7 +1812,8 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
 // 말풍선을 닫거나 탭이 사라져 핑이 끊기면 inFlight가 끊어준다
 const textResults = new Map(); // requestId → 페이지가 받았다고 답하지 않은 결과. 다음 핑이 가져간다
 
-async function handleTranslateText(tabId, { requestId, text, context }) {
+// previous = 마음에 들지 않은 앞의 번역 (문단 다시 번역)
+async function handleTranslateText(tabId, { requestId, text, context, previous }, url) {
   const session = { abortController: new AbortController(), cancelled: false };
   registerInFlight(requestId, {
     tabId,
@@ -1827,8 +1832,10 @@ async function handleTranslateText(tabId, { requestId, text, context }) {
     await loadSettings();
     llmSemaphore.setLimit(effectiveMaxConcurrent(settings));
     const lines = text.split('\n');
-    const contextBlock = context ? `Passage containing the text: ${context}` : null;
-    const response = await callChatCompletions(lines, settings.sourceLang, settings, session, contextBlock);
+    const cached = previous ? await readContextCache(tabId) : null;
+    const contextBlock = textContext(context, previous, cached && cached.url === url ? cached.block : '');
+    // 같은 답이 다시 나오지 않도록 조금 더 자유롭게
+    const response = await callChatCompletions(lines, settings.sourceLang, previous ? { ...settings, temperature: 0.7 } : settings, session, contextBlock);
     const translated = joinTranslatedLines(response, lines);
     await reply(translated ? { text: translated } : { error: '모델이 번역을 돌려주지 않았습니다.' });
   } catch (err) {
@@ -1839,6 +1846,14 @@ async function handleTranslateText(tabId, { requestId, text, context }) {
 }
 
 // 빠진 줄은 원문으로 채운다. 한 줄짜리는 모델이 번호 없이 답하는 일이 흔해 그대로 받아준다
+function textContext(context, previous, pageBlock) {
+  return [
+    pageBlock,
+    context && `Passage containing the text: ${context}`,
+    previous && `The reader found this earlier Korean translation awkward or inaccurate: ${previous}\nTranslate again from the source with different, more natural and accurate wording. Do not repeat the earlier translation.`,
+  ].filter(Boolean).join('\n') || null;
+}
+
 function joinTranslatedLines(response, lines) {
   const { results, missing } = parseLineTranslations(response || '', lines.length);
   if (missing.length === lines.length) return lines.length === 1 ? (response || '').trim() : '';
@@ -2461,7 +2476,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
         content: texts.map((t, i) => `${i}: ${t}`).join('\n'),
       },
     ],
-    temperature: 0.3,
+    temperature: settings.temperature || 0.3,
     max_tokens: maxTokens,
     stream: !!onLines,
     reasoning_effort: settings.reasoningEffort || 'none',

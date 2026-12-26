@@ -1550,6 +1550,14 @@ test('선택 번역: 빠진 줄은 원문으로, 한 줄은 번호 없는 답도
   assert.strictEqual(f(null, ['one']), '');
 });
 
+test('문단 다시 번역: 앞의 번역을 함께 보내고, 참고할 것이 없으면 null', () => {
+  const { textContext } = load(['textContext']);
+  assert.strictEqual(textContext('', undefined, ''), null);
+  assert.strictEqual(textContext('앞뒤', undefined, ''), 'Passage containing the text: 앞뒤');
+  const all = textContext('앞뒤', '어색한 번역', '용어집');
+  assert.ok(all.startsWith('용어집\nPassage') && all.includes('어색한 번역') && all.includes('Do not repeat'));
+});
+
 test('배선: 선택 번역은 즉시 응답하고, 닫으면 취소되며, 끝나면 정리한다', () => {
   const fn = extract('handleTranslateText');
   assert.ok(/finally \{\s*releaseInFlight\(requestId\)/.test(fn));

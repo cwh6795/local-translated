@@ -315,6 +315,58 @@ body:has(> #lm-selection-toast) > #lm-translate-notice {
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
 }
 
+/* 원문으로 보는 문단 끝의 버튼. 글자색은 그 문단을 따라가 어두운 페이지에서도 보인다 */
+.lm-selection-ui.lm-paragraph-bar {
+  position: static;
+  display: inline-flex; /* 블록이면 Safari가 옆 글의 ::highlight 배경을 칠하지 않는다 */
+  width: 100%;
+  vertical-align: top;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 2px;
+  color: inherit;
+  box-shadow: none;
+}
+
+.lm-paragraph-bar > .lm-selection-ui {
+  position: static;
+  font-size: 12px;
+  line-height: 26px;
+  color: inherit;
+  box-shadow: none;
+}
+
+.lm-paragraph-bar > .lm-paragraph-note {
+  opacity: 0.75;
+}
+
+.lm-paragraph-bar > .lm-paragraph-button {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 13px;
+  background: rgba(127, 127, 140, 0.2);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (pointer: coarse) {
+  .lm-paragraph-bar > .lm-selection-ui {
+    font-size: 14px;
+    line-height: 36px;
+  }
+
+  .lm-paragraph-bar > .lm-paragraph-button {
+    height: 36px;
+    padding: 0 15px;
+    border-radius: 18px;
+  }
+}
+
 #lm-selection-button,
 #lm-ask-button {
   height: 30px;
@@ -510,6 +562,11 @@ body:has(> #lm-selection-toast) > #lm-translate-notice {
 
 ::highlight(lm-translated-dark) {
   background-color: rgba(150, 143, 240, 0.15);
+}
+
+/* 문단 하나만 원문으로 보는 중 */
+::highlight(lm-original) {
+  background-color: rgba(127, 127, 140, 0.16);
 }
 
 ::highlight(lm-selection) {

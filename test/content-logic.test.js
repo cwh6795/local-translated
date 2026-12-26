@@ -1161,9 +1161,10 @@ const loadJobs = (jobs, inView) => {
   const api = new Function('log', 'selectionJobs', 'inView', `
     const document = { hidden: false }, pageUi = () => null, fadeOut = () => {}, SELECTION_MAX_RETRIES = 3, BUBBLE_ID = 'b';
     let openJob = null, bubbleOffset = null, selectionTarget = null;
+    const paragraphs = [];
     const sendToBackground = (m) => log.push(m.action + m.requestId), renderJobs = () => {};
     const isJobInView = () => inView, openBubble = (job) => { openJob = job; job.seen = true; log.push('열림' + job.id); };
-    ${['finishSelectionRequest', 'stopJobPing', 'removeJob', 'closeBubble', 'unseenJobs', 'onSelectionPing'].map(extract).join('\n')}
+    ${['textJobs', 'finishSelectionRequest', 'stopJobPing', 'removeJob', 'closeBubble', 'unseenJobs', 'onSelectionPing'].map(extract).join('\n')}
     return { finishSelectionRequest, removeJob, closeBubble, unseenJobs, onSelectionPing, ids: () => selectionJobs.map((j) => j.id).join() };`)(log, jobs, inView);
   return { ...api, log };
 };
