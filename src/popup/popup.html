@@ -36,7 +36,10 @@
   <div class="error-msg" id="errorMsg"></div>
 
   <div class="auto-row" id="autoRow" hidden>
-    <span id="autoText"></span>
+    <div class="auto-lines">
+      <div class="auto-done" id="autoDone" hidden></div>
+      <div id="autoText"></div>
+    </div>
     <button class="btn-auto-stop" id="btnAutoStop">끄기</button>
   </div>
 
@@ -49,7 +52,7 @@
       <label for="modelSelect">모델</label>
       <select id="modelSelect"></select>
     </div>
-    <div class="row">
+    <div class="row" id="effortRow">
       <label for="reasoningEffort">Reasoning</label>
       <select id="reasoningEffort">
       <option value="none">off</option>
@@ -62,7 +65,7 @@
     </div>
   </div>
 
-  <div class="group">
+  <div class="group" id="runGroup">
     <div class="row">
       <label for="sourceLang">원본 언어</label>
       <select id="sourceLang">

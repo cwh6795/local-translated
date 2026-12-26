@@ -72,6 +72,7 @@ const modelSelect = $('#modelSelect');
 const btnSettings = $('#btnSettings');
 const autoRow = $('#autoRow');
 const autoText = $('#autoText');
+const autoDone = $('#autoDone'); // 완료 문구 — 자동 번역 줄이 있으면 한 상자에 넣어 높이를 아낀다
 const btnAutoStop = $('#btnAutoStop');
 const btnChat = $('#btnChat');
 const errorMsg = $('#errorMsg');
@@ -94,6 +95,7 @@ console.log('[LM Translate Popup] init');
 let currentTabId = null;
 loadSettings();       // 연결 확인은 설정 로드 후 — 그전엔 serverUrl이 기본값이라 엉뚱한 서버를 찌름
 setupStorageSync();
+setupFit();
 resolveActiveTabId().then((id) => {
   currentTabId = id;
   restoreSessionState();
@@ -187,6 +189,16 @@ function renderAutoState(state) {
   autoText.textContent = failed
     ? '서버 응답이 계속 실패해 자동 번역을 껐습니다'
     : state.active ? '새로 나타나는 글을 자동 번역 중' : '이 페이지의 자동 번역을 껐습니다';
+  placeDoneText();
+}
+
+// 완료 문구와 자동 번역 안내가 함께 있으면 한 상자에
+function placeDoneText() {
+  const done = progressContainer.classList.contains('done');
+  const together = done && !autoRow.hidden;
+  autoDone.hidden = !together;
+  autoDone.textContent = together ? progressText.textContent : '';
+  if (done) progressContainer.classList.toggle('visible', !together);
 }
 
 // ── 설정 ────────────────────────────────────────────────
@@ -472,7 +484,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       resetToIdle();
       // undoable = 취소·실패 전에 일부라도 페이지에 적용됨 — Undo를 살려둬야 되돌릴 수 있다
       viewRow.style.display = message.undoable ? '' : 'none';
-      progressContainer.classList.remove('visible');
+      progressContainer.classList.remove('visible', 'done');
+      placeDoneText();
       if (message.cancelled) showNotice(message.message); // 사용자가 시킨 일이므로 에러가 아님
       else showError(message.message);
       break;
@@ -488,6 +501,36 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return false;
 });
 
+// ── 창 높이에 맞추기 ────────────────────────────────────
+//
+// Safari는 팝업을 연 뒤 늘어난 내용에 맞춰 창을 키워 주지 않는다(iPhone은 늘 화면 절반).
+// 그래서 창을 키우는 대신, 줄이 생기면 덜 급한 줄을 접어 스크롤 없이 다 보이게 한다.
+// 접힌 설정은 '설정'에서 바꿀 수 있고, 창이 커지면(iPhone에서 위로 밀기) 다시 나온다.
+
+const FIT_STEPS = ['tight', 'fold-run', 'fold-effort'];
+
+function setupFit() {
+  // 막 열린 순간의 창 크기는 믿을 수 없어, 번역 전 내용의 높이는 언제나 들어간다고 본다
+  const idleHeight = document.body.offsetHeight;
+  const fit = () => {
+    fitPopup(Math.max(idleHeight, window.innerHeight));
+    changes.takeRecords(); // 접고 펴면서 생긴 변화로 다시 돌지 않게
+  };
+  const changes = new MutationObserver(fit);
+  changes.observe(document.body, {
+    subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['style', 'hidden', 'class'],
+  });
+  window.addEventListener('resize', fit);
+}
+
+function fitPopup(room) {
+  const classes = document.body.classList;
+  const show = (count) => FIT_STEPS.forEach((step, i) => classes.toggle(step, i < count));
+  let count = 0;
+  show(0);
+  while (count < FIT_STEPS.length && document.body.offsetHeight > room) show(++count);
+}
+
 // ── UI 헬퍼 ─────────────────────────────────────────────
 
 function showRunning() {
@@ -496,6 +539,7 @@ function showRunning() {
   btnCancel.style.display = '';
   progressContainer.classList.add('visible');
   progressContainer.classList.remove('done');
+  placeDoneText();
   hideError();
 }
 
@@ -517,6 +561,7 @@ function updateProgress(percent, segment) {
 function showDoneProgress(text) {
   progressContainer.classList.add('visible', 'done');
   progressText.textContent = text;
+  placeDoneText();
 }
 
 function showError(msg) {

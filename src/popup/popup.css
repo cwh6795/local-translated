@@ -259,8 +259,20 @@ svg {
   border-radius: 13px;
 }
 
-.auto-row[hidden] {
+.auto-row[hidden],
+.auto-done[hidden] {
   display: none;
+}
+
+.auto-lines {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.auto-done {
+  margin-bottom: 1px;
+  font-size: 12px;
+  color: var(--dim);
 }
 
 .btn-auto-stop {
@@ -334,6 +346,33 @@ svg {
   cursor: default;
 }
 
+/* ── 창보다 길어졌을 때 (popup.js의 fitPopup) ──
+   간격을 좁히고, 그래도 넘치면 번역 전에만 쓰는 줄부터 접는다 */
+.tight .status,
+.tight .actions,
+.tight .error-msg,
+.tight .auto-row,
+.tight .progress-container {
+  margin-bottom: 7px;
+}
+
+.tight .group + .group {
+  margin-top: 7px;
+}
+
+.tight .row {
+  height: 34px;
+}
+
+body.tight {
+  padding-bottom: 9px;
+}
+
+.fold-run #runGroup,
+.fold-effort #effortRow {
+  display: none;
+}
+
 @media (hover: hover) {
   .btn:hover:not(:disabled) {
     filter: brightness(0.95);
@@ -381,6 +420,10 @@ svg {
 
   .row {
     height: 42px;
+  }
+
+  .tight .row {
+    height: 37px;
   }
 
   .row select {

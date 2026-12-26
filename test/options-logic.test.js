@@ -306,6 +306,21 @@ test('팝업의 설정 버튼은 tabs.create + getURL로 연다 (openOptionsPage
     'openOptionsPage 호출부가 남아있으면 안 됨 (주석 언급은 무관)');
 });
 
+test('팝업: 창을 넘치면 덜 급한 줄부터 접고, 자리가 나면 편다', () => {
+  const on = new Set();
+  const heights = { tight: 25, 'fold-run': 76, 'fold-effort': 34 };
+  const body = {
+    classList: { toggle: (name, want) => (want ? on.add(name) : on.delete(name)) },
+    get offsetHeight() { return 450 - Array.from(on).reduce((sum, name) => sum + heights[name], 0); },
+  };
+  const { fitPopup } = loadFrom(popupSrc, ['fitPopup'], { document: { body }, FIT_STEPS: Object.keys(heights) });
+  const fit = (room) => { fitPopup(room); return Array.from(on).join(' '); };
+  assert.strictEqual(fit(430), 'tight');
+  assert.strictEqual(fit(350), 'tight fold-run');
+  assert.strictEqual(fit(200), 'tight fold-run fold-effort', '다 접어도 넘치면 스크롤');
+  assert.strictEqual(fit(800), '');
+});
+
 test('팝업 HTML에 설정 입력 폼이 남아있지 않음', () => {
   const html = readFile('popup/popup.html');
   assert.ok(!html.includes('settingsPanel'), '설정 패널은 options 페이지로 이동함');
