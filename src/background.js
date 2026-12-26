@@ -2366,7 +2366,7 @@ async function streamAnswer(chat, turn, config, request, controller, touch) {
   };
   const response = await postChat(`${config.serverUrl.replace(/\/+$/, '')}/v1/chat/completions`, body, config, controller.signal);
   if (effort !== 'none' && body.reasoning_effort !== effort) {
-    turn.note = `${turn.note} 이 모델은 ${effort}를 지원하지 않아 ${body.reasoning_effort}로 답했어요.`.trim();
+    turn.note = `${turn.note} 이 모델은 effort ${effort} 단계를 지원하지 않아 ${body.reasoning_effort} 단계로 답했어요.`.trim();
   }
   if (!response.ok) throw fail(`서버 오류 (HTTP ${response.status}) ${(await response.text()).slice(0, 200)}`);
 
