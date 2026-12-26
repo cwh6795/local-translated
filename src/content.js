@@ -1729,6 +1729,7 @@ function fadeOut(el) {
   setTimeout(() => withoutObserving(() => el.remove()), FADE_OUT_MS);
 }
 let tapWakeTimer = null;
+const RETURN_SETTLE_MS = 1500; // 돌아온 페이지가 읽던 자리를 되찾는 시간
 let returnedAt = 0; // 뒤로 가기로 돌아온 시각. 그 뒤로 사용자가 만지면 0
 let pressedAt = null; // 손가락이 닿은 자리
 let pageButtonHidden = false; // 아래로 스크롤하는 동안, 그리고 한동안 가만히 있으면 숨김. 질문 버튼도 함께 숨는다
@@ -1964,7 +1965,9 @@ function onPagePointer(event) {
   if (event.pointerType !== 'mouse') {
     // 바로 띄우면 이어서 오는 click이 방금 나타난 버튼에 떨어질 수 있다
     // 밀어서 뒤로 가는 손짓도 pointerup으로 끝난다
-    if (event.type === 'pointerup' && pressedAt && Math.hypot(event.clientX - pressedAt.x, event.clientY - pressedAt.y) < 10) {
+    // 링크를 누른 것은 떠나는 것이다 — 버튼을 부르면 나타난 채로 남아 돌아왔을 때 보인다
+    const leaving = event.target && event.target.closest && event.target.closest('a[href]');
+    if (event.type === 'pointerup' && !leaving && pressedAt && Math.hypot(event.clientX - pressedAt.x, event.clientY - pressedAt.y) < 10) {
       clearTimeout(tapWakeTimer);
       tapWakeTimer = setTimeout(wakePageButton, 300);
     }
@@ -1999,8 +2002,10 @@ function setupPageButton() {
   for (const type of ['pointerdown', 'wheel', 'keydown']) window.addEventListener(type, onPageTouched, { capture: true, passive: true });
   const returned = isBackNavigation();
   if (returned) returnedAt = Date.now();
-  pageButtonHidden = returned && pageButtonIdleSec() > 0;
+  pageButtonHidden = returned;
   renderPageButton();
+  // 버튼을 늘 보이게 했어도, 읽던 자리로 되돌아가는 동안 보였다가 숨지 않게 기다린다. 맨 위라면 그 뒤에 보여준다
+  if (returned && pageButtonIdleSec() === 0) setTimeout(() => { if (window.scrollY < 8) wakePageButton(); }, RETURN_SETTLE_MS);
   if (!pageButtonHidden) wakePageButton();
   // 글을 나중에 채우는 사이트. 이미 보여준 버튼을 또 부르면 숨자마자 다시 나온다
   setTimeout(() => {

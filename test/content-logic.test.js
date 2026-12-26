@@ -1187,11 +1187,30 @@ test('페이지 버튼: 가만히 있으면 숨고, 구석에 마우스를 대�
   ui.press(1, 100);
   assert.strictEqual(ui.pointer({ type: 'pointerup', pointerType: 'touch', clientX: 600, clientY: 100 }), true, '밀어서 뒤로 가기');
   ui.press(98, 101);
+  assert.strictEqual(ui.pointer({ type: 'pointerup', pointerType: 'touch', clientX: 100, clientY: 100, target: { closest: () => ({}) } }), true, '링크를 누르고 떠날 때는 부르지 않는다');
   assert.strictEqual(ui.pointer({ type: 'pointerup', pointerType: 'touch', clientX: 100, clientY: 100 }), false);
   assert.ok(ui.touched('keydown', 100) && ui.touched('wheel', 1500) && !ui.touched('wheel', 100), '돌아온 직후의 wheel은 밀던 관성');
   env.settings.pageButtonIdleSec = 0;
   ui.pointer({ type: 'pointermove', pointerType: 'mouse', clientX: 950, clientY: 700 });
   assert.strictEqual(ui.wait(), false, '0이면 숨기지 않는다');
+});
+
+test('페이지 버튼: 돌아온 페이지에서는 늘 보이게 했어도 숨긴 채 시작하고, 맨 위일 때만 나중에 보여준다', () => {
+  const run = (returned, idleSec, scrollY) => {
+    const log = [];
+    const deps = {
+      window: { scrollY, addEventListener() {} }, isBackNavigation: () => returned, pageButtonIdleSec: () => idleSec, RETURN_SETTLE_MS: 1500, PAGE_BUTTON_ID: 'x',
+      pageUi: () => null, setTimeout: (fn, ms) => { if (ms === 1500) fn(); }, log, onPageScroll: 0, onPagePointer: 0, onPageTouched: 0, hideButtonsOnLeave: 0,
+    };
+    new Function(...Object.keys(deps), `let lastScrollY, returnedAt, pageButtonHidden;
+      const renderPageButton = () => log.push(pageButtonHidden ? 'hidden' : 'shown'), wakePageButton = () => log.push('wake');
+      ${extract('setupPageButton')} setupPageButton();`)(...Object.values(deps));
+    return log.join();
+  };
+  assert.strictEqual(run(false, 0, 0), 'shown,wake');
+  assert.strictEqual(run(true, 0, 900), 'hidden');
+  assert.strictEqual(run(true, 0, 0), 'hidden,wake');
+  assert.strictEqual(run(true, 3, 0), 'hidden');
 });
 
 // ── 선택 번역 ───────────────────────────────────────────
