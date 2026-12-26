@@ -647,7 +647,10 @@ function injectUnit(unit, translated, plain) {
   for (const n of nodes) if (n.parentNode === parent) parent.removeChild(n);
   for (const n of inserted) parent.insertBefore(n, anchor);
   for (const n of inserted) markTranslated(n);
-  unit.record = { parent, originalNodes: nodes, originalNext, insertedNodes: inserted, snapshots, unit, texts };
+  // 원문 그대로 돌아온 글에는 '번역한 글 표시'를 칠하지 않는다
+  const plainOf = (s) => stripMarkers(s).replace(/\s+/g, ' ').trim();
+  const tinted = plainOf(translated) === plainOf(unit.text) ? [] : texts;
+  unit.record = { parent, originalNodes: nodes, originalNext, insertedNodes: inserted, snapshots, unit, texts: tinted };
   unitUndoRecords.push(unit.record);
   unit.translated = translated;
   return 'ok';
@@ -1243,7 +1246,9 @@ function retintTranslated() {
   CSS.highlights.delete('lm-translated-dark');
   if (settings.highlightTranslated !== true || showingOriginal) return;
   for (const r of unitUndoRecords) tintTranslated(r.texts);
-  tintTranslated(Array.from(originalMap.values(), (entry) => entry.node).filter((node) => translatedNodes.has(node)));
+  tintTranslated(Array.from(originalMap.values())
+    .filter(({ node, originalFull }) => translatedNodes.has(node) && node.data !== originalFull)
+    .map(({ node }) => node));
 }
 
 // 효과를 넣으면 화면은 한 박자 뒤에 바뀐다 — 바뀐 뒤의 상태가 필요하면 done에서 읽을 것

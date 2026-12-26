@@ -780,6 +780,15 @@ test('injectUnit: plain 모드는 검증 없이 평문 주입 (서식 포기)', 
   assert.strictEqual(p.childNodes.length, 1, '평문 텍스트 노드 1개로 교체');
 });
 
+test('injectUnit: 원문 그대로 돌아온 글은 번역한 글로 표시하지 않는다', () => {
+  const records = [];
+  const fns = loadInjectFns(new WeakSet(), records);
+  const make = () => buildUnit(fns, makeEl('p', [makeText('Fetch '), makeEl('a', [makeText('API')])]));
+  assert.strictEqual(fns.injectUnit(make(), 'Fetch  <a0>API</a0>', false), 'ok');
+  assert.strictEqual(fns.injectUnit(make(), '가져오기 <a0>API</a0>', false), 'ok');
+  assert.strictEqual(records.map((r) => r.texts.length).join(), '0,2');
+});
+
 test('injectUnit: 주입된 최상위 노드들이 WeakSet에 기록됨', () => {
   const translatedNodes = new WeakSet();
   const fns = loadInjectFns(translatedNodes, []);
