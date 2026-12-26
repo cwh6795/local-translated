@@ -207,13 +207,20 @@ test('연결 확인은 설정 로드 후에 실행 (기본 URL로 엉뚱한 서�
 
 test('readFieldValue: 숫자 필드는 parseInt || 기본, 동시 요청 수만 하한 1', () => {
   const DEFAULT_SETTINGS = extractDefaults(optionsSrc);
-  const { readFieldValue } = loadFrom(optionsSrc, ['readFieldValue'], { DEFAULT_SETTINGS });
+  const { readFieldValue } = loadFrom(optionsSrc, ['readFieldValue', 'readOptionalNumber'], { DEFAULT_SETTINGS });
   const int = (field, value) => readFieldValue(field, { value });
   assert.strictEqual(int({ id: 'maxTokens', kind: 'int' }, '2048'), 2048);
   assert.strictEqual(int({ id: 'maxTokens', kind: 'int' }, ''), 0, '빈 값 → 0(자동 계산)');
   assert.strictEqual(int({ id: 'maxSegmentChars', kind: 'int' }, 'abc'), 0, '숫자 아님 → 0');
   assert.strictEqual(int({ id: 'maxConcurrentRequests', kind: 'int', min: 1 }, ''), 1, '동시 요청 수는 0이 아니라 1');
   assert.strictEqual(int({ id: 'maxConcurrentRequests', kind: 'int', min: 1 }, '4'), 4);
+  const optional = (field, text) => int({ kind: 'optional', ...field }, text);
+  assert.strictEqual(optional({ max: 2 }, ''), '', '비우면 서버 기본값');
+  assert.strictEqual(optional({ max: 2 }, '0'), 0, '0은 정한 값');
+  assert.strictEqual(optional({ max: 2 }, '0.3'), 0.3);
+  assert.strictEqual(optional({ max: 2 }, '9'), 2);
+  assert.strictEqual(optional({ max: 2 }, '-1'), '');
+  assert.strictEqual(optional({ whole: true }, '20.4'), 20);
 });
 
 test('readFieldValue: 텍스트 필드는 trim, 비면 기본값', () => {

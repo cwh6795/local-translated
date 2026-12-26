@@ -249,6 +249,30 @@
             <input type="number" id="apiTimeout" inputmode="numeric" min="0" placeholder="자동">
           </div>
         </div>
+        <div class="group">
+          <div class="row">
+            <div class="name">
+              <label for="temperature">Temperature</label><button type="button" class="info" data-info="temperatureInfo" aria-haspopup="dialog" aria-label="Temperature 설명"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M12 11v5.4"/><path class="dot" d="M12 7.6h.01"/></svg></button>
+              <p class="desc">낮을수록 답이 일정합니다. 비워두면 서버 기본값입니다.</p>
+              <ul id="temperatureInfo" hidden><li>Temperature, Top P, Top K는 비워두면 보내지 않습니다. 서버에 정해 둔 값이 쓰입니다.</li><li>숫자를 넣으면 번역과 질문 모두에 그 값을 씁니다.</li><li>번역 줄이 빠지거나 서식이 자주 깨지면 Temperature를 0.3처럼 낮춰 보세요.</li></ul>
+            </div>
+            <input type="number" id="temperature" inputmode="decimal" min="0" step="any" placeholder="서버 값">
+          </div>
+          <div class="row">
+            <div class="name">
+              <label for="topP">Top P</label>
+              <p class="desc">비워두면 서버 기본값입니다.</p>
+            </div>
+            <input type="number" id="topP" inputmode="decimal" min="0" step="any" placeholder="서버 값">
+          </div>
+          <div class="row">
+            <div class="name">
+              <label for="topK">Top K</label>
+              <p class="desc">비워두면 서버 기본값입니다.</p>
+            </div>
+            <input type="number" id="topK" inputmode="numeric" min="0" step="any" placeholder="서버 값">
+          </div>
+        </div>
       </section>
 
       <section class="panel" id="panel-display" aria-labelledby="pageTitle" hidden>

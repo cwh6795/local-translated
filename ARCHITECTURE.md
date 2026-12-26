@@ -416,7 +416,6 @@ Content-Type: application/json
       "content": "0: text0\n1: text1\n2: text2"
     }
   ],
-  "temperature": 0.3,
   "max_tokens": 2048,          // 자동 계산 또는 사용자 설정
   "reasoning_effort": "medium" // 선택적 (reasoning 모델용)
 }

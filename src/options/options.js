@@ -25,6 +25,9 @@ const DEFAULT_SETTINGS = {
   filterEnabled: false,
   contextEnabled: true,
   maxConcurrentRequests: 1,
+  temperature: '',           // 빈 값 = 보내지 않음(서버 기본값)
+  topP: '',
+  topK: '',
   highlightTranslated: false,
   highlightColor: '#7f77dd',
   highlightStrength: 'light',
@@ -59,6 +62,9 @@ const FIELDS = [
   { id: 'maxTokens', kind: 'int', auto: true },
   { id: 'apiTimeout', kind: 'int', auto: true },
   { id: 'maxConcurrentRequests', kind: 'int', min: 1 },
+  { id: 'temperature', kind: 'optional', max: 2 },
+  { id: 'topP', kind: 'optional', max: 1 },
+  { id: 'topK', kind: 'optional', whole: true },
   { id: 'saveTranslations', kind: 'bool' },
   { id: 'autoTranslate', kind: 'bool' },
   { id: 'selectionTranslate', kind: 'bool' },
@@ -186,9 +192,18 @@ function readFieldValue(field, el) {
   if (field.kind === 'bool') return el.checked;
   if (field.kind === 'lines') return readLines(el.value); // 전부 지우면 빈 목록 — 기본값으로 되돌리지 않는다
   if (field.kind === 'int') return parseInt(el.value, 10) || (field.min || 0);
+  if (field.kind === 'optional') return readOptionalNumber(field, el.value);
   if (field.kind === 'url') return normalizeServerUrl(el.value) || DEFAULT_SETTINGS[field.id];
   if (field.kind === 'text') return el.value.trim() || DEFAULT_SETTINGS[field.id];
   return el.value || DEFAULT_SETTINGS[field.id];
+}
+
+// 비우면 ''(서버 기본값). 0은 정한 값이므로 빈 값과 구분한다
+function readOptionalNumber(field, text) {
+  const value = parseFloat(text);
+  if (!(value >= 0)) return '';
+  const capped = Math.min(value, field.max || Infinity);
+  return field.whole ? Math.round(capped) : capped;
 }
 
 // 한 줄에 하나씩. 빈 줄과 같은 줄은 버린다
@@ -255,7 +270,7 @@ function setupFieldListeners() {
     // 텍스트/숫자도 input이 아니라 change(blur·Enter)에 저장 — 키 입력마다 쓰지 않기 위함
     el.addEventListener('change', () => {
       const value = readFieldValue(field, el);
-      if (field.kind === 'url') el.value = value; // http:// 보정 결과를 바로 보여준다
+      if (field.kind === 'url' || field.kind === 'optional') el.value = value; // 보정 결과를 바로 보여준다
       if (SERVER_FIELDS.indexOf(field.id) >= 0) {
         const id = activeServer(current).id; // 저장이 밀리는 사이 서버를 바꿔도 원래 서버에 기록
         const changes = { [field.id]: value };

@@ -556,6 +556,14 @@ test('배선: callChatCompletions가 contextBlock을 받아 buildSystemPrompt로
     '시스템 프롬프트가 buildSystemPrompt 호출로 조립');
 });
 
+test('샘플링 값: 정한 것만 보내고, 비우면 서버 기본값에 맡긴다', () => {
+  const { samplingParams } = load(['samplingParams']);
+  assert.strictEqual(JSON.stringify(samplingParams({ temperature: '', topP: '', topK: '' })), '{}');
+  assert.strictEqual(JSON.stringify(samplingParams({ temperature: 0, topP: 0.8, topK: 20 })), '{"temperature":0,"top_p":0.8,"top_k":20}');
+  assert.ok(!/temperature: [\d.]/.test(src), '요청에 값을 박아 두지 않는다');
+  assert.strictEqual(src.split('...samplingParams(').length - 1, 4, '번역·전처리·문서 분석·질문');
+});
+
 test('배선: translateItems가 contextBlock을 받아 callChatCompletions에 전달', () => {
   assert.ok(src.includes('function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock, onGroupTranslated, nextGroup)'),
     'translateItems 시그니처에 contextBlock');
@@ -1673,7 +1681,7 @@ test('streamAnswer: 생각과 답을 따로 모으고, 답이 시작되면 생�
       postChat: (url, body) => { body.reasoning_effort = used; return { ok: true, body: { getReader: () => ({ read: () => chunks.shift() }) } }; },
       chrome: { tabs: { sendMessage: (id, m) => { sent.push(m); return { catch() {} }; } } },
     };
-    const body = ['streamAnswer', 'parseStream', 'visibleAnswer', 'visibleThinking'].map(extract).join('\n').replace(/\bawait /g, '').replace(/\basync /g, '');
+    const body = ['streamAnswer', 'samplingParams', 'parseStream', 'visibleAnswer', 'visibleThinking'].map(extract).join('\n').replace(/\bawait /g, '').replace(/\basync /g, '');
     const turn = { notice: '', note: '', answer: '예전 답' };
     new Function(...Object.keys(deps), `${body}\nreturn streamAnswer;`)(...Object.values(deps))({ id: 'c', tabId: 1 }, turn, { serverUrl: 'x', reasoningEffort: effort }, { messages: [] }, {}, () => {});
     return { turn, sent, published };

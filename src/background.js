@@ -33,6 +33,9 @@ const DEFAULT_SETTINGS = {
   filterEnabled: false,
   contextEnabled: true,
   maxConcurrentRequests: 1,
+  temperature: '',           // 빈 값 = 보내지 않음(서버 기본값)
+  topP: '',
+  topK: '',
   highlightTranslated: false, // 번역한 글에 옅은 배경 (content script가 소비)
   highlightColor: '#7f77dd',
   highlightStrength: 'light', // 'light' | 'medium' | 'strong'
@@ -1255,7 +1258,7 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
       model: settings.model,
       messages: [{ role: 'user', content: prompt }],
       max_tokens: Math.max(2560, groupSize * 80) + prepReasoningTokens(settings),
-      temperature: 0,
+      ...samplingParams(settings),
       reasoning_effort: settings.reasoningEffort || 'none',
     };
 
@@ -1539,7 +1542,7 @@ List up to 15 key terms in the Glossary that must be translated consistently acr
       model: settings.model,
       messages: [{ role: 'user', content: prompt }],
       max_tokens: 1024 + prepReasoningTokens(settings),
-      temperature: 0,
+      ...samplingParams(settings),
       reasoning_effort: settings.reasoningEffort || 'none',
     };
 
@@ -1855,8 +1858,7 @@ async function handleTranslateText(tabId, { requestId, text, context, previous }
     const lines = text.split('\n');
     const cached = previous ? await readContextCache(tabId) : null;
     const contextBlock = textContext(context, previous, cached && cached.url === url ? cached.block : '');
-    // 같은 답이 다시 나오지 않도록 조금 더 자유롭게
-    const response = await callChatCompletions(lines, settings.sourceLang, previous ? { ...settings, temperature: 0.7 } : settings, session, contextBlock);
+    const response = await callChatCompletions(lines, settings.sourceLang, settings, session, contextBlock);
     const translated = joinTranslatedLines(response, lines);
     await reply(translated ? { text: translated } : { error: '모델이 번역을 돌려주지 않았습니다.' });
   } catch (err) {
@@ -2362,7 +2364,7 @@ async function streamAnswer(chat, turn, config, request, controller, touch) {
   };
   const effort = config.reasoningEffort || 'none';
   const body = {
-    model: config.model, messages: request.messages, max_tokens: request.maxTokens, temperature: 0.3,
+    model: config.model, messages: request.messages, max_tokens: request.maxTokens, ...samplingParams(config),
     stream: true, reasoning_effort: effort,
   };
   const response = await postChat(`${config.serverUrl.replace(/\/+$/, '')}/v1/chat/completions`, body, config, controller.signal);
@@ -2450,6 +2452,15 @@ function otherEfforts(effort) {
   return at < 0 ? [] : [...EFFORTS.slice(0, at).reverse(), ...EFFORTS.slice(at + 1)];
 }
 
+// 직접 정한 값만 보낸다 — 모델마다 맞는 값이 달라 나머지는 서버 기본값에 맡긴다. 0도 정한 값이다
+function samplingParams(settings) {
+  const params = {};
+  for (const [key, name] of [['temperature', 'temperature'], ['topP', 'top_p'], ['topK', 'top_k']]) {
+    if (typeof settings[key] === 'number') params[name] = settings[key];
+  }
+  return params;
+}
+
 async function postChat(apiUrl, body, settings, signal) {
   const send = () => fetch(apiUrl, {
     method: 'POST',
@@ -2516,7 +2527,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
         content: texts.map((t, i) => `${i}: ${t}`).join('\n'),
       },
     ],
-    temperature: settings.temperature || 0.3,
+    ...samplingParams(settings),
     max_tokens: maxTokens,
     stream: !!onLines,
     reasoning_effort: settings.reasoningEffort || 'none',

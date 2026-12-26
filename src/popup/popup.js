@@ -25,6 +25,9 @@ const DEFAULT_SETTINGS = {
   filterEnabled: false,      // LLM-based pre-filter for non-translatable units
   contextEnabled: true,      // document-wide context block (metadata + LLM brief)
   maxConcurrentRequests: 1,  // 전역 동시 LLM 요청 수 (서버 병렬 설정과 맞출 것)
+  temperature: '',           // 빈 값 = 보내지 않음(서버 기본값)
+  topP: '',
+  topK: '',
   sourceLang: 'auto',
   translationMode: 'batch',  // 'batch' | 'full'
   maxTokens: 0,              // 0 = auto-calculate
