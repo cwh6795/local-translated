@@ -1729,8 +1729,11 @@ function fadeOut(el) {
   setTimeout(() => withoutObserving(() => el.remove()), FADE_OUT_MS);
 }
 let tapWakeTimer = null;
-const RETURN_SETTLE_MS = 1500; // 돌아온 페이지가 읽던 자리를 되찾는 시간
-let returnedAt = 0; // 뒤로 가기로 돌아온 시각. 그 뒤로 사용자가 만지면 0
+const BACK_SHOW_DELAY_MS = 600; // 밀어서 뒤로 가면 Safari가 이전 화면의 사진을 잠시 덮어 둔다
+let movedAt = 0; // 페이지를 옮긴 시각. 그 뒤로 사용자가 만지면 0
+let shownView = null; // 버튼을 보여준 화면의 주소 — 새로 열지 않고 화면만 바꾸는 사이트에서 옮긴 것을 알아챈다
+let moveTimer = null;
+let lateButtonTimer = null;
 let pressedAt = null; // 손가락이 닿은 자리
 let pageButtonHidden = false; // 아래로 스크롤하는 동안, 그리고 한동안 가만히 있으면 숨김. 질문 버튼도 함께 숨는다
 let pageButtonIdleTimer = null;
@@ -1835,6 +1838,7 @@ function renderPageButton() {
       el.addEventListener('touchend', onPageButtonTouchEnd, { passive: false });
       el.append(...pageButtonArt());
       document.body.appendChild(el);
+      startHidden(el, 'lm-hidden');
     }
     const label = pageButtonLabel(manualRunning, translated, showingOriginal, pageButtonPending !== null, autoBusy);
     const shortcut = translated && !manualRunning && !autoBusy ? settings.shortcutToggle : settings.shortcutTranslate;
@@ -1956,8 +1960,8 @@ function isPointingAtButtons() {
 
 function onPageTouched(event) {
   if (event.type === 'pointerdown') pressedAt = { x: event.clientX, y: event.clientY };
-  // 트랙패드로 밀어서 돌아온 직후에는 남은 관성이 wheel로 온다
-  if (event.type !== 'wheel' || Date.now() - returnedAt > 1000) returnedAt = 0;
+  // 트랙패드로 밀어서 옮긴 직후에는 남은 관성이 wheel로 온다
+  if (event.type !== 'wheel' || Date.now() - movedAt > 1000) movedAt = 0;
 }
 
 // 숨은 버튼을 다시 부르기 — 마우스는 구석으로 가져갈 때, 터치는 톡 칠 때(스크롤은 pointerup 대신 pointercancel이 온다)
@@ -1965,9 +1969,8 @@ function onPagePointer(event) {
   if (event.pointerType !== 'mouse') {
     // 바로 띄우면 이어서 오는 click이 방금 나타난 버튼에 떨어질 수 있다
     // 밀어서 뒤로 가는 손짓도 pointerup으로 끝난다
-    // 링크를 누른 것은 떠나는 것이다 — 버튼을 부르면 나타난 채로 남아 돌아왔을 때 보인다
-    const leaving = event.target && event.target.closest && event.target.closest('a[href]');
-    if (event.type === 'pointerup' && !leaving && pressedAt && Math.hypot(event.clientX - pressedAt.x, event.clientY - pressedAt.y) < 10) {
+    // 링크를 누르면 옮겨 간 페이지에서 나타나므로 떠나는 페이지에서는 부르지 않는다
+    if (event.type === 'pointerup' && !isLinkPress(event) && pressedAt && Math.hypot(event.clientX - pressedAt.x, event.clientY - pressedAt.y) < 10) {
       clearTimeout(tapWakeTimer);
       tapWakeTimer = setTimeout(wakePageButton, 300);
     }
@@ -1982,9 +1985,10 @@ function onPageScroll() {
   if (Math.abs(moved) < 8 && y > 0) return;
   lastScrollY = y;
   lastUserScrollAt = Date.now();
-  const hidden = moved > 0 && y > 0;
-  if (!hidden && returnedAt) return; // Safari나 사이트가 보던 자리로 되돌리는 스크롤
-  if (!hidden) wakePageButton();
+  // 옮긴 뒤 만지기 전의 스크롤은 Safari나 사이트가 보던 자리로 되돌리는 것이다
+  const hidden = movedAt ? pageButtonHidden : moved > 0 && y > 0;
+  if (!hidden && !movedAt) wakePageButton();
+  if (hidden && !movedAt) clearTimeout(tapWakeTimer); // 나타나기를 기다리는 사이에 읽어 내려간다
   const missing = !pageUi(PAGE_BUTTON_ID); // 사이트가 body를 갈아끼운 경우
   if (hidden === pageButtonHidden && !missing) return;
   pageButtonHidden = hidden;
@@ -1992,48 +1996,58 @@ function onPageScroll() {
 }
 
 function setupPageButton() {
-  lastScrollY = window.scrollY;
   window.addEventListener('scroll', onPageScroll, { passive: true });
   for (const type of ['pointermove', 'pointerup']) window.addEventListener(type, onPagePointer, { capture: true, passive: true });
-  window.addEventListener('pagehide', hideButtonsOnLeave);
-  window.addEventListener('pageshow', (e) => { if (e.persisted) returnedAt = Date.now(); });
-  // 새로 열지 않고 화면만 바꾸는 사이트에서는 pagehide 없이 이것만 온다
-  window.addEventListener('popstate', () => { returnedAt = Date.now(); hideButtonsOnLeave(); });
   for (const type of ['pointerdown', 'wheel', 'keydown']) window.addEventListener(type, onPageTouched, { capture: true, passive: true });
-  const returned = isBackNavigation();
-  if (returned) returnedAt = Date.now();
-  pageButtonHidden = returned;
+  // 떠난 페이지는 멈춘 채 남아, 돌아오면 남은 타이머가 이어서 돈다
+  window.addEventListener('pagehide', () => { clearTimeout(tapWakeTimer); clearTimeout(pageButtonIdleTimer); });
+  window.addEventListener('pageshow', (e) => { if (e.persisted) showButtonsAfterMove(BACK_SHOW_DELAY_MS); });
+  window.addEventListener('popstate', () => { if (pageKey() !== shownView.key) showButtonsAfterMove(BACK_SHOW_DELAY_MS); });
+  window.addEventListener('click', watchPageMove, { capture: true, passive: true });
+  showButtonsAfterMove();
+}
+
+// 규칙은 하나다: 페이지를 옮기면 버튼이 나타나고, 그 뒤로는 사용자가 직접 스크롤할 때(또는 가만히 있을 때)만 숨는다
+function showButtonsAfterMove(delay) {
+  movedAt = Date.now();
+  lastScrollY = window.scrollY;
+  shownView = { key: pageKey(), historyLength: history.length };
+  clearInterval(moveTimer);
+  clearTimeout(tapWakeTimer);
   renderPageButton();
-  // 버튼을 늘 보이게 했어도, 읽던 자리로 되돌아가는 동안 보였다가 숨지 않게 기다린다. 맨 위라면 그 뒤에 보여준다
-  if (returned && pageButtonIdleSec() === 0) setTimeout(() => { if (window.scrollY < 8) wakePageButton(); }, RETURN_SETTLE_MS);
-  if (!pageButtonHidden) wakePageButton();
+  // 덮인 동안 나타나면 움직임이 안 보이고 갑자기 튀어나온 것처럼 보인다
+  if (delay) tapWakeTimer = setTimeout(wakePageButton, delay);
+  else wakePageButton();
   // 글을 나중에 채우는 사이트. 이미 보여준 버튼을 또 부르면 숨자마자 다시 나온다
-  setTimeout(() => {
+  clearTimeout(lateButtonTimer);
+  lateButtonTimer = setTimeout(() => {
     const had = !!pageUi(PAGE_BUTTON_ID);
     renderPageButton();
-    if (!had && !returned && pageUi(PAGE_BUTTON_ID)) wakePageButton();
+    if (!had && pageUi(PAGE_BUTTON_ID)) wakePageButton();
   }, 3500);
 }
 
-function isBackNavigation() {
-  const [entry] = performance.getEntriesByType('navigation');
-  return !!entry && entry.type === 'back_forward';
+// 화면만 바꾸는 사이트가 앞으로 갈 때는 알려 주는 이벤트가 없다. 누른 뒤 5초 동안 주소를 본다
+function watchPageMove(event) {
+  if (!event.isTrusted) return;
+  const sinceClick = isLinkPress(event) ? 0 : Infinity; // 뒤로 갔다가 다시 앞으로 가면 방문 기록 수가 그대로다
+  shownView = { key: pageKey(), historyLength: history.length };
+  let left = 20;
+  clearInterval(moveTimer);
+  moveTimer = setInterval(() => {
+    if (--left <= 0) clearInterval(moveTimer);
+    if (isRouteChange(shownView, { key: pageKey(), historyLength: history.length, sinceClick })) showButtonsAfterMove();
+  }, 250);
 }
 
-// 떠난 페이지는 멈춘 채 남아, 뒤로 가기로 돌아오면 남은 타이머와 움직임이 이어서 돈다.
-// 버튼이 나왔다 들어가 보이지 않게 미리 숨겨 둔다
-function hideButtonsOnLeave() {
-  clearTimeout(tapWakeTimer);
-  if (pageButtonIdleSec() === 0) return;
-  clearTimeout(pageButtonIdleTimer);
-  pageButtonHidden = true;
-  const buttons = [pageUi(PAGE_BUTTON_ID), chatUi && chatUi.launcher].filter(Boolean);
-  for (const el of buttons) el.style.transition = 'none';
-  renderPageButton();
-  for (const el of buttons) {
-    el.getBoundingClientRect(); // 움직임 없이 숨은 모습을 지금 확정한다
-    el.style.transition = '';
-  }
+function isLinkPress(event) {
+  return event.composedPath().some((el) => el.tagName === 'A' && !!el.href);
+}
+
+// 숨은 모습을 먼저 확정해 두면 이어서 보일 때 스크롤로 나타날 때와 같은 움직임이 생긴다
+function startHidden(el, className) {
+  el.classList.add(className);
+  el.getBoundingClientRect();
 }
 
 // 단축키·페이지 버튼으로 시작·취소한 번역의 안내 — 팝업이 닫혀 있어 보여줄 곳이 페이지뿐이다
@@ -3725,7 +3739,10 @@ function renderChatLauncher() {
   withoutObserving(() => {
     if (!label && !chatOpen && (!chatUi || chatUi.panel.hidden)) { if (chatUi) chatUi.host.remove(); return; }
     if (!chatUi) chatUi = buildChatUi();
-    if (!chatUi.host.isConnected) document.body.appendChild(chatUi.host);
+    if (!chatUi.host.isConnected) {
+      document.body.appendChild(chatUi.host);
+      startHidden(chatUi.launcher, 'away');
+    }
     const name = label === '질문' ? '이 페이지에 질문하기' : label;
     chatUi.launcher.setAttribute('aria-label', name);
     chatUi.launcher.title = settings.shortcutChat ? `${name} (${shortcutText(settings.shortcutChat)})` : name;
@@ -4121,6 +4138,7 @@ textarea:focus { outline: 2px solid var(--accent); }
   .panel, .panel.closing { --away: none; --fade: 0; animation-duration: .12s; }
   .levels { transition: none; }
   .dot, .line, .busy .think-state { animation: none; }
+  .launcher.away:not(:focus-visible) { transform: none; }
   .launcher g { transform: none; transition: opacity .22s ease; }
   .ready .check, .unanswered .bang { transition: none; }
 }

@@ -1125,13 +1125,13 @@ test('페이지 버튼: 손을 뗄 때 처리하고 기본 동작(두 번 톡 �
 });
 
 test('페이지 버튼: 아래로 내리면 숨고 올리면 나타난다', () => {
-  const env = { y: 0, returnedAt: 0 };
+  const env = { y: 0, movedAt: 0 };
   const step = new Function('env', `
     let lastScrollY = 0, pageButtonHidden = false; const PAGE_BUTTON_ID = 'x';
     const document = { documentElement: { scrollHeight: 2000 } }, pageUi = () => ({});
     const window = { innerHeight: 800, get scrollY() { return env.y; } };
-    const renderPageButton = () => {}, wakePageButton = () => { pageButtonHidden = false; };
-    ${extract('onPageScroll').replace(/returnedAt/g, 'env.returnedAt')}
+    const tapWakeTimer = 1, clearTimeout = () => {}, renderPageButton = () => {}, wakePageButton = () => { pageButtonHidden = false; };
+    ${extract('onPageScroll').replace(/movedAt/g, 'env.movedAt')}
     return (y) => { env.y = y; onPageScroll(); return pageButtonHidden; };`)(env);
   assert.strictEqual(step(100), true);
   assert.strictEqual(step(96), true, '작은 흔들림은 무시');
@@ -1141,39 +1141,30 @@ test('페이지 버튼: 아래로 내리면 숨고 올리면 나타난다', () =
   assert.strictEqual(step(1200), true, '바닥에서 튕겨 돌아오는 건 위로 스크롤이 아님');
   assert.strictEqual(step(0), false);
   step(900);
-  env.returnedAt = Date.now() - 5000;
-  assert.strictEqual(step(300), true, '돌아온 뒤 만지기 전에는 늦게 되돌리는 스크롤도 무시');
+  env.movedAt = Date.now() - 5000;
+  assert.strictEqual(step(300), true, '옮긴 뒤 만지기 전에는 늦게 되돌리는 스크롤도 무시');
   assert.strictEqual(step(0), true, '화면만 바꾸는 사이트가 맨 위로 옮기는 것도');
+  env.movedAt = 0;
+  step(100);
+  step(50);
+  env.movedAt = Date.now();
+  assert.strictEqual(step(1000), false, '보이는 버튼을 숨기지도 않는다');
   step(900);
-  env.returnedAt = 0;
+  env.movedAt = 0;
   assert.strictEqual(step(200), false);
-});
-
-test('페이지 버튼: 페이지를 떠날 때 움직임 없이 숨고 남은 타이머를 지운다', () => {
-  const run = (idleSec) => new Function('idleSec', `
-    const log = [], el = { style: { set transition(v) { log.push('t:' + v); } }, getBoundingClientRect() { log.push('flush'); } };
-    let pageButtonHidden = false, tapWakeTimer = 'tap', pageButtonIdleTimer = 'idle', chatUi = null;
-    const PAGE_BUTTON_ID = 'x', settings = { pageButtonIdleSec: idleSec }, pageUi = () => el;
-    const clearTimeout = (t) => log.push(t), renderPageButton = () => log.push('hidden:' + pageButtonHidden);
-    ${extract('pageButtonIdleSec')}
-    ${extract('hideButtonsOnLeave')}
-    hideButtonsOnLeave();
-    return log.join();`)(idleSec);
-  assert.strictEqual(run(3), 'tap,idle,t:none,hidden:true,flush,t:');
-  assert.strictEqual(run(0), 'tap', '숨기지 않는 설정');
 });
 
 test('페이지 버튼: 가만히 있으면 숨고, 구석에 마우스를 대거나 화면을 톡 치면 나타난다', () => {
   const env = { pending: null, hover: false, settings: { pageButtonIdleSec: 4 } };
   const ui = new Function('env', `
-    let pageButtonHidden = true, pageButtonIdleTimer = null, tapWakeTimer = null, chatUi = null, idle = null, pressedAt = null, returnedAt = 0;
+    let pageButtonHidden = true, pageButtonIdleTimer = null, tapWakeTimer = null, chatUi = null, idle = null, pressedAt = null, movedAt = 0;
     const settings = env.settings, PAGE_BUTTON_ID = 'x', window = { innerWidth: 1000, innerHeight: 800 };
     const pageUi = () => ({ matches: () => env.hover }), isTouchDevice = () => false, renderPageButton = () => {};
     const clearTimeout = () => { idle = null; };
     const setTimeout = (fn, ms) => { if (ms === 4000) idle = fn; else fn(); return 1; };
-    ${['pageButtonIdleSec', 'wakePageButton', 'isPointingAtButtons', 'onPageTouched', 'onPagePointer'].map(extract).join('\n').replace(/pageButtonPending/g, 'env.pending')}
-    return { press: (clientX, clientY) => onPageTouched({ type: 'pointerdown', clientX, clientY }), touched: (type, ago) => { returnedAt = Date.now() - ago; onPageTouched({ type }); return returnedAt === 0; },
-      pointer: (e) => { onPagePointer(e); return pageButtonHidden; }, wait: () => { if (idle) idle(); return pageButtonHidden; } };`)(env);
+    ${['pageButtonIdleSec', 'wakePageButton', 'isPointingAtButtons', 'onPageTouched', 'onPagePointer', 'isLinkPress'].map(extract).join('\n').replace(/pageButtonPending/g, 'env.pending')}
+    return { press: (clientX, clientY) => onPageTouched({ type: 'pointerdown', clientX, clientY }), touched: (type, ago) => { movedAt = Date.now() - ago; onPageTouched({ type }); return movedAt === 0; },
+      pointer: (e) => { onPagePointer({ composedPath: () => [], ...e }); return pageButtonHidden; }, wait: () => { if (idle) idle(); return pageButtonHidden; } };`)(env);
   assert.strictEqual(ui.pointer({ type: 'pointermove', pointerType: 'mouse', clientX: 300, clientY: 700 }), true, '본문 위에서는 그대로');
   assert.strictEqual(ui.pointer({ type: 'pointermove', pointerType: 'mouse', clientX: 950, clientY: 700 }), false);
   env.hover = true;
@@ -1187,7 +1178,7 @@ test('페이지 버튼: 가만히 있으면 숨고, 구석에 마우스를 대�
   ui.press(1, 100);
   assert.strictEqual(ui.pointer({ type: 'pointerup', pointerType: 'touch', clientX: 600, clientY: 100 }), true, '밀어서 뒤로 가기');
   ui.press(98, 101);
-  assert.strictEqual(ui.pointer({ type: 'pointerup', pointerType: 'touch', clientX: 100, clientY: 100, target: { closest: () => ({}) } }), true, '링크를 누르고 떠날 때는 부르지 않는다');
+  assert.strictEqual(ui.pointer({ type: 'pointerup', pointerType: 'touch', clientX: 100, clientY: 100, composedPath: () => [{ tagName: 'SPAN' }, { tagName: 'A', href: '/x' }] }), true, '링크를 누르고 떠날 때는 부르지 않는다');
   assert.strictEqual(ui.pointer({ type: 'pointerup', pointerType: 'touch', clientX: 100, clientY: 100 }), false);
   assert.ok(ui.touched('keydown', 100) && ui.touched('wheel', 1500) && !ui.touched('wheel', 100), '돌아온 직후의 wheel은 밀던 관성');
   env.settings.pageButtonIdleSec = 0;
@@ -1195,22 +1186,34 @@ test('페이지 버튼: 가만히 있으면 숨고, 구석에 마우스를 대�
   assert.strictEqual(ui.wait(), false, '0이면 숨기지 않는다');
 });
 
-test('페이지 버튼: 돌아온 페이지에서는 늘 보이게 했어도 숨긴 채 시작하고, 맨 위일 때만 나중에 보여준다', () => {
-  const run = (returned, idleSec, scrollY) => {
-    const log = [];
-    const deps = {
-      window: { scrollY, addEventListener() {} }, isBackNavigation: () => returned, pageButtonIdleSec: () => idleSec, RETURN_SETTLE_MS: 1500, PAGE_BUTTON_ID: 'x',
-      pageUi: () => null, setTimeout: (fn, ms) => { if (ms === 1500) fn(); }, log, onPageScroll: 0, onPagePointer: 0, onPageTouched: 0, hideButtonsOnLeave: 0,
-    };
-    new Function(...Object.keys(deps), `let lastScrollY, returnedAt, pageButtonHidden;
-      const renderPageButton = () => log.push(pageButtonHidden ? 'hidden' : 'shown'), wakePageButton = () => log.push('wake');
-      ${extract('setupPageButton')} setupPageButton();`)(...Object.values(deps));
-    return log.join();
+test('페이지 버튼: 어떻게 옮기든 나타나고, 주소만 고쳐 쓰는 사이트는 옮긴 것으로 보지 않는다', () => {
+  const on = {}, env = { key: 'a', length: 1, tick: null };
+  const deps = {
+    window: { scrollY: 0, addEventListener: (type, fn) => { on[type] = fn; } }, env, pageUi: () => ({}), PAGE_BUTTON_ID: 'x', AUTO: { NAV_CLICK_MS: 1000 },
+    history: { get length() { return env.length; } }, pageKey: () => env.key, renderPageButton: () => {}, onPageScroll: 0, onPagePointer: 0, onPageTouched: 0,
+    setTimeout: (fn, ms) => { if (ms === 600) fn(); return 1; }, BACK_SHOW_DELAY_MS: 600, clearTimeout: () => {}, setInterval: (fn) => { env.tick = fn; return 1; }, clearInterval: () => { env.tick = null; },
   };
-  assert.strictEqual(run(false, 0, 0), 'shown,wake');
-  assert.strictEqual(run(true, 0, 900), 'hidden');
-  assert.strictEqual(run(true, 0, 0), 'hidden,wake');
-  assert.strictEqual(run(true, 3, 0), 'hidden');
+  let shown = 0;
+  deps.wakePageButton = () => { shown++; };
+  new Function(...Object.keys(deps), `let lastScrollY, movedAt, shownView, moveTimer, lateButtonTimer, tapWakeTimer, pageButtonIdleTimer;
+    ${['setupPageButton', 'showButtonsAfterMove', 'watchPageMove', 'isLinkPress', 'isRouteChange'].map(extract).join('\n')}
+    setupPageButton();`)(...Object.values(deps));
+  const count = (fn) => { const before = shown; fn(); return shown - before; };
+  const click = (link, key, length) => { on.click({ isTrusted: true, composedPath: () => (link ? [{ tagName: 'A', href: 'x' }] : []) }); env.key = key; env.length = length; env.tick(); };
+  assert.strictEqual(shown, 1, '새 페이지');
+  assert.strictEqual(count(() => on.pageshow({ persisted: false })), 0);
+  assert.strictEqual(count(() => on.pageshow({ persisted: true })), 1, '멈춰 있던 페이지로 뒤로 가기');
+  assert.strictEqual(count(() => click(true, 'b', 2)), 1, '화면만 바꾸는 사이트에서 앞으로');
+  assert.strictEqual(count(() => { env.key = 'a'; on.popstate(); }), 1, '뒤로');
+  assert.strictEqual(count(() => on.popstate()), 0, '페이지 안의 이동(#)');
+  assert.strictEqual(count(() => click(true, 'c', 2)), 1, '뒤로 갔다가 앞으로 — 방문 기록 수가 그대로');
+  assert.strictEqual(count(() => click(false, 'c2', 2)), 0, '스크롤에 맞춰 주소만 고쳐 쓰는 사이트');
+  assert.strictEqual(count(() => click(false, 'd', 3)), 1, '링크가 아닌 버튼으로 이동');
+});
+
+test('페이지 버튼·질문 버튼: 처음 넣을 때 숨은 모습에서 시작해 나타나는 움직임이 생긴다', () => {
+  assert.ok(/appendChild\(el\);\n\s*startHidden\(el, 'lm-hidden'\)/.test(extract('renderPageButton')));
+  assert.ok(/appendChild\(chatUi\.host\);\n\s*startHidden\(chatUi\.launcher, 'away'\)/.test(extract('renderChatLauncher')));
 });
 
 // ── 선택 번역 ───────────────────────────────────────────
