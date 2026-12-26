@@ -256,12 +256,16 @@ function hasNonInlineContent(el, classify) {
 // 요소 안의 글이 이미 번역됐는지: 'all' | 'some' | 'none'. 번역할 글자가 없는 글(각주 번호 등)은 세지 않는다.
 // 감싼 요소는 두고 안쪽 글만 바꾸므로(peelRun) 요소 자신은 번역 기록에 없을 수 있다.
 // 요소에 표시를 남기지 않는 이유: 나중에 같은 요소에 추가된 새 글은 번역해야 한다
-function translatedPart(el, isTranslated) {
+function translatedPart(el, isTranslated, hasNew = () => false) {
   let done = false;
   let left = false;
   function walk(node) {
     for (let c = node.firstChild; c; c = c.nextSibling) {
-      if (isTranslated(c)) { if (hasVisibleText(c)) done = true; continue; }
+      if (isTranslated(c)) {
+        if (hasVisibleText(c)) done = true;
+        if (hasNew(c)) left = true;
+        continue;
+      }
       if (c.nodeType === 3) { if (countAllLetters(c.textContent) > 0) left = true; }
       else if (c.nodeType === 1 && hasVisibleText(c)) walk(c);
     }
@@ -270,24 +274,46 @@ function translatedPart(el, isTranslated) {
   return !done ? 'none' : left ? 'some' : 'all';
 }
 
+// 번역해 넣은 요소 안에 사이트가 나중에 글을 더 붙였거나 고쳤는지 ('더 보기'로 펼친 댓글).
+// 번역할 때 안쪽 노드까지 모두 기록하므로(markTranslated) 기록에 없는 글이 새 글이다
+function hasNewText(el, wasTranslated, isTranslated, isProtected) {
+  if (el.nodeType !== 1 || !wasTranslated(el) || isProtected(el)) return false;
+  for (let c = el.firstChild; c; c = c.nextSibling) {
+    if (c.nodeType === 3) { if (!isTranslated(c) && countAllLetters(c.textContent) > 0) return true; }
+    else if (c.nodeType !== 1 || isProtected(c)) continue;
+    else if (isTranslated(c) ? hasNewText(c, wasTranslated, isTranslated, isProtected) : hasVisibleText(c)) return true;
+  }
+  return false;
+}
+
+function markTranslated(node) {
+  translatedNodes.add(node);
+  for (let c = node.firstChild; c; c = c.nextSibling) markTranslated(c);
+}
+
 // 트리를 걸으며 연속된 인라인/텍스트 형제를 묶음(run)으로 수집.
 // 컨테이너/skip/번역된 노드는 연속을 끊는다. CSS anonymous box 모델과 같은 규칙.
 function collectRuns(root, ctx) {
   const runs = [];
+  const hasNew = ctx.hasNewText || (() => false);
   let current = [];
   function flush() {
     if (current.length) { runs.push(current); current = []; }
   }
   function visit(container) {
     for (let child = container.firstChild; child; child = child.nextSibling) {
-      if (ctx.isTranslated(child)) { flush(); continue; }
+      if (ctx.isTranslated(child)) {
+        flush();
+        if (hasNew(child)) visit(child);
+        continue;
+      }
       if (child.nodeType === 3) { current.push({ kind: 'text', node: child }); continue; }
       if (child.nodeType !== 1) continue; // 주석 등
       const cls = ctx.classify(child);
       if (cls === 'skip') { flush(); continue; }
       if (cls === 'inline') {
         if (ctx.isProtected(child)) { current.push({ kind: 'void', el: child }); continue; }
-        const part = translatedPart(child, ctx.isTranslated);
+        const part = translatedPart(child, ctx.isTranslated, hasNew);
         if (part === 'all') { flush(); continue; }
         if (part === 'some' || ctx.hasNonInline(child) || ctx.isOversized(child)) { flush(); visit(child); continue; }
         current.push({ kind: 'pair', el: child });
@@ -608,7 +634,7 @@ function injectUnit(unit, translated, plain) {
   const inserted = buildNodesFromTree(newTreeChildren, unit.markers, places, (t) => document.createTextNode(t));
   for (const n of nodes) if (n.parentNode === parent) parent.removeChild(n);
   for (const n of inserted) parent.insertBefore(n, anchor);
-  for (const n of inserted) translatedNodes.add(n);
+  for (const n of inserted) markTranslated(n);
   unit.record = { parent, originalNodes: nodes, originalNext, insertedNodes: inserted, snapshots, unit };
   unitUndoRecords.push(unit.record);
   return 'ok';
@@ -663,7 +689,11 @@ function hideUnitRecord(r) {
   let next = alive[alive.length - 1].nextSibling;
   r.translated = r.snapshots.map((s) => ({ el: s.el, children: Array.prototype.slice.call(s.el.childNodes) }));
   for (const n of alive) r.parent.removeChild(n);
-  setChildrenOf(r.snapshots);
+  // 번역한 뒤 사이트가 덧붙인 글은 원문에도 있어야 한다
+  setChildrenOf(r.snapshots.map((s, i) => ({
+    el: s.el,
+    children: s.children.concat(r.translated[i].children.filter((c) => !translatedNodes.has(c) && !s.children.includes(c))),
+  })));
   // 뒤에서부터 원래 이웃 앞에 — 글 사이에 낀 주석(사이트 프레임워크의 자리 표시)과의 순서를 지킨다
   for (let i = r.originalNodes.length - 1; i >= 0; i--) {
     const neighbor = r.originalNext[i];
@@ -723,6 +753,7 @@ function extractUnits(root = document.body, options = {}) {
     hasNonInline: (el) => hasNonInlineContent(el, classify),
     isOversized: (el) => measureItem({ kind: 'pair', el }) > maxLen,
     isTranslated: (node) => translatedNodes.has(node) || isSeen(node),
+    hasNewText: (node) => hasNewText(node, (n) => translatedNodes.has(n), ctx.isTranslated, isProtectedInline),
   };
   const units = [];
   const runs = collectRuns(root, ctx);
@@ -3437,11 +3468,10 @@ function pickAutoBatch(candidates, maxUnits, maxChars) {
 }
 
 // 변화가 일어난 요소에서 문장이 온전한 블록까지 올라간다 (<p> 안 <b>만 바뀌어도 <p> 기준).
-// 조상 중 제외 대상·이미 번역된 요소가 있으면 null
-function autoScanRoot(el, classify, isTranslated) {
+// 조상 중 제외 대상이 있으면 null
+function autoScanRoot(el, classify) {
   let root = null;
   for (let cur = el; cur; cur = cur.parentElement) {
-    if (isTranslated(cur)) return null;
     const cls = classify(cur);
     if (cls === 'skip') return null;
     if (root === null && cls === 'container') root = cur;
@@ -3634,11 +3664,10 @@ function runAutoScan() {
   if (showingOriginal) return; // 원문을 새 글로 보면 안 된다. roots는 남겨 두고 showTranslation이 다시 부른다
   if (stopIfRouteChanged(Date.now())) return;
 
-  const isTranslated = (node) => translatedNodes.has(node);
   let roots = new Set();
   for (const el of auto.roots) {
     if (!el.isConnected) continue;
-    const root = autoScanRoot(el, classifyForAuto, isTranslated);
+    const root = autoScanRoot(el, classifyForAuto);
     if (!root) continue;
     roots.add(root);
     if (auto.churnTargets.has(el)) {

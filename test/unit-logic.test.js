@@ -173,6 +173,7 @@ function makeCtx(overrides = {}) {
     hasNonInline: overrides.hasNonInline || stubHasNonInline,
     isOversized: overrides.isOversized || (() => false),
     isTranslated: overrides.isTranslated || (() => false),
+    hasNewText: overrides.hasNewText,
   };
 }
 
@@ -593,7 +594,7 @@ function buildUnit(fns, parent, isProtected) {
 function loadInjectFns(translatedNodes, unitUndoRecords) {
   return load(
     ['collectRuns', 'translatedPart', 'serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL, 'parseMarkerString',
-     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'markerPlace', 'liveNodes', 'injectUnit', 'siblingsText'],
+     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'markerPlace', 'liveNodes', 'markTranslated', 'injectUnit', 'siblingsText'],
     {
       isProtectedInline: () => false,
       console: silentConsole,
@@ -616,7 +617,7 @@ function peeledUnit(fns, block) {
 function loadPeelFns(records = [], translatedNodes = new WeakSet()) {
   return load(
     ['serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL, 'parseMarkerString', 'validateAgainstMarkers',
-     'stripMarkers', 'buildNodesFromTree', 'markerPlace', 'liveNodes', 'injectUnit', 'siblingsText', 'setChildrenOf',
+     'stripMarkers', 'buildNodesFromTree', 'markerPlace', 'liveNodes', 'markTranslated', 'injectUnit', 'siblingsText', 'setChildrenOf',
      'hideUnitRecord', 'showUnitRecord', 'collectRuns', 'translatedPart'],
     { console: silentConsole, translatedNodes, unitUndoRecords: records, isProtectedInline: () => false,
       document: { createTextNode: (t) => makeText(t) } });
@@ -701,6 +702,33 @@ test('마커 줄이기: 감싼 요소를 남겨도 번역한 글을 다시 번�
   assert.ok(!runs.some((run) => run.some((item) => item.el === span)));
 });
 
+test('덧붙은 글: 번역해 넣은 요소 안에 사이트가 글을 더 붙이면 그 글만 고른다', () => {
+  const translatedNodes = new WeakSet();
+  const fns = loadPeelFns([], translatedNodes);
+  const { hasNewText } = load(['hasNewText', 'hasVisibleText', 'countAllLetters', 'countUnicodeRange']);
+  const span = makeEl('span', [makeText('Hello '), makeEl('b', [makeText('you')])]);
+  const code = makeEl('code', [makeText('x')]);
+  const p = makeEl('p', [span, makeText(' and '), code]);
+  const isCode = (el) => el === code;
+  const seen = new Set();
+  const isTranslated = (n) => translatedNodes.has(n) || seen.has(n);
+  const isNew = (n) => hasNewText(n, (x) => translatedNodes.has(x), isTranslated, isCode);
+  const pick = () => fns.collectRuns(p, makeCtx({ isTranslated, hasNewText: isNew })).map((run) => run.map((i) => i.node || i.el));
+  seen.add(span);
+  assert.ok(!pick().flat().includes(span.childNodes[0]), '보내 둔 글은 다시 고르지 않는다');
+  seen.clear();
+  const { items } = fns.peelRun(fns.childItems(p, isCode), null, isCode);
+  const unit = { nodes: items.map((i) => i.node || i.el), ...fns.serializeRun(items, isCode) };
+  assert.strictEqual(fns.injectUnit(unit, unit.text.replace('Hello', '안녕').replace('you', '너').replace('and', '그리고'), false), 'ok');
+  assert.strictEqual(pick().length, 0, '번역 직후에는 새 글이 없다');
+  code.appendChild(makeText('more'));
+  assert.strictEqual(pick().length, 0, '코드 안은 보지 않는다');
+  const added = makeText('the rest of the comment');
+  span.appendChild(added);
+  assert.strictEqual(pick().length, 1);
+  assert.strictEqual(pick()[0][0], added);
+});
+
 test('마커 줄이기: 기다리는 동안 사이트가 같은 글로 새로 그려도 적용하고, 다른 글이면 두지 않는다', () => {
   const fns = loadPeelFns();
   const span = makeEl('span', [makeText('Hello')]);
@@ -768,7 +796,7 @@ test('새로 번역: 보이는 번역을 새것으로 바꾸고, 잘못된 응�
   const records = [];
   const fns = load(
     ['serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL, 'parseMarkerString', 'validateAgainstMarkers',
-     'stripMarkers', 'buildNodesFromTree', 'markerPlace', 'liveNodes', 'injectUnit', 'replaceUnit', 'shownNodes', 'siblingsText',
+     'stripMarkers', 'buildNodesFromTree', 'markerPlace', 'liveNodes', 'markTranslated', 'injectUnit', 'replaceUnit', 'shownNodes', 'siblingsText',
      'setChildrenOf', 'hideUnitRecord', 'collectRuns', 'translatedPart'],
     { console: silentConsole, translatedNodes: new WeakSet(), unitUndoRecords: records, isProtectedInline: () => false,
       document: { createTextNode: (t) => makeText(t) } });
@@ -791,7 +819,7 @@ test('원문 ↔ 번역: 원본 노드 실체가 원래 순서로 돌아오고, 
   const records = [];
   const fns = load(
     ['collectRuns', 'translatedPart', 'serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL, 'parseMarkerString',
-     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'markerPlace', 'liveNodes', 'injectUnit', 'siblingsText', 'setChildrenOf', 'hideUnitRecord', 'showUnitRecord'],
+     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'markerPlace', 'liveNodes', 'markTranslated', 'injectUnit', 'siblingsText', 'setChildrenOf', 'hideUnitRecord', 'showUnitRecord'],
     {
       console: silentConsole,
       translatedNodes,
@@ -837,7 +865,7 @@ test('원문 ↔ 번역: 원본과 다른 중첩으로 재배치된 번역도 �
   const records = [];
   const fns = load(
     ['collectRuns', 'translatedPart', 'serializeRun', 'normalizeWhitespace', 'hasVisibleText', ...PEEL, 'parseMarkerString',
-     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'markerPlace', 'liveNodes', 'injectUnit', 'siblingsText', 'setChildrenOf', 'hideUnitRecord', 'showUnitRecord'],
+     'validateAgainstMarkers', 'stripMarkers', 'buildNodesFromTree', 'markerPlace', 'liveNodes', 'markTranslated', 'injectUnit', 'siblingsText', 'setChildrenOf', 'hideUnitRecord', 'showUnitRecord'],
     {
       console: silentConsole,
       translatedNodes,

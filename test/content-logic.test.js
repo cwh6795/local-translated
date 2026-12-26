@@ -671,17 +671,15 @@ test('자동 번역: 가까운 글부터 한도까지, 한도를 넘는 단독 �
   assert.strictEqual(pickAutoBatch([], 9, 25).length, 0);
 });
 
-test('자동 번역: 문장이 온전한 블록까지 올라가고, 제외 영역·번역된 요소 안은 무시한다', () => {
+test('자동 번역: 문장이 온전한 블록까지 올라가고, 제외 영역 안은 무시한다', () => {
   const { autoScanRoot, outermostRoots } = load(['autoScanRoot', 'outermostRoots']);
   const el = (kind, parentElement) => ({ kind, parentElement,
     contains(o) { for (let c = o; c; c = c.parentElement) if (c === this) return true; return false; } });
   const body = el('container', null);
   const p = el('container', body);
   const b = el('inline', p);
-  const none = () => false;
-  assert.ok(autoScanRoot(b, (e) => e.kind, none) === p);
-  assert.ok(autoScanRoot(b, (e) => (e === body ? 'skip' : e.kind), none) === null, '조상이 제외 대상');
-  assert.ok(autoScanRoot(b, (e) => e.kind, (e) => e === b) === null, '이미 번역된 요소');
+  assert.ok(autoScanRoot(b, (e) => e.kind) === p);
+  assert.ok(autoScanRoot(b, (e) => (e === body ? 'skip' : e.kind)) === null, '조상이 제외 대상');
   const roots = outermostRoots([p, body, b]);
   assert.ok(roots.length === 1 && roots[0] === body);
 });
