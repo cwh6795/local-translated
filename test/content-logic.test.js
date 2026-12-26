@@ -745,6 +745,22 @@ test('자동 번역: 서버 실패가 연속 2번이면 끄고, 성공하면 다
   assert.strictEqual(b.env.stopped, null);
 });
 
+test('자동 번역: 숨어 있던 글이 보이면 다시 훑는다', () => {
+  const el = (cls, isConnected = true) => ({ cls, isConnected });
+  const still = el('skip'), shown = el('container'), gone = el('container', false);
+  const scans = [];
+  const env = { auto: { hidden: new Set([still, shown, gone]) }, scans };
+  const check = new Function('env', `
+    const { auto, scans } = env, AUTO = { HIDDEN_PER_CHECK: 300 }, document = { hidden: false }, showingOriginal = false;
+    const classifyElement = (e) => e.cls, computeDisplayReal = null, scheduleAutoScan = (e) => scans.push(e);
+    ${extract('checkHidden')}
+    return checkHidden;`)(env);
+  check();
+  check();
+  assert.ok(scans.length === 1 && scans[0] === shown);
+  assert.ok(env.auto.hidden.size === 1 && env.auto.hidden.has(still));
+});
+
 test('자동 번역: 원문을 보는 동안은 쉰다', () => {
   for (const name of ['runAutoScan', 'flushAuto']) {
     assert.ok(/if \([^\n]*showingOriginal\) return;/.test(extract(name)), `${name} — 원문을 새 글로 보고 다시 번역하면 안 됨`);
@@ -759,7 +775,7 @@ test('자동 번역: 꺼도 번역을 다시 보면 켜지고, 기다리던 글�
       let auto = env.auto, autoStopReason = null, autoStopRoute = null, showingOriginal = false, manualRunning = false;
       const continueManual = () => false;
       const { unitMap, settings } = env, AUTO_ACTIVITY_EVENTS = [], AUTO = { NAV_CLICK_MS: 2000 }, history = { length: 1 };
-      const document = { removeEventListener() {} }, noop = () => {}, clearTimeout = noop, renderAutoProgress = noop, renderPageButton = noop,
+      const document = { removeEventListener() {} }, noop = () => {}, clearTimeout = noop, clearInterval = noop, renderAutoProgress = noop, renderPageButton = noop,
         reportAutoState = noop, scheduleAutoFlush = noop, fadeOut = noop, pageUi = noop, pageKey = () => route, hasTranslation = () => true;
       const showOriginal = () => { showingOriginal = true; }, showTranslation = () => { showingOriginal = false; }, keepScrollPosition = (fn) => fn();
       const startAuto = () => { env.started++; auto = {}; };

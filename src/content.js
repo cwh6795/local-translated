@@ -3422,6 +3422,8 @@ const AUTO = {
   MAX_ROOTS: 50,
   MAX_PER_SPOT: 5,            // 같은 자리의 글이 계속 '교체'될 때(시세·경과 시간) 쓰는 요청 상한
   MAX_FAILURES: 2,
+  HIDDEN_CHECK_MS: 1000,
+  HIDDEN_PER_CHECK: 300,
   CACHE_SIZE: 2000,
   UNDO_PRUNE_AT: 2000,
 };
@@ -3491,7 +3493,26 @@ function unitRawText(unit) {
 // 자동 번역은 편집 영역을 건드리지 않는다 — 사용자가 쓰고 있는 글이 번역되면 안 된다
 function classifyForAuto(el) {
   if (el.isContentEditable || el.id === PROGRESS_ID) return 'skip';
-  return classifyElement(el, computeDisplayReal);
+  const cls = classifyElement(el, computeDisplayReal);
+  if (cls === 'skip' && auto && isHiddenText(el)) auto.hidden.add(el);
+  return cls;
+}
+
+// 제외 대상이 아니라 지금 안 보일 뿐인 글 — 태그만 보고 판정하면 제외되지 않는다
+function isHiddenText(el) {
+  return classifyElement(el, null) !== 'skip' && hasVisibleText(el);
+}
+
+// 숨어 있어 건너뛴 글이 보이게 됐는지. 서서히 나타나거나 스타일만 바뀌어 펼쳐지는 글은
+// 노드가 추가되지 않아 MutationObserver로는 알 수 없다
+function checkHidden() {
+  if (!auto || document.hidden || showingOriginal) return;
+  for (const el of Array.from(auto.hidden).slice(0, AUTO.HIDDEN_PER_CHECK)) {
+    auto.hidden.delete(el);
+    if (!el.isConnected) continue;
+    if (classifyElement(el, computeDisplayReal) === 'skip') auto.hidden.add(el); // 맨 뒤로 — 많으면 돌아가며 본다
+    else scheduleAutoScan(el);
+  }
 }
 
 function startAuto() {
@@ -3508,6 +3529,8 @@ function startAuto() {
     pendingSince: new WeakMap(), // 블록 → 번역을 기다리기 시작한 시각
     roots: new Set(),
     inFlight: null,           // { ids, done, timer }
+    hidden: new Set(),        // 숨어 있어 건너뛴 요소
+    hiddenTimer: setInterval(checkHidden, AUTO.HIDDEN_CHECK_MS),
     joining: false,           // 수동 번역에 끼워 넣기를 요청하고 답을 기다리는 중
     finished: 0,              // 표시기가 떠 있는 동안 끝낸 글 수
     shownTotal: 0,            // 표시기에 마지막으로 반영한 전체 글 수
@@ -3549,6 +3572,7 @@ function stopAuto(reason) {
   a.visibility.disconnect();
   clearTimeout(a.scanTimer);
   clearTimeout(a.flushTimer);
+  clearInterval(a.hiddenTimer);
   document.removeEventListener('visibilitychange', scheduleAutoFlush);
   for (const type of AUTO_ACTIVITY_EVENTS) {
     window.removeEventListener(type, onAutoActivity, { capture: true });
