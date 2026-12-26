@@ -2638,6 +2638,7 @@ let chatQuote = null;     // 질문에 붙일 것: 선택한 글 { text, around 
 let chatDrawn = '';       // 마지막으로 그린 내용 — 같으면 다시 그리지 않아 선택과 스크롤이 유지된다
 let chatDeleteArmed = null; // 확인을 기다리는 타이머
 let chatSending = false;
+const chatThinkOpen = new Set(); // 생각 내용을 펼쳐 둔 질문. 생각이 끝나도 저절로 접지 않는다
 let chatScrollY = 0;
 
 function setupChat() {
@@ -2686,12 +2687,11 @@ function applyChats(list) {
   renderChat();
 }
 
-function applyChatDelta({ chatId, turnId, answer, phase }) {
+function applyChatDelta({ chatId, turnId, answer, phase, thinking, thinkMs }) {
   const chat = chatList.find((c) => c.id === chatId);
   const turn = chat && chat.turns.find((t) => t.id === turnId);
   if (!turn || turn.state !== 'waiting') return;
-  turn.answer = answer;
-  turn.phase = phase;
+  Object.assign(turn, { answer, phase, thinking: thinking || '', thinkMs: thinkMs || 0 });
   if (chatLauncherLabel(chatList, settings.chatButton !== false) !== lastLauncherLabel) renderChatLauncher();
   if (chatOpen && chatCurrent === chatId) renderAnswer(turn);
 }
@@ -3126,7 +3126,7 @@ function chatLauncherLabel(list, offerNew) {
 
 function phaseText(turn) {
   if (turn.phase === 'reading') return turn.images.length > 0 ? '사진을 보는 중…' : '글을 읽는 중…';
-  if (turn.phase === 'thinking') return '생각하는 중…';
+  if (turn.phase === 'thinking') return turn.thinking ? '' : '생각 중…'; // 생각 내용이 오면 답 위의 줄이 대신 알린다
   return turn.phase === 'writing' ? '' : '차례를 기다리는 중…';
 }
 
@@ -3697,7 +3697,7 @@ function renderChat() {
   fitChatToKeyboard();
 
   // 써지는 중인 답은 renderAnswer가 따로 갱신하므로 비교에서 뺀다
-  const drawn = JSON.stringify([listing, chatCurrent, (listing ? chatList : [chat]).map((c) => c && c.turns.map((t) => [t.id, t.state, t.note]))]);
+  const drawn = JSON.stringify([listing, chatCurrent, (listing ? chatList : [chat]).map((c) => c && c.turns.map((t) => [t.id, t.state, t.note, t.notice]))]);
   if (drawn === chatDrawn) {
     if (chat && !listing) chat.turns.forEach(renderAnswer);
     return;
@@ -3783,9 +3783,21 @@ function chatTurn(turn) {
     question.append(images);
   } else if (turn.quote) question.append(chatEl('div', 'question-quote', turn.quote));
   question.append(chatEl('div', '', turn.question));
+  const think = chatButton('think', '', () => {
+    if (!chatThinkOpen.delete(turn.id)) chatThinkOpen.add(turn.id);
+    const now = chatList.flatMap((c) => c.turns).find((t) => t.id === turn.id);
+    if (!now) return;
+    const stick = now.state === 'waiting' && isChatAtBottom();
+    renderThinking(now);
+    if (stick) chatUi.body.scrollTop = chatUi.body.scrollHeight; // 맨 아래를 보고 있었으면 써지는 글을 계속 따라간다
+  });
+  think.append(chatEl('span', 'think-state'), chatEl('span', 'think-toggle'));
+  const thinking = chatEl('div', 'thinking-text');
   const answer = chatEl('div', 'answer');
   const foot = chatEl('div', 'foot');
-  el.append(question, answer, foot);
+  el.append(question, think, thinking);
+  if (turn.notice) el.append(chatEl('div', 'notice', turn.notice));
+  el.append(answer, foot);
   const act = (action) => () => sendUntilAnswered({ action, chatId: chatCurrent, turnId: turn.id, effort: currentChatEffort() }, (r) => { if (r) applyChats(r.chats); });
   if (turn.state === 'waiting') foot.append(chatEl('span', 'phase'), chatButton('text', '중지', act('chat-stop')));
   else {
@@ -3793,16 +3805,39 @@ function chatTurn(turn) {
     if (note) foot.append(chatEl('span', turn.state === 'error' ? 'failed' : '', note));
     if (turn.state !== 'done') foot.append(chatButton('text', '다시 묻기', act('chat-retry')));
   }
-  chatUi.answers.set(turn.id, { answer, phase: foot.querySelector('.phase'), shown: null, blocks: [] });
+  chatUi.answers.set(turn.id, { answer, think, thinking, phase: foot.querySelector('.phase'), shown: null, blocks: [] });
   return el;
+}
+
+function thinkingLabel(turn) {
+  if (turn.answer) return `생각 완료됨${turn.thinkMs >= 1000 ? ` · ${Math.round(turn.thinkMs / 1000)}초` : ''}`;
+  return turn.state === 'waiting' ? '생각 중…' : '생각하다 멈췄어요';
+}
+
+function renderThinking(turn) {
+  const { think, thinking } = chatUi.answers.get(turn.id);
+  const open = chatThinkOpen.has(turn.id);
+  think.hidden = !turn.thinking;
+  thinking.hidden = !turn.thinking || !open;
+  if (!turn.thinking) return;
+  const [state, toggle] = think.children;
+  state.textContent = thinkingLabel(turn);
+  toggle.textContent = open ? '숨기기' : turn.answer ? '펼치기' : '보기';
+  think.classList.toggle('busy', !turn.answer && turn.state === 'waiting');
+  think.setAttribute('aria-expanded', String(open));
+  if (open && thinking.textContent !== turn.thinking) thinking.textContent = turn.thinking;
 }
 
 function renderAnswer(turn) {
   const view = chatUi.answers.get(turn.id);
   if (!view) return;
   if (view.phase) view.phase.textContent = phaseText(turn);
-  if (view.shown === turn.answer) return;
   const stick = isChatAtBottom();
+  renderThinking(turn);
+  if (view.shown === turn.answer) {
+    if (stick && turn.state === 'waiting') chatUi.body.scrollTop = chatUi.body.scrollHeight;
+    return;
+  }
   view.shown = turn.answer;
   // 써지는 동안 앞의 블록은 그대로 둔다 — 다시 그리면 표를 옆으로 밀어 둔 자리와 선택한 글이 풀린다
   const blocks = markdownBlocks(turn.state === 'waiting' ? closeBold(turn.answer) : turn.answer);
@@ -3891,6 +3926,16 @@ button { border: 0; background: none; cursor: pointer; }
   color: var(--dim); font-size: 13px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
 }
 .question-quote { margin-bottom: 4px; }
+.think { display: flex; align-items: center; gap: 10px; width: 100%; margin-top: 8px; padding: 6px 0; color: var(--dim); font-size: 13px; text-align: left; }
+.think-state { flex: 1; min-width: 0; }
+.think-toggle { flex: none; color: var(--accent); }
+.busy .think-state { animation: busy 1.4s ease-in-out infinite; }
+@keyframes busy { 50% { opacity: .45; } }
+.thinking-text {
+  margin: 2px 0 8px; padding-left: 11px; border-left: 2px solid var(--line); color: var(--dim); font-size: 13px; line-height: 1.5;
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text;
+}
+.notice { margin-top: 4px; color: var(--dim); font-size: 13px; }
 .answer { margin-top: 10px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .answer:empty { display: none; }
 .answer > *, blockquote > * { margin: 10px 0 0; }
@@ -3917,6 +3962,8 @@ th, td { min-width: 5em; max-width: 16em; padding: 6px 9px; border: 1px solid va
 th { background: var(--soft); font-weight: 600; }
 .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 6px; color: var(--dim); font-size: 13px; }
 .foot .text { color: var(--accent); }
+.foot .text:first-child, .phase:empty + .text { margin-left: -8px; } /* 글자를 답과 같은 줄에 맞춘다 */
+.phase:empty { display: none; }
 .failed { color: var(--bad); overflow-wrap: anywhere; }
 .item { display: block; width: 100%; padding: 10px; border-radius: 10px; text-align: left; }
 .item:hover { background: var(--soft); }
@@ -3981,6 +4028,7 @@ textarea:focus { outline: 2px solid var(--accent); }
   .presets::-webkit-scrollbar { display: none; }
   .preset { flex: none; padding: 5px 11px; }
   textarea { font-size: 16px; } /* 16px보다 작으면 iOS가 화면을 확대한다 */
+  .think { padding: 9px 0; font-size: 14px; }
   .form { gap: 6px; padding: 0 12px; }
   .send { padding: 0 11px; font-size: 15px; }
 }
@@ -3998,7 +4046,7 @@ textarea:focus { outline: 2px solid var(--accent); }
 @media (prefers-reduced-motion: reduce) {
   .panel, .panel.closing { --away: none; --fade: 0; animation-duration: .12s; }
   .levels { transition: none; }
-  .dot, .line { animation: none; }
+  .dot, .line, .busy .think-state { animation: none; }
   .launcher g { transform: none; transition: opacity .22s ease; }
   .ready .check, .unanswered .bang { transition: none; }
 }

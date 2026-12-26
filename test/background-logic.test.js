@@ -1662,6 +1662,34 @@ test('질문하기: 다이얼로 고른 생각 정도가 설정보다 먼저고,
   assert.strictEqual(run(undefined), 'low 4096', '예전에 저장된 질문');
 });
 
+test('streamAnswer: 생각과 답을 따로 모으고, 답이 시작되면 생각은 멈춘다', () => {
+  const run = (deltas, effort = 'low', used = effort) => {
+    const chunks = deltas.map((delta) => ({ done: false, value: `data: ${JSON.stringify({ choices: [{ delta }] })}\n` })).concat({ done: true });
+    let now = 1000, published = 0;
+    const sent = [];
+    const deps = {
+      turnImages: () => [], CHAT_DELTA_MS: 0, CHAT_THINKING_MAX: 20, publishChats: () => { published++; }, NO_VISION: '',
+      TextDecoder: function () { this.decode = (v) => v; }, Date: { now: () => (now += 1000) },
+      postChat: (url, body) => { body.reasoning_effort = used; return { ok: true, body: { getReader: () => ({ read: () => chunks.shift() }) } }; },
+      chrome: { tabs: { sendMessage: (id, m) => { sent.push(m); return { catch() {} }; } } },
+    };
+    const body = ['streamAnswer', 'parseStream', 'visibleAnswer', 'visibleThinking'].map(extract).join('\n').replace(/\bawait /g, '').replace(/\basync /g, '');
+    const turn = { notice: '', note: '', answer: '예전 답' };
+    new Function(...Object.keys(deps), `${body}\nreturn streamAnswer;`)(...Object.values(deps))({ id: 'c', tabId: 1 }, turn, { serverUrl: 'x', reasoningEffort: effort }, { messages: [] }, {}, () => {});
+    return { turn, sent, published };
+  };
+  const a = run([{ reasoning_content: 'let me ' }, { reasoning_content: 'see' }, { content: '답' }, { content: '입니다' }]);
+  assert.strictEqual([a.turn.thinking, a.turn.answer].join('|'), 'let me see|답입니다');
+  assert.ok(a.turn.thinkMs > 0 && a.sent[0].thinking === 'let me' && a.sent[0].phase === 'thinking' && a.sent[3].thinkMs === a.sent[2].thinkMs);
+  assert.strictEqual(run([{ reasoning: 'hmm' }, { content: '답' }]).turn.thinking, 'hmm', '다른 이름을 쓰는 서버');
+  const inline = run([{ content: '<think>hm' }, { content: 'm</think>답' }]).turn;
+  assert.strictEqual([inline.thinking, inline.answer].join('|'), 'hmm|답', '본문에 섞어 주는 모델');
+  assert.strictEqual(run([{ content: '답' }], 'none').turn.thinking, '');
+  assert.strictEqual(run([{ reasoning_content: 'x'.repeat(50) }, { content: '답' }]).turn.thinking.length, 21, '길면 최근 부분만');
+  const changed = run([{ content: '답' }], 'medium', 'low');
+  assert.ok(/medium 단계를 지원하지 않아 low/.test(changed.turn.notice) && changed.published === 1 && changed.turn.note === '', '답하기 전에 알린다');
+});
+
 const chatFns = () => load(['buildChatRequest', 'turnImages', 'nearImageMark', 'fitTokens', 'estimateTokens', 'tokenCost'], { CHAT_PAGE_MAX_TOKENS: 60000, CHAT_REPLY_TOKENS: 4096 });
 const chatTurn = (over) => ({ question: 'Q', quote: '', around: '', answer: '', state: 'done', ...over });
 

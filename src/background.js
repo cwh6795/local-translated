@@ -1988,7 +1988,7 @@ async function handleChatMessage(message, tab) {
   if (message.action === 'chat-stop' && mine) stopTurn(mine, message.turnId);
   if (message.action === 'chat-retry' && mine) {
     const turn = mine.turns.find((t) => t.id === message.turnId);
-    if (turn && turn.state !== 'waiting') Object.assign(turn, { effort: message.effort || turn.effort, state: 'waiting', phase: '', answer: '', note: '', seen: false });
+    if (turn && turn.state !== 'waiting') Object.assign(turn, { effort: message.effort || turn.effort, state: 'waiting', phase: '', answer: '', thinking: '', thinkMs: 0, notice: '', note: '', seen: false });
     saveChats();
   }
   if (message.action === 'chat-seen' && mine) {
@@ -2017,6 +2017,7 @@ function tabChats(tabId) {
       id: c.id, url: c.url, title: c.title,
       turns: c.turns.map((t) => ({
         id: t.id, question: t.question, quote: t.quote, answer: t.answer, state: t.state, phase: t.phase, note: t.note, seen: t.seen,
+        thinking: t.thinking || '', thinkMs: t.thinkMs || 0, notice: t.notice || '',
         images: turnImages(t).map(({ image, text }) => ({ image, text })),
       })),
     }));
@@ -2123,8 +2124,8 @@ async function answerTurn(chat, turn, controller) {
     const lost = turnImages(turn).filter(({ image }) => !images[image]).length;
     for (let attempt = 0; ; attempt++) {
       const request = buildChatRequest(chat, turn, pageText, context, CHAT_THINK_TOKENS[config.reasoningEffort] || 0, images);
-      turn.note = request.percent < 100 ? `글이 길어 앞부분 ${request.percent}%만 읽고 답했어요.` : '';
-      if (lost > 0) turn.note = `${turn.note} 사진 ${lost}장은 가져오지 못해 빼고 답했어요.`.trim();
+      turn.notice = request.percent < 100 ? `글이 길어 앞부분 ${request.percent}%만 읽고 답해요.` : ''; // 답 위에 처음부터 보인다
+      if (lost > 0) turn.notice = `${turn.notice} 사진 ${lost}장은 가져오지 못해 빼고 답해요.`.trim();
       turn.phase = 'reading';
       publishChats(chat.tabId);
       try {
@@ -2366,7 +2367,8 @@ async function streamAnswer(chat, turn, config, request, controller, touch) {
   };
   const response = await postChat(`${config.serverUrl.replace(/\/+$/, '')}/v1/chat/completions`, body, config, controller.signal);
   if (effort !== 'none' && body.reasoning_effort !== effort) {
-    turn.note = `${turn.note} 이 모델은 effort ${effort} 단계를 지원하지 않아 ${body.reasoning_effort} 단계로 답했어요.`.trim();
+    turn.notice = `${turn.notice} 이 모델은 effort ${effort} 단계를 지원하지 않아 ${body.reasoning_effort} 단계로 답해요.`.trim();
+    publishChats(chat.tabId);
   }
   if (!response.ok) throw fail(`서버 오류 (HTTP ${response.status}) ${(await response.text()).slice(0, 200)}`);
 
@@ -2374,8 +2376,11 @@ async function streamAnswer(chat, turn, config, request, controller, touch) {
   const decoder = new TextDecoder();
   let buffer = '';
   let raw = '';
+  let reasoning = '';
+  let thinkFrom = 0;
   let cut = false;
   let sentAt = 0;
+  Object.assign(turn, { answer: '', thinking: '', thinkMs: 0 });
   for (;;) {
     const { done, value } = await reader.read();
     touch();
@@ -2387,7 +2392,13 @@ async function streamAnswer(chat, turn, config, request, controller, touch) {
       const choice = (event.choices || [])[0] || {};
       const delta = choice.delta || choice.message || {}; // message: stream을 무시하고 한 번에 준 서버
       if (delta.content) raw += delta.content;
+      reasoning += delta.reasoning_content || delta.reasoning || ''; // 이름이 서버마다 다르다
       if (choice.finish_reason === 'length') cut = true;
+    }
+    if (!turn.answer) { // 답이 시작되면 생각은 끝난 것
+      turn.thinking = visibleThinking(raw, reasoning);
+      if (turn.thinking && !thinkFrom) thinkFrom = Date.now();
+      if (thinkFrom) turn.thinkMs = Date.now() - thinkFrom;
     }
     turn.answer = visibleAnswer(raw);
     if (parsed.events.length > 0) turn.phase = turn.answer ? 'writing' : 'thinking';
@@ -2395,7 +2406,7 @@ async function streamAnswer(chat, turn, config, request, controller, touch) {
     if (Date.now() - sentAt >= CHAT_DELTA_MS && parsed.events.length > 0) {
       sentAt = Date.now();
       chrome.tabs.sendMessage(chat.tabId, {
-        action: 'chat-delta', chatId: chat.id, turnId: turn.id, answer: turn.answer, phase: turn.phase,
+        action: 'chat-delta', chatId: chat.id, turnId: turn.id, answer: turn.answer, phase: turn.phase, thinking: turn.thinking, thinkMs: turn.thinkMs,
       }).catch(() => {});
     }
   }
@@ -2419,6 +2430,14 @@ function parseStream(buffer) {
 // 생각 과정을 본문에 <think>로 섞어 주는 모델이 있다
 function visibleAnswer(raw) {
   return raw.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
+}
+
+// 화면에 보여줄 생각 내용. 깊게 생각하면 수만 자가 되므로 최근 부분만 남긴다(대화와 함께 저장된다)
+const CHAT_THINKING_MAX = 20000;
+function visibleThinking(raw, reasoning) {
+  const inline = (raw.match(/<think>([\s\S]*?)(<\/think>|$)/) || [])[1] || '';
+  const text = (reasoning || inline).trim();
+  return text.length > CHAT_THINKING_MAX ? `…${text.slice(-CHAT_THINKING_MAX)}` : text;
 }
 
 // 'none'도 반드시 보낸다 — 빼면 reasoning 모델은 자기 기본값(대개 가장 깊은 생각)으로 돈다.

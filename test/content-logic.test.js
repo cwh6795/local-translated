@@ -1653,6 +1653,28 @@ test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는
   assert.strictEqual(photo.hidden, true);
 });
 
+test('생각 내용: 펼치고 숨길 수 있고, 생각이 끝나도 펼친 채로 둔다', () => {
+  const chatThinkOpen = new Set();
+  const part = () => ({ textContent: '' });
+  const think = { children: [part(), part()], classList: { toggle: (_, on) => { think.busy = on; } }, setAttribute() {} };
+  const thinking = part();
+  const { renderThinking } = load(['renderThinking', 'thinkingLabel'], { chatThinkOpen, chatUi: { answers: new Map([['t', { think, thinking }]]) } });
+  const show = (turn) => {
+    renderThinking({ id: 't', state: 'waiting', answer: '', thinking: 'hm', thinkMs: 0, ...turn });
+    return think.hidden ? '없음' : `${think.children[0].textContent}/${think.children[1].textContent}/${thinking.hidden ? '접힘' : thinking.textContent}`;
+  };
+  assert.strictEqual(show({ thinking: '' }), '없음', '생각을 끄면 줄도 없다');
+  assert.strictEqual(show(), '생각 중…/보기/접힘');
+  assert.ok(think.busy);
+  chatThinkOpen.add('t');
+  assert.strictEqual(show({ thinking: 'hmm' }), '생각 중…/숨기기/hmm');
+  assert.strictEqual(show({ thinking: 'hmm', answer: '답', thinkMs: 7200 }), '생각 완료됨 · 7초/숨기기/hmm', '저절로 접지 않는다');
+  assert.ok(!think.busy);
+  chatThinkOpen.clear();
+  assert.strictEqual(show({ answer: '답', state: 'done' }), '생각 완료됨/펼치기/접힘');
+  assert.strictEqual(show({ state: 'stopped' }), '생각하다 멈췄어요/보기/접힘');
+});
+
 test('생각 다이얼: 마지막에 고른 값을 쓰고, 고른 적이 없으면 설정을 따른다', () => {
   const run = (chatEffort, settings) => load(['currentChatEffort'], { chatEffort, settings }).currentChatEffort();
   assert.strictEqual(run('high', { reasoningEffort: 'low' }), 'high');
