@@ -34,6 +34,8 @@ const DEFAULT_SETTINGS = {
   contextEnabled: true,
   maxConcurrentRequests: 1,
   highlightTranslated: false, // 번역한 글에 옅은 배경 (content script가 소비)
+  switchEffect: 'fade',      // 'fade' | 'wave' | 'none' — 원문 ↔ 번역 전환 (content script가 소비)
+  smoothHeight: true,        // 글 길이가 달라질 때 높이를 서서히 (content script가 소비)
   progressStyle: 'bar',      // content script 전용 표시 설정 (background는 소비 안 함, 3파일 일치용)
   saveTranslations: true,    // 번역을 저장해 두고 같은 글에 다시 쓴다
   autoTranslate: true,       // 번역을 마친 페이지에서 새로 나타난 글을 이어서 번역

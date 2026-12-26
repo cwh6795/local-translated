@@ -401,6 +401,55 @@ test('번역한 글 표시: 번역한 글만 칠하고, 원문을 보거나 끄�
   assert.strictEqual(paint(false), '');
 });
 
+test('높이도 부드럽게: 보이는 글 블록만 옛 높이에서 새 높이로, 도는 중이면 이어서 움직인다', () => {
+  const played = [];
+  let grow = 0;
+  const block = (name, top, display = 'block', children = []) => {
+    const el = { name, display, children, isConnected: true, base: 60, held: null };
+    el.getBoundingClientRect = () => ({ top, height: el.held === null ? el.base + grow : el.held });
+    el.animate = ([from, to]) => { played.push(`${name}:${from.height}>${to.height}`); el.held = 70; return { cancel: () => { el.held = null; } }; };
+    return el;
+  };
+  const p = block('p', 100);
+  const units = [p, p, block('above', -20), block('below', 900), block('td', 100, 'table-cell'), block('card', 100, 'block', [{ display: 'flex' }]),
+    block('li', 200, 'list-item', [{ display: 'inline-block' }])].map((b) => ({ block: b }));
+  const settings = {}, heightAnimations = new Map();
+  const { changeSmoothly } = load(['changeSmoothly', 'smoothBlocks', 'isSmoothBlock'], {
+    settings, heightAnimations, SWITCH_MS: 1, prefersStill: () => false, window: { innerHeight: 800 }, getComputedStyle: (el) => el,
+  });
+  const change = () => { grow += 30; };
+  changeSmoothly(units, change);
+  assert.strictEqual(played.join(' '), 'p:60px>90px li:60px>90px');
+  played.length = 0;
+  changeSmoothly(units.slice(0, 1), change);
+  assert.strictEqual(played.join(), 'p:70px>120px', '움직이는 중이던 높이에서 이어진다');
+  played.length = 0;
+  settings.smoothHeight = false;
+  changeSmoothly(units, change);
+  assert.strictEqual(played.join(), '');
+  assert.strictEqual(grow, 90, '꺼도 바뀌기는 한다');
+});
+
+test('전환 효과: 화면이 그려지지 않아도 한 번은 바뀌고, 끄면 바로 바뀐다', () => {
+  const run = (effect, { hidden = false, supported = true } = {}) => {
+    let changes = 0, start, late;
+    const idle = { catch() {}, then: () => idle };
+    const { playSwitch } = load(['playSwitch'], {
+      settings: { switchEffect: effect }, prefersStill: () => false, setTimeout: (fn) => { late = fn; },
+      document: { hidden, startViewTransition: supported && ((fn) => { start = fn; return { ready: idle, finished: idle, updateCallbackDone: idle, skipTransition() {} }; }) },
+    });
+    playSwitch(() => { changes++; });
+    const now = changes;
+    if (late) { late(); start(); }
+    return now + '/' + changes;
+  };
+  assert.strictEqual(run('fade'), '0/1');
+  assert.strictEqual(run('wave'), '0/1');
+  assert.strictEqual(run('none'), '1/1');
+  assert.strictEqual(run('fade', { hidden: true }), '1/1');
+  assert.strictEqual(run('fade', { supported: false }), '1/1', '지원하지 않는 Safari');
+});
+
 // ── 실행 ─────────────────────────────────────────────────
 
 // ── keepalive 동기 코어 (iOS 이식 1단계) ────────────────
@@ -818,6 +867,7 @@ test('자동 번역: 꺼도 번역을 다시 보면 켜지고, 기다리던 글�
     const api = new Function('env', 'route', `
       let auto = env.auto, autoStopReason = null, autoStopRoute = null, showingOriginal = false, manualRunning = false;
       const continueManual = () => false;
+      const playSwitch = (change) => change(), changeSmoothly = (units, change) => change(), unitUndoRecords = [];
       const { unitMap, settings } = env, AUTO_ACTIVITY_EVENTS = [], AUTO = { NAV_CLICK_MS: 2000 }, history = { length: 1 };
       const document = { removeEventListener() {} }, noop = () => {}, clearTimeout = noop, clearInterval = noop, renderAutoProgress = noop, renderPageButton = noop,
         reportAutoState = noop, retintTranslated = noop, scheduleAutoFlush = noop, fadeOut = noop, pageUi = noop, pageKey = () => route, hasTranslation = () => true;
@@ -992,6 +1042,7 @@ test('취소한 번역: 번역을 다시 볼 때 남은 글이 있으면 이어�
       const { unitMap } = env, AUTO = { NAV_CLICK_MS: 2000 }, history = { length: 1 }, noop = () => {};
       const stopAuto = noop, hideProgressBar = noop, settlePageButton = noop, stopSessionKeepalive = noop, renderPageButton = noop;
       const fadeOut = noop, pageUi = noop, pageButtonPending = null, retintTranslated = noop;
+      const playSwitch = (change) => change(), changeSmoothly = (units, change) => change(), unitUndoRecords = [];
       const withoutObserving = (fn) => fn(), keepScrollPosition = (fn) => fn(), hasTranslation = () => true, pageKey = () => key;
       const showOriginal = () => { showingOriginal = true; }, showTranslation = () => { showingOriginal = false; };
       const resumeAuto = () => env.did.push('auto'), startManual = () => env.did.push('start'), startAuto = () => env.did.push('arm');

@@ -42,13 +42,15 @@ const INLINE_TAGS = new Set([
 // ── 상태 ─────────────────────────────────────────────────
 
 // content script가 실제로 소비하는 설정은 maxSegmentChars(getMaxSegmentChars),
-// highlightTranslated(tintTranslated), progressStyle(ensureProgressIndicator), autoTranslate(startAuto), shortcut*(onShortcutKey),
+// highlightTranslated(tintTranslated), switchEffect(playSwitch), smoothHeight(changeSmoothly), progressStyle(ensureProgressIndicator), autoTranslate(startAuto), shortcut*(onShortcutKey),
 // pageButton(renderPageButton)뿐. 나머지 키는 storage에서 그대로 들어와 보관만 됨
 let settings = {
   serverUrl: 'http://localhost:1234',
   model: 'qwen3:8b',
   sourceLang: 'auto',
   highlightTranslated: false,
+  switchEffect: 'fade',
+  smoothHeight: true,
   progressStyle: 'bar',
   autoTranslate: true,
   shortcutTranslate: 'Alt+KeyA',
@@ -1213,14 +1215,104 @@ function retintTranslated() {
   tintTranslated(Array.from(originalMap.values(), (entry) => entry.node).filter((node) => translatedNodes.has(node)));
 }
 
-function toggleView() {
-  if (manualRunning || !hasTranslation()) return;
-  keepScrollPosition(showingOriginal ? showTranslation : showOriginal);
-  retintTranslated();
-  if (!showingOriginal) {
-    if (!continueManual()) resumeAuto(); // 자동 번역을 껐더라도 번역을 다시 보면 켜진다
+// 효과를 넣으면 화면은 한 박자 뒤에 바뀐다 — 바뀐 뒤의 상태가 필요하면 done에서 읽을 것
+function toggleView(done) {
+  if (manualRunning || !hasTranslation()) { if (done) done(); return; }
+  playSwitch(() => {
+    if (!manualRunning && hasTranslation()) { // 그사이 번역을 시작했을 수 있다
+      changeSmoothly(unitUndoRecords.map((r) => r.unit), () => {
+        if (showingOriginal) showTranslation();
+        else showOriginal();
+      }, keepScrollPosition);
+      retintTranslated();
+      if (!showingOriginal) {
+        if (!continueManual()) resumeAuto(); // 자동 번역을 껐더라도 번역을 다시 보면 켜진다
+      }
+      renderPageButton();
+    }
+    if (done) done();
+  });
+}
+
+// ── 바뀔 때의 움직임 (settings.switchEffect, settings.smoothHeight) ──
+
+const SWITCH_MS = 280;
+const SWEEP_MS = 520;
+
+function prefersStill() {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+// 원문 ↔ 번역. 브라우저가 바뀌기 전 화면을 찍어 두고 겹쳐서 지우므로(View Transitions) 페이지의 요소를 건드리지 않는다
+function playSwitch(change) {
+  const effect = settings.switchEffect;
+  if (effect === 'none' || document.hidden || prefersStill() || !document.startViewTransition) { change(); return; }
+  let changed = false;
+  const once = () => { if (!changed) { changed = true; change(); } };
+  const transition = document.startViewTransition(once);
+  // 화면을 그리지 않는 동안에는 시작되지 않는다. 효과 없이 바꾼다 — 바뀐 뒤에 찍히면 같은 글이 두 번 겹친다
+  setTimeout(() => { if (!changed) { transition.skipTransition(); once(); } }, 1000);
+  const played = [];
+  const cleanUp = () => played.forEach((a) => a.cancel()); // 남겨 두면 다음 전환이나 사이트의 전환에도 적용된다
+  transition.finished.then(cleanUp, cleanUp);
+  transition.updateCallbackDone.catch(() => {});
+  transition.ready.then(() => {
+    const root = document.documentElement;
+    for (const side of ['old', 'new']) {
+      played.push(root.animate(switchFrames(effect, side), {
+        pseudoElement: `::view-transition-${side}(root)`,
+        duration: effect === 'wave' ? SWEEP_MS : SWITCH_MS, easing: 'ease-in-out', fill: 'both',
+      }));
+    }
+  }).catch(() => {}); // 사이트의 화면 전환과 겹치면 효과 없이 바뀐다
+}
+
+// 'plus-lighter'로 겹치면 두 장의 진하기 합이 늘 1이라, 바뀌지 않은 부분은 깜빡이지 않는다
+function switchFrames(effect, side) {
+  const same = { mixBlendMode: 'plus-lighter' };
+  if (effect !== 'wave') {
+    const from = side === 'old' ? 1 : 0;
+    return [{ ...same, opacity: from }, { ...same, opacity: 1 - from }];
   }
-  renderPageButton();
+  const colors = side === 'old' ? 'transparent 40%, #000 60%' : '#000 40%, transparent 60%';
+  Object.assign(same, { opacity: 1, maskImage: `linear-gradient(${colors})`, maskSize: '100% 250%', maskRepeat: 'no-repeat' });
+  return [{ ...same, maskPosition: '0 100%' }, { ...same, maskPosition: '0 0%' }];
+}
+
+// 글의 줄 수가 달라져도 아래 내용이 갑자기 밀리지 않게, 화면에 보이는 블록의 높이를 서서히 바꾼다.
+// 화면 위쪽으로 걸친 블록은 바로 바꾼다 — 그래야 읽던 곳을 붙잡는 keepScrollPosition과 어긋나지 않는다
+const heightAnimations = new WeakMap(); // 블록 → 움직이는 중인 효과
+
+function changeSmoothly(units, change, hold = (run) => run()) {
+  const blocks = settings.smoothHeight === false || prefersStill() ? [] : smoothBlocks(units);
+  const before = blocks.map((el) => el.getBoundingClientRect().height);
+  hold(() => {
+    for (const el of blocks) if (heightAnimations.has(el)) heightAnimations.get(el).cancel();
+    change();
+    const after = blocks.map((el) => el.getBoundingClientRect().height);
+    blocks.forEach((el, i) => {
+      if (Math.abs(before[i] - after[i]) < 1) return;
+      // overflow는 세로만 — 가로까지 자르면 목록의 점이 사라진다
+      const frame = (height) => ({ height: `${height}px`, boxSizing: 'border-box', overflowY: 'clip' });
+      heightAnimations.set(el, el.animate([frame(before[i]), frame(after[i])], { duration: SWITCH_MS, easing: 'ease' }));
+    });
+  });
+}
+
+function smoothBlocks(units) {
+  const blocks = new Set();
+  for (const { block } of units) {
+    if (!block || blocks.has(block) || !block.isConnected || !block.animate) continue;
+    const { top, height } = block.getBoundingClientRect();
+    if (top >= 0 && top < window.innerHeight && height > 0 && isSmoothBlock(block)) blocks.add(block);
+  }
+  return Array.from(blocks);
+}
+
+// 글만 든 평범한 블록. 표의 칸, 줄 수를 제한한 글, 다른 블록을 품은 상자는 높이를 움직이면 배치가 흐트러진다
+function isSmoothBlock(el) {
+  if (!['block', 'list-item', 'flow-root'].includes(getComputedStyle(el).display)) return false;
+  return Array.from(el.children).every((c) => /^(inline|none|contents)/.test(getComputedStyle(c).display));
 }
 
 // 취소·실패로 끝난 번역을 이어서 한다. 그런 번역이 없으면 false
@@ -4119,7 +4211,7 @@ function setupMessageHandler() {
         });
         const hold = above && Date.now() - lastUserScrollAt > 200 ? keepScrollPosition : (change) => change();
         let statuses;
-        hold(() => { statuses = withoutObserving(() => message.results.map(({ id, translated, plain }) => {
+        changeSmoothly(showingOriginal ? [] : message.results.map(({ id }) => unitMap.get(id)).filter(Boolean), () => { statuses = withoutObserving(() => message.results.map(({ id, translated, plain }) => {
           const unit = unitMap.get(id);
           if (!unit) return { id, status: 'gone' };
           // 자동 번역: 요청을 보낸 뒤 사이트가 내용을 바꿨으면 낡은 번역으로 덮지 않는다
@@ -4136,7 +4228,7 @@ function setupMessageHandler() {
             else { fadeInUnit(record); tintTranslated(record.texts); }
           }
           return { id, status };
-        })); });
+        })); }, hold);
         if (auto && auto.inFlight) {
           message.results.forEach(({ id }) => auto.inFlight.done.add(id));
           if (progressState.visible) renderAutoProgress();
@@ -4232,9 +4324,8 @@ function setupMessageHandler() {
         return false;
 
       case 'toggle-view':
-        toggleView();
-        sendResponse(viewState());
-        return false;
+        toggleView(() => sendResponse(viewState()));
+        return true;
 
       case 'show-notice':
         showPageNotice(message.message, message.failed);

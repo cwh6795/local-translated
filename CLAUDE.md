@@ -305,6 +305,14 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - 번역이 적용될 때는 더하고(`tintTranslated`), 원문 ↔ 번역 전환과 설정 변경 때는 처음부터 다시 칠한다(`retintTranslated`)
 - `StaticRange`를 쓴다. 살아 있는 `Range`는 수천 개가 쌓이면 페이지가 바뀔 때마다 느려진다
 
+### 바뀔 때의 움직임 (`switchEffect`, `smoothHeight`)
+
+2026-12-26 추가. 둘은 따로 켜고 끈다. '동작 줄이기'를 켠 기기에서는 둘 다 움직이지 않는다.
+
+- **전환 효과**(`playSwitch`): 원문 ↔ 번역 전환에만. View Transitions로 화면을 찍어 겹치므로 페이지 요소를 건드리지 않는다. 효과 CSS를 `content.css`에 두면 사이트 자신의 화면 전환까지 바뀌므로 `animate({pseudoElement})`로 넣고, 끝나면 반드시 취소한다. 지원하지 않는 Safari(18 미만)에서는 효과 없이 바뀐다
+- **화면은 한 박자 뒤에 바뀐다** — `toggleView` 직후에 `showingOriginal`을 읽지 말고 `done`에서 읽을 것. 1초 안에 시작되지 않으면 효과 없이 바꾼다
+- **높이**(`changeSmoothly`): 전환할 때와 번역이 하나씩 적용될 때. 화면에 보이고 글만 든 평범한 블록만 움직인다. 화면 위쪽으로 걸친 블록은 바로 바꿔 `keepScrollPosition`과 어긋나지 않게 한다. 표의 칸, 줄 수를 제한한 글, 다른 블록을 품은 상자는 제외
+
 ### 동시 요청 세마포어 (`llmSemaphore`)
 
 2026-07-20에 도입. LLM 서버로 나가는 **모든** fetch(번역 그룹·필터 그룹·브리프)가 공유하는 전역 슬롯 풀 — 탭(세션) 수와 무관하게 서버로 나가는 동시 요청 총량을 한도로 제한한다. `createLlmSemaphore(initialLimit)`이 코어를 만들고, `const llmSemaphore = createLlmSemaphore(1)` 전역 인스턴스 하나를 모든 fetch 지점이 공유한다.
@@ -374,6 +382,8 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
   contextEnabled: true,      // true = 문맥 주입 — 문서 전역 컨텍스트(메타데이터+브리프)를 모든 요청에 주입 (파이프라인 §2.5, fail-open)
   maxConcurrentRequests: 1,  // 전역 동시 LLM 요청 수. effectiveMaxConcurrent()가 1~16 클램프. 1(기본) = FIFO 순차로 기존과 동등. 서버가 병렬 추론을 지원할 때만 올릴 것 (LM Studio 병렬 설정 / vLLM / Ollama num_parallel)
   highlightTranslated: false, // true = 번역한 글에 옅은 배경 — 위 "번역한 글 표시" 참고
+  switchEffect: 'fade',      // 'fade'(겹쳐서) | 'wave'(위에서부터) | 'none' — 위 "바뀔 때의 움직임" 참고
+  smoothHeight: true,        // 글 길이가 달라질 때 높이를 서서히
   progressStyle: 'bar',      // 'bar'(하단 막대) | 'none'(숨김). content.js만 소비 — 아래 "페이지 진행률 표시기" 참고
   saveTranslations: true,    // 번역을 저장해 두고 같은 글에 다시 쓴다 — 위 "저장된 번역" 참고
   autoTranslate: true,       // true = 번역한 페이지에서 새로 나타난 글을 이어서 번역 — 위 "자동 번역" 참고
@@ -466,7 +476,7 @@ translationState = {
 
 ## 알려진 이슈 / 미해결
 
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 56개, `test/content-logic.test.js` 85개, `test/background-logic.test.js` 146개, `test/options-logic.test.js` 39개, 총 326개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 56개, `test/content-logic.test.js` 87개, `test/background-logic.test.js` 146개, `test/options-logic.test.js` 39개, 총 328개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**
