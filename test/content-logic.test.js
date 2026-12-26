@@ -854,6 +854,23 @@ test('자동 번역: 숨어 있던 글이 보이면 다시 훑는다', () => {
   assert.ok(env.auto.hidden.size === 1 && env.auto.hidden.has(still));
 });
 
+test('자동 번역: 사이트가 다시 그린 글을 캐시로 번역할 때도 배경을 칠한다', () => {
+  const run = (status) => {
+    const tinted = [], unit = { text: 'Hello', raw: 'Hello', spot: {}, nodes: [{ isConnected: true }] };
+    const { flushAuto } = load(['flushAuto'], {
+      auto: { queue: new Set(['u']), touchedAt: new Map(), pendingSince: new Map(), lastActivityAt: 0 },
+      AUTO: { SETTLE_MS: 0, SETTLE_MAX_MS: 0 }, unitMap: new Map([['u', unit]]), showingOriginal: false, manualRunning: false,
+      document: {}, isAutoPaused: () => false, unitRawText: () => 'Hello', lastTouchedAt: () => 0,
+      translationCache: new Map([['Hello', '안녕']]), withoutObserving: (fn) => fn(), pickAutoBatch: () => [],
+      injectUnit: (u) => { if (status === 'ok') u.record = { texts: ['안녕'] }; return status; }, tintTranslated: (texts) => tinted.push(...texts),
+    });
+    flushAuto();
+    return tinted.join();
+  };
+  assert.strictEqual(run('ok'), '안녕');
+  assert.strictEqual(run('gone'), '');
+});
+
 test('자동 번역: 원문을 보는 동안은 쉰다', () => {
   for (const name of ['runAutoScan', 'flushAuto']) {
     assert.ok(/if \([^\n]*showingOriginal\) return;/.test(extract(name)), `${name} — 원문을 새 글로 보고 다시 번역하면 안 됨`);

@@ -4399,7 +4399,7 @@ function flushAuto() {
     const cached = translationCache.get(unit.text);
     if (cached !== undefined) {
       auto.queue.delete(id);
-      withoutObserving(() => injectUnit(unit, cached, false));
+      withoutObserving(() => { if (injectUnit(unit, cached, false) === 'ok') tintTranslated(unit.record.texts); });
       unitMap.delete(id);
       if (!auto) return; // 밀린 변화를 처리하다 페이지 이동이 드러남
       continue;
