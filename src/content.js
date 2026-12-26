@@ -3282,6 +3282,8 @@ function chatButton(className, text, onPress) {
   return el;
 }
 
+const PHOTO_ICON = 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM21 15l-5-5L5 21M10 8.5a1.5 1.5 0 1 1-3 0a1.5 1.5 0 0 1 3 0';
+
 function buildChatUi() {
   const host = document.createElement('div');
   host.id = CHAT_HOST_ID;
@@ -3356,7 +3358,11 @@ function buildChatUi() {
   });
   ui.send = chatButton('send', '보내기', () => sendQuestion());
   ui.dial = buildEffortDial();
-  form.append(ui.dial.el, ui.input, ui.send);
+  ui.photo = chatButton('photo', '', startImagePick);
+  ui.photo.title = '사진 고르기';
+  ui.photo.setAttribute('aria-label', '사진 고르기');
+  ui.photo.append(svgIcon(PHOTO_ICON));
+  form.append(ui.dial.el, ui.photo, ui.input, ui.send);
   ui.hint = chatEl('div', 'hint');
   ui.presets = chatEl('div', 'presets');
   ui.panel.append(head, ui.body, ui.elsewhere, ui.quote, ui.presets, form, ui.hint);
@@ -3684,7 +3690,7 @@ function renderChat() {
   chatUi.quoteText.textContent = (!image && chatQuote && chatQuote.text) || '';
   chatUi.quoteText.hidden = chatUi.dropQuote.hidden = image;
   renderAttachedImages();
-  chatUi.input.placeholder = image ? '사진에 대해 물어보세요' : chatQuote ? '선택한 글에 대해 물어보세요' : (elsewhere ? '이전 페이지에 대해 이어서 묻기' : '이 페이지에 대해 물어보세요');
+  chatUi.input.placeholder = image ? '사진에 질문하기' : chatQuote ? '선택한 글에 질문하기' : (elsewhere ? '이전 페이지에 이어 묻기' : '이 페이지에 질문하기');
   chatUi.hint.textContent = '';
   chatUi.dial.show(currentChatEffort());
   renderChatPresets();
@@ -3741,15 +3747,13 @@ function renderChatPresets() {
   const elsewhere = !!chat && chat.url !== chatPageUrl();
   const list = chatPresetList(attachedImages().length > 0 ? settings.imagePresets : settings.chatPresets);
   // 페이지에 사진이 있는지는 따지지 않는다 — 스크롤해야 불러오는 사진이 있다
-  const canPick = !chatQuote && settings.imageButton !== false;
+  chatUi.photo.hidden = !!chatQuote || settings.imageButton === false; // 사진을 붙인 뒤에는 붙인 사진 옆의 +로 더한다
   const waiting = !!chat && !chatQuote && chat.turns.some((t) => t.state === 'waiting');
-  chatUi.presets.hidden = waiting || (list.length === 0 && !canPick) || chatView === 'list' || elsewhere || chatUi.input.value !== '';
-  const drawn = JSON.stringify([canPick, list]);
+  chatUi.presets.hidden = waiting || list.length === 0 || chatView === 'list' || elsewhere || chatUi.input.value !== '';
+  const drawn = JSON.stringify(list);
   if (chatUi.presets.dataset.drawn === drawn) return; // 누르는 도중에 버튼이 바뀌지 않게
   chatUi.presets.dataset.drawn = drawn;
-  const buttons = list.map((q) => chatButton('preset', q, () => sendQuestion(q)));
-  if (canPick) buttons.push(chatButton('preset pick', '사진 고르기', startImagePick));
-  chatUi.presets.replaceChildren(...buttons);
+  chatUi.presets.replaceChildren(...list.map((q) => chatButton('preset', q, () => sendQuestion(q))));
 }
 
 function isChatAtBottom() {
@@ -3936,8 +3940,6 @@ th { background: var(--soft); font-weight: 600; }
   font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .preset:hover { background: var(--chip-on); }
-.preset.pick { background: var(--soft); }
-.preset.pick:hover { background: var(--line); }
 .form { display: flex; align-items: flex-end; gap: 8px; padding: 0 14px; }
 textarea {
   flex: 1; min-width: 0; height: 38px; max-height: 120px; padding: 8px 11px; resize: none; border: 1px solid var(--line);
@@ -3961,6 +3963,8 @@ textarea:focus { outline: 2px solid var(--accent); }
 .open .levels { visibility: visible; opacity: 1; transform: none; }
 .level { display: block; height: 22px; border-radius: 8px; color: var(--dim); font-size: 13px; line-height: 22px; text-align: center; }
 .level.on { background: #4338ca; color: #fff; font-weight: 600; }
+.photo { flex: none; width: 38px; height: 38px; padding: 8px; border: 1px solid var(--line); border-radius: 10px; }
+.photo svg { display: block; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
 .send { flex: none; height: 38px; padding: 0 14px; border-radius: 10px; background: #4338ca; color: #fff; font-weight: 600; }
 .hint { min-height: 12px; padding: 2px 14px; color: var(--bad); font-size: 13px; }
 .hint.wait { color: var(--dim); }
@@ -3973,13 +3977,12 @@ textarea:focus { outline: 2px solid var(--accent); }
   .head { padding-top: 14px; }
   .head::before { content: ''; position: absolute; top: 6px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--dim); opacity: .5; }
   .answer, .question { font-size: 16px; }
-  .presets { max-height: 104px; }
-  .preset { padding: 9px 14px; border-radius: 20px; font-size: 15px; }
-  textarea { font-size: 16px; height: 44px; padding: 11px 12px; }
-  .dial { height: 44px; }
-  .dial-name { padding-top: 6px; }
+  .presets { flex-wrap: nowrap; overflow: auto hidden; margin: 0; padding: 0 12px 8px; scrollbar-width: none; } /* 한 줄. 옆으로 밀어서 본다 */
+  .presets::-webkit-scrollbar { display: none; }
+  .preset { flex: none; padding: 5px 11px; }
+  textarea { font-size: 16px; } /* 16px보다 작으면 iOS가 화면을 확대한다 */
   .form { gap: 6px; padding: 0 12px; }
-  .send { height: 44px; padding: 0 11px; font-size: 16px; }
+  .send { padding: 0 11px; font-size: 15px; }
 }
 @media (pointer: coarse) and (max-width: 600px) {
   .panel {

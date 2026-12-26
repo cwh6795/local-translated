@@ -1617,11 +1617,13 @@ test('사진 버튼의 유리: 사진이 실제로 그려진 자리를 찾고, �
 
 test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는 숨기고, 누르면 그 질문을 보낸다', () => {
   const sent = [];
+  let photo;
   const run = (over) => {
+    photo = {};
     const presets = { dataset: {}, replaceChildren(...els) { this.els = els; } };
     const { renderChatPresets } = load(['renderChatPresets', 'chatPresetList', 'attachedImages'], {
-      chatUi: { presets, input: { value: over.typed || '' } }, chatOpen: true, chatView: over.view || 'talk',
-      chatQuote: over.quote || null, startImagePick: () => sent.push('PICK'),
+      chatUi: { presets, photo, input: { value: over.typed || '' } }, chatOpen: true, chatView: over.view || 'talk',
+      chatQuote: over.quote || null,
       chatList: [{ id: 'c', url: over.url || 'here', turns: over.turns || [] }], chatCurrent: 'c', chatPageUrl: () => 'here',
       settings: { imageButton: over.imageButton, chatPresets: 'presets' in over ? over.presets : ['요약해줘', ' '], imagePresets: ['사진 설명'] },
       chatButton: (cls, text, onPress) => ({ text, onPress }), sendQuestion: (q) => sent.push(q),
@@ -1631,7 +1633,8 @@ test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는
   };
   const shown = run({});
   assert.strictEqual(shown.hidden, false);
-  assert.strictEqual(shown.els.map((e) => e.text).join('|'), '요약해줘|사진 고르기');
+  assert.strictEqual(shown.els.map((e) => e.text).join('|'), '요약해줘');
+  assert.strictEqual(photo.hidden, false);
   shown.els[0].onPress();
   assert.strictEqual(sent.join('|'), '요약해줘');
   assert.strictEqual(run({ typed: '근' }).hidden, true);
@@ -1643,10 +1646,11 @@ test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는
   assert.strictEqual(run({ presets: [], imageButton: false }).hidden, true);
   assert.strictEqual(run({ presets: undefined, imageButton: false }).hidden, true);
   assert.strictEqual(run({ quote: { images: [{ image: 'a.png' }] } }).els.map((e) => e.text).join('|'), '사진 설명', '사진을 붙였으면 사진용 질문');
-  const pickable = run({ presets: [] });
-  assert.strictEqual(pickable.hidden, false, '고르기 버튼은 늘 남는다');
-  pickable.els[0].onPress();
-  assert.strictEqual(sent.pop(), 'PICK');
+  assert.strictEqual(photo.hidden, true, '사진을 더하는 것은 붙인 사진 옆의 +');
+  assert.strictEqual(run({ presets: [] }).hidden, true);
+  assert.strictEqual(photo.hidden, false, '사진 고르기는 질문 버튼이 없어도 남는다');
+  run({ imageButton: false });
+  assert.strictEqual(photo.hidden, true);
 });
 
 test('생각 다이얼: 마지막에 고른 값을 쓰고, 고른 적이 없으면 설정을 따른다', () => {
