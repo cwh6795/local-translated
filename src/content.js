@@ -3523,8 +3523,8 @@ const CHAT_CLOSE_MS = 200; // .panel.closing의 시간과 같게
 function showChatPanel() {
   const { panel } = chatUi;
   const reset = () => {
-    panel.classList.remove('closing', 'still');
-    for (const name of ['transform', 'transition', '--away']) panel.style.removeProperty(name); // 끌어내린 자리
+    panel.classList.remove('closing', 'still', 'tall'); // 다시 열 때는 늘 작은 크기로
+    for (const name of ['transform', 'transition', 'height', '--away']) panel.style.removeProperty(name); // 끌어내린 자리
   };
   if (chatOpen) {
     if (panel.hidden || panel.classList.contains('closing')) reset();
@@ -3543,10 +3543,31 @@ function showChatPanel() {
   }, CHAT_CLOSE_MS);
 }
 
-// 창 윗부분을 잡고 아래로 끌면 내린다. 조금만 끌면 제자리로 돌아온다
+// 손을 뗐을 때 창이 갈 곳. 튕기면 그 방향의 다음 크기로, 아니면 가까운 크기로
+function chatDragEnd({ height, start, low, high, down, speed }) {
+  const flick = Math.abs(speed) > 0.5 && Math.abs(down) > 24 ? Math.sign(speed) : 0;
+  const bigger = high - low > 24;
+  if (low - height > 110 || (flick > 0 && (start <= low + 24 || height < low))) return 'close';
+  if (!bigger || flick > 0) return 'low';
+  return flick < 0 || height > (low + high) / 2 ? 'tall' : 'low';
+}
+
+// 창 윗부분을 잡고 위로 끌면 커지고, 아래로 끌면 작아지다가 내려간다. 조금만 끌면 제자리로 돌아온다
 function setupChatDrag(head, panel) {
   let drag = null;
   let dragged = false;
+  let settling = null;
+  // 두 크기는 CSS가 정한다. 키보드가 떠 있으면 둘이 같아서 커지지 않는다
+  const heights = () => {
+    const tall = panel.classList.contains('tall');
+    const measure = (on) => { panel.classList.toggle('tall', on); return panel.offsetHeight; };
+    const result = { start: panel.offsetHeight };
+    panel.style.removeProperty('height');
+    result.low = measure(false);
+    result.high = measure(true);
+    panel.classList.toggle('tall', tall);
+    return result;
+  };
   head.addEventListener('pointerdown', (e) => {
     dragged = false;
     drag = e.isPrimary && e.button === 0 ? { x: e.clientX, y: e.clientY, down: 0, at: e.timeStamp, speed: 0 } : null;
@@ -3557,33 +3578,43 @@ function setupChatDrag(head, panel) {
     if (dragged && down === drag.down) return;
     if (!dragged) {
       if (Math.hypot(e.clientX - drag.x, down) < 8) return;
-      if (down < Math.abs(e.clientX - drag.x)) { drag = null; return; } // 옆이나 위로 움직였다
+      if (Math.abs(down) < Math.abs(e.clientX - drag.x)) { drag = null; return; } // 옆으로 움직였다
       dragged = true;
+      clearTimeout(settling);
       head.setPointerCapture(e.pointerId);
       panel.style.transition = 'none';
+      Object.assign(drag, heights());
     }
     drag.speed = (down - drag.down) / Math.max(1, e.timeStamp - drag.at);
     drag.at = e.timeStamp;
     drag.down = down;
-    panel.style.transform = `translateY(${Math.max(0, down)}px)`;
+    const height = drag.start - down;
+    drag.shift = Math.max(0, drag.low - height); // 작은 크기보다 더 내린 만큼
+    panel.style.height = `${Math.max(drag.low, Math.min(drag.high, height))}px`;
+    panel.style.transform = `translateY(${drag.shift}px)`;
   };
   head.addEventListener('pointermove', move);
   const end = (e) => {
     if (e.type === 'pointerup') move(e); // 기기가 바쁘면 중간 움직임이 빠진다 — 손을 뗀 자리까지 본다
     if (!drag) return;
-    const { down, speed, at } = drag;
+    const { down, speed, at, start, low, high, shift } = drag;
     drag = null;
     if (!dragged) return;
-    const flicked = speed > 0.5 && down > 24 && e.timeStamp - at < 80;
-    if (e.type === 'pointerup' && chatOpen && (down > 110 || flicked)) {
+    const to = chatDragEnd({ height: start - down, start, low, high, down, speed: e.type === 'pointerup' && e.timeStamp - at < 80 ? speed : 0 });
+    if (e.type === 'pointerup' && chatOpen && to === 'close') {
       // 끌어내린 자리에서 이어서 내려간다. 키보드가 떠 있으면 그 자리에서 흐려진다 (showChatPanel)
       const covered = parseInt(panel.style.getPropertyValue('--covered'), 10) > 0;
-      panel.style.setProperty('--away', covered ? `translateY(${down}px)` : 'translateY(100%)');
+      panel.style.setProperty('--away', covered ? `translateY(${shift}px)` : 'translateY(100%)');
       closeChat();
       return;
     }
-    panel.style.transition = 'transform .2s ease';
+    panel.classList.toggle('tall', to === 'tall');
+    panel.style.transition = 'transform .2s ease, height .2s ease';
     panel.style.transform = 'none';
+    panel.style.height = `${to === 'tall' ? high : low}px`;
+    settling = setTimeout(() => { // 화면을 돌리거나 키보드가 뜨면 CSS의 크기를 따르도록
+      if (!panel.classList.contains('closing')) for (const name of ['height', 'transition']) panel.style.removeProperty(name);
+    }, 220);
   };
   head.addEventListener('pointerup', end);
   head.addEventListener('pointercancel', end);
@@ -3835,6 +3866,7 @@ button { border: 0; background: none; cursor: pointer; }
   background: var(--bg); color: var(--fg); box-shadow: 0 8px 40px rgba(0,0,0,.28);
   --away: translateY(14px) scale(.98); --fade: 0; animation: panel-in .24s cubic-bezier(.2,.8,.2,1);
 }
+.panel.tall { height: calc(100vh - 32px); }
 .panel.closing { animation: panel-out .2s ease-in forwards; pointer-events: none; }
 @keyframes panel-in { from { opacity: var(--fade); transform: var(--away); } }
 @keyframes panel-out { to { opacity: var(--fade); transform: var(--away); } }
@@ -3956,6 +3988,7 @@ textarea:focus { outline: 2px solid var(--accent); }
     padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 4px);
     --away: translateY(100%); --fade: 1; animation-duration: .28s;
   }
+  .panel.tall { height: min(92vh, calc(var(--room, 100vh) - 12px)); }
   .panel.closing { animation-duration: .2s; }
   .panel.still { --away: none; --fade: 0; }
 }

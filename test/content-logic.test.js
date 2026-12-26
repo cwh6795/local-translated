@@ -1471,12 +1471,17 @@ test('질문 창: 내려가는 애니메이션이 끝난 뒤에 숨기고, 그 �
 });
 
 test('질문 창: 윗부분을 충분히 끌어내리거나 빠르게 튕기면 닫고, 아니면 제자리로 돌린다', () => {
-  const run = (moves, type = 'pointerup', up = {}) => {
+  let size = null;
+  const run = (moves, type = 'pointerup', up = {}, tall = false, high = 740) => {
     const on = {};
     const head = { addEventListener: (name, fn) => { on[name] = fn; }, setPointerCapture() {} };
-    const panel = { style: { getPropertyValue: () => '', setProperty() {} } };
+    const panel = {
+      tall, style: { getPropertyValue: () => '', setProperty() {}, removeProperty() {} },
+      classList: { contains: () => panel.tall, toggle: (_, on) => { panel.tall = on; } },
+      get offsetHeight() { return panel.tall ? high : 600; },
+    };
     let closed = false;
-    const { setupChatDrag } = load(['setupChatDrag'], { chatOpen: true, closeChat: () => { closed = true; } });
+    const { setupChatDrag } = load(['setupChatDrag', 'chatDragEnd'], { chatOpen: true, closeChat: () => { closed = true; }, setTimeout: () => 1, clearTimeout: () => {} });
     setupChatDrag(head, panel);
     on.pointerdown({ isPrimary: true, button: 0, clientX: 0, clientY: 0, timeStamp: 0 });
     let last;
@@ -1484,6 +1489,7 @@ test('질문 창: 윗부분을 충분히 끌어내리거나 빠르게 튕기면 
     on[type]({ ...last, ...up, type });
     let blocked = false;
     on.click({ detail: 1, stopPropagation() {}, preventDefault: () => { blocked = true; } });
+    size = panel.tall ? 'tall' : 'low';
     return [closed, panel.style.transform, blocked].join();
   };
   assert.strictEqual(run([[0, 60, 200], [0, 130, 600]]), 'true,translateY(130px),true', '충분히 내림');
@@ -1493,6 +1499,17 @@ test('질문 창: 윗부분을 충분히 끌어내리거나 빠르게 튕기면 
   assert.strictEqual(run([[0, 60, 200], [0, 130, 600]], 'pointercancel'), 'false,none,true');
   assert.strictEqual(run([[40, 10, 100], [90, 150, 300]]), 'false,,false', '옆으로 밀기는 무시');
   assert.strictEqual(run([[2, 3, 50]]), 'false,,false', '그냥 누르면 버튼이 눌린다');
+  const sized = (...args) => { const [closed] = run(...args).split(','); return closed === 'true' ? 'close' : size; };
+  const up = [[0, -60, 200], [0, -100, 600]];
+  assert.strictEqual(sized(up), 'tall', '위로 끌면 커진다');
+  assert.strictEqual(sized([[0, -20, 20], [0, -40, 40]]), 'tall', '위로 튕김');
+  assert.strictEqual(sized([[0, -20, 200], [0, -40, 600]]), 'low', '조금만 올림');
+  assert.strictEqual(sized(up, 'pointerup', {}, false, 600), 'low', '키보드가 떠서 더 커질 자리가 없다');
+  const fromTall = (moves) => sized(moves, 'pointerup', {}, true);
+  assert.strictEqual(fromTall([[0, 60, 200], [0, 110, 600]]), 'low', '큰 창을 내리면 먼저 작아진다');
+  assert.strictEqual(fromTall([[0, 20, 20], [0, 50, 40]]), 'low', '튕겨도 닫히지 않는다');
+  assert.strictEqual(fromTall([[0, 20, 200], [0, 40, 600]]), 'tall');
+  assert.strictEqual(fromTall([[0, 200, 200], [0, 270, 600]]), 'close', '끝까지 내리면 닫는다');
 });
 
 test('자동 번역 진행률: 적용된 만큼 차고, 끝나면 내리되 수동 번역의 표시는 건드리지 않는다', () => {
