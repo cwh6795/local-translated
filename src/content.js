@@ -185,9 +185,10 @@ function showAdded(count) {
 
 function loadSettings() {
   return new Promise((resolve) => {
-    chrome.storage.local.get(['settings', 'chatEffort'], (data) => {
+    chrome.storage.local.get(['settings', 'chatEffort', 'chatSize'], (data) => {
       settings = normalizeSettings({ ...settings, ...(data.settings || {}) });
       chatEffort = data.chatEffort || '';
+      chatSize = data.chatSize || {};
       resolve();
     });
   });
@@ -202,6 +203,10 @@ function setupSettingsSync() {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
     if (changes.chatEffort) chatEffort = changes.chatEffort.newValue || '';
+    if (changes.chatSize) {
+      chatSize = changes.chatSize.newValue || {};
+      if (chatUi) applyChatSize(chatUi.panel);
+    }
     if ((changes.chatEffort || changes.settings) && chatUi) chatUi.dial.show(currentChatEffort());
     if (!changes.settings) return;
     const wasAuto = settings.autoTranslate === true;
@@ -2633,6 +2638,7 @@ let chatList = [];        // background가 준 이 탭의 대화. 최근 것이 
 let chatOpen = false;
 let chatView = 'talk';    // 'talk' | 'list'
 let chatCurrent = null;   // 보고 있는 대화 id. null이면 지금 페이지에 대한 새 대화
+let chatSize = {};         // 마우스로 바꾼 창 크기 {width, height}(storage의 chatSize). 없는 값은 기본 크기
 let chatEffort = '';      // 다이얼로 마지막에 고른 값(질문 전용, storage의 chatEffort). 비면 설정의 Reasoning을 따른다
 let chatQuote = null;     // 질문에 붙일 것: 선택한 글 { text, around } 또는 사진 { images: [{ el, src, image, text, around }] }
 let chatDrawn = '';       // 마지막으로 그린 내용 — 같으면 다시 그리지 않아 선택과 스크롤이 유지된다
@@ -3366,6 +3372,8 @@ function buildChatUi() {
   ui.hint = chatEl('div', 'hint');
   ui.presets = chatEl('div', 'presets');
   ui.panel.append(head, ui.body, ui.elsewhere, ui.quote, ui.presets, form, ui.hint);
+  ui.panel.append(...['top', 'left', 'corner'].map((side) => chatGrip(side, ui.panel)));
+  applyChatSize(ui.panel);
   ui.panel.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.isComposing) closeChat(); });
   ui.launcher.append(launcherIcon());
   root.append(ui.launcher, ui.panel);
@@ -3549,6 +3557,60 @@ function showChatPanel() {
   }, CHAT_CLOSE_MS);
 }
 
+// ── 마우스로 창 크기 바꾸기 ──
+// 창이 오른쪽 아래에 붙어 있어 위·왼쪽 변과 그 모서리만 잡는다. 터치 기기는 setupChatDrag가 맡는다
+
+function applyChatSize(panel) {
+  for (const side of ['width', 'height']) {
+    if (chatSize[side]) panel.style.setProperty(`--${side}`, `${chatSize[side]}px`);
+    else panel.style.removeProperty(`--${side}`);
+  }
+}
+
+// 끈 변의 값만 바꾼다 — 브라우저 창이 작아 줄어든 다른 쪽 길이를 저장하지 않도록
+function resizedChat(size, side, from, dx, dy, room) {
+  const clamp = (n, min, max) => Math.round(Math.max(min, Math.min(max, n)));
+  const next = { ...size };
+  if (side !== 'top') next.width = clamp(from.width - dx, 320, room.width - 32);
+  if (side !== 'left') next.height = clamp(from.height - dy, 360, room.height - 32);
+  return next;
+}
+
+function chatGrip(side, panel) {
+  const grip = chatEl('div', `grip ${side}`);
+  let drag = null;
+  grip.addEventListener('mousedown', (e) => e.preventDefault()); // 끄는 동안 글이 선택되거나 입력칸이 포커스를 잃지 않게
+  grip.addEventListener('pointerdown', (e) => {
+    if (!e.isPrimary || e.button !== 0) return;
+    grip.setPointerCapture(e.pointerId);
+    drag = { x: e.clientX, y: e.clientY, width: panel.offsetWidth, height: panel.offsetHeight, moved: false };
+  });
+  grip.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const [dx, dy] = [e.clientX - drag.x, e.clientY - drag.y];
+    if (!drag.moved && Math.hypot(dx, dy) < 3) return; // 두 번 누르기의 떨림
+    drag.moved = true;
+    const stick = isChatAtBottom();
+    chatSize = resizedChat(chatSize, side, drag, dx, dy, { width: window.innerWidth, height: window.innerHeight });
+    applyChatSize(panel);
+    growChatInput();
+    if (stick) chatUi.body.scrollTop = chatUi.body.scrollHeight;
+  });
+  const end = () => {
+    if (drag && drag.moved) chrome.storage.local.set({ chatSize });
+    drag = null;
+  };
+  grip.addEventListener('pointerup', end);
+  grip.addEventListener('pointercancel', end);
+  grip.addEventListener('dblclick', () => {
+    chatSize = {};
+    applyChatSize(panel);
+    growChatInput();
+    chrome.storage.local.remove('chatSize');
+  });
+  return grip;
+}
+
 // 손을 뗐을 때 창이 갈 곳. 튕기면 그 방향의 다음 크기로, 아니면 가까운 크기로
 function chatDragEnd({ height, start, low, high, down, speed }) {
   const flick = Math.abs(speed) > 0.5 && Math.abs(down) > 24 ? Math.sign(speed) : 0;
@@ -3576,7 +3638,7 @@ function setupChatDrag(head, panel) {
   };
   head.addEventListener('pointerdown', (e) => {
     dragged = false;
-    drag = e.isPrimary && e.button === 0 ? { x: e.clientX, y: e.clientY, down: 0, at: e.timeStamp, speed: 0 } : null;
+    drag = isTouchDevice() && e.isPrimary && e.button === 0 ? { x: e.clientX, y: e.clientY, down: 0, at: e.timeStamp, speed: 0 } : null;
   });
   const move = (e) => {
     if (!drag) return;
@@ -3900,7 +3962,7 @@ button { border: 0; background: none; cursor: pointer; }
   --bg: #fff; --fg: #1c1c22; --soft: #f1f1f6; --line: #dcdce4; --dim: #666675; --accent: #4338ca; --bad: #b3261e;
   --bar: #f1f1f6; --chip: #e9e7fb; --chip-on: #dad6f7;
   visibility: visible; /* content.css가 선택 버튼과 겹칠 때 #lm-chat을 숨겨도 창은 남는다 */
-  right: 16px; bottom: 16px; width: 400px; max-width: calc(100vw - 32px); height: min(600px, calc(100vh - 32px));
+  right: 16px; bottom: 16px; width: var(--width, 400px); max-width: calc(100vw - 32px); height: min(var(--height, 600px), calc(100vh - 32px));
   display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: 14px;
   background: var(--bg); color: var(--fg); box-shadow: 0 8px 40px rgba(0,0,0,.28);
   --away: translateY(14px) scale(.98); --fade: 0; animation: panel-in .24s cubic-bezier(.2,.8,.2,1);
@@ -3917,6 +3979,7 @@ button { border: 0; background: none; cursor: pointer; }
 .head .text:hover { background: var(--line); }
 .body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px; }
 .empty { color: var(--dim); }
+.turn { max-width: 700px; margin: 0 auto; } /* 창을 넓혀도 줄이 너무 길어지지 않게 */
 .turn + .turn { margin-top: 20px; }
 .question {
   width: fit-content; max-width: 88%; margin-left: auto; padding: 8px 12px; border-radius: 12px;
@@ -4016,10 +4079,16 @@ textarea:focus { outline: 2px solid var(--accent); }
 .hint { min-height: 12px; padding: 2px 14px; color: var(--bad); font-size: 13px; }
 .hint.wait { color: var(--dim); }
 .hint .copy { padding: 4px; color: inherit; font-weight: 600; text-decoration: underline; }
+/* 창의 변과 모서리. 잡고 끌면 크기가 바뀐다 */
+.grip { position: absolute; z-index: 2; touch-action: none; }
+.grip.top { top: 0; left: 0; right: 0; height: 6px; cursor: ns-resize; }
+.grip.left { top: 0; bottom: 0; left: 0; width: 6px; cursor: ew-resize; }
+.grip.corner { top: 0; left: 0; width: 16px; height: 16px; cursor: nwse-resize; }
 @media (prefers-color-scheme: dark) {
   .panel { --bg: #1c1c22; --fg: #ececf1; --soft: #2c2c35; --line: #3b3b46; --dim: #a5a5b3; --accent: #a7a0ff; --bad: #ffb4ab; --bar: #2a2a33; --chip: #353252; --chip-on: #433f68; }
 }
 @media (pointer: coarse) {
+  .grip { display: none; }
   .text { padding: 11px 10px; font-size: 15px; }
   .head { padding-top: 14px; }
   .head::before { content: ''; position: absolute; top: 6px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--dim); opacity: .5; }

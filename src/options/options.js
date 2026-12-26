@@ -583,7 +583,7 @@ function setupSavedTranslations() {
 
 function setupResetButton() {
   confirmOnSecondClick(document.getElementById('resetDefaults'), '한 번 더 누르면 복원', () => {
-    chrome.storage.local.remove('chatEffort'); // 질문 창의 effort도 다시 설정을 따른다
+    chrome.storage.local.remove(['chatEffort', 'chatSize']); // 질문 창의 effort와 크기도 처음으로
     writeSettings(resetPatch(DEFAULT_SETTINGS, RESET_KEEP), (err) => showSaved(err, '기본값으로 복원됨 ✓'));
   });
 }

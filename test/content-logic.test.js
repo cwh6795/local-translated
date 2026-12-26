@@ -1481,7 +1481,7 @@ test('질문 창: 윗부분을 충분히 끌어내리거나 빠르게 튕기면 
       get offsetHeight() { return panel.tall ? high : 600; },
     };
     let closed = false;
-    const { setupChatDrag } = load(['setupChatDrag', 'chatDragEnd'], { chatOpen: true, closeChat: () => { closed = true; }, setTimeout: () => 1, clearTimeout: () => {} });
+    const { setupChatDrag } = load(['setupChatDrag', 'chatDragEnd'], { chatOpen: true, isTouchDevice: () => true, closeChat: () => { closed = true; }, setTimeout: () => 1, clearTimeout: () => {} });
     setupChatDrag(head, panel);
     on.pointerdown({ isPrimary: true, button: 0, clientX: 0, clientY: 0, timeStamp: 0 });
     let last;
@@ -1651,6 +1651,18 @@ test('renderChatPresets: 쓰는 중·목록·이전 페이지의 대화에서는
   assert.strictEqual(photo.hidden, false, '사진 고르기는 질문 버튼이 없어도 남는다');
   run({ imageButton: false });
   assert.strictEqual(photo.hidden, true);
+});
+
+test('질문 창 크기: 끈 변만 바뀌고 정해진 범위를 넘지 않는다', () => {
+  const { resizedChat } = load(['resizedChat'], {});
+  const from = { width: 400, height: 600 };
+  const room = { width: 1200, height: 900 };
+  const run = (side, dx, dy, size = {}) => JSON.stringify(resizedChat(size, side, from, dx, dy, room));
+  assert.strictEqual(run('left', -100, -50), '{"width":500}');
+  assert.strictEqual(run('top', -100, -50, { width: 500 }), '{"width":500,"height":650}');
+  assert.strictEqual(run('corner', -100, -50), '{"width":500,"height":650}');
+  assert.strictEqual(run('corner', 900, 900), '{"width":320,"height":360}');
+  assert.strictEqual(run('corner', -2000, -2000), '{"width":1168,"height":868}');
 });
 
 test('생각 내용: 펼치고 숨길 수 있고, 생각이 끝나도 펼친 채로 둔다', () => {
