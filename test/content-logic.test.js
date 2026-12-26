@@ -990,7 +990,7 @@ test('번역 요청: 확장과 연결이 끊긴 페이지면 새로 고치라고
     const did = [];
     const { requestToggle } = load(['requestToggle'], {
       toggleRequest: 0, pageButtonPending: 1, waitForStart: (ms) => did.push(ms),
-      settlePageButton: () => did.push('settle'), showPageNotice: (text) => did.push(text),
+      settlePageButton: () => did.push('settle'), reportNoAnswer: (text) => did.push(text),
       sendUntilAnswered: (message, done) => done(reply),
     });
     requestToggle();
@@ -1005,7 +1005,7 @@ test('확장에 보내기: 멈춰 있던 확장이 빈 답을 주면 켜질 때�
     const timers = [], got = [];
     let sent = 0;
     const { sendUntilAnswered } = load(['sendUntilAnswered'], {
-      ANSWER_LIMIT_MS: 45000,
+      ANSWER_LIMIT_MS: 45000, ANSWER_RETRY_MS: [1, 2],
       setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout: (id) => { timers[id - 1].off = true; },
       sendToBackground: () => { const r = replies[sent++]; return { then: (fn) => { if (r !== 'never') fn(r); } }; },
     });
@@ -1015,9 +1015,26 @@ test('확장에 보내기: 멈춰 있던 확장이 빈 답을 주면 켜질 때�
   };
   assert.strictEqual(run(['a']), '1:a');
   assert.strictEqual(run([undefined, 'b']), '2:b');
-  assert.strictEqual(run([undefined, undefined, undefined, 'x']), '3:none', '연결이 끊긴 페이지는 세 번에서 그친다');
+  assert.strictEqual(run([undefined, undefined, undefined, 'x']), '3:none', '연결이 끊긴 페이지는 정한 횟수에서 그친다');
   assert.strictEqual(run(['never'], { limit: true }), '1:none', '답이 영영 안 와도 끝난다');
   assert.strictEqual(run([undefined, 'b'], { wanted: (sent) => sent === 0 }), '1:', '그사이 취소했으면 다시 보내지 않는다');
+});
+
+test('원인 복사: 보낸 메시지와 결과를 적되 페이지 주소와 글은 넣지 않는다', () => {
+  const contacts = [];
+  const run = (sendMessage) => {
+    const { sendToBackground } = load(['sendToBackground'], { contacts, chrome: { runtime: { sendMessage } }, location: { href: 'https://secret.example' } });
+    sendToBackground({ action: 'chat-ask', question: '비밀' });
+  };
+  run(() => { throw new Error('invalidated'); });
+  assert.strictEqual(contacts[0].result, '보내지 못함: invalidated');
+  const { pageDiagnosis } = load(['pageDiagnosis', 'clockText'], {
+    contacts, pageLoadedAt: 0, lastShownAt: 0, chrome: { runtime: {} }, navigator: { userAgent: 'UA' },
+  });
+  const text = pageDiagnosis(1000);
+  assert.ok(text.includes('chat-ask → 보내지 못함: invalidated (0.0초)'));
+  assert.ok(text.includes('확장 연결 없음'));
+  assert.ok(!/secret|비밀/.test(text));
 });
 
 test('번역 취소: background의 답을 기다리지 않고 바로 멈춘다', () => {
@@ -1674,7 +1691,7 @@ test('sendQuestion: 보내면 붙인 사진을 떼고, 실패하면 그대로 �
     const growChatInput = () => {}, applyChats = () => {}, isTouchDevice = () => false;
     ${extract('attachedImages')}
     ${extract('sendQuestion')}
-    const currentChatEffort = () => 'high';
+    const currentChatEffort = () => 'high', showChatNoAnswer = () => {};
     sendQuestion('번역해줘');
     return chatQuote;`)((m, done) => { message = m; done(reply); });
   assert.strictEqual(run({ chatId: 'c', chats: [] }), null);

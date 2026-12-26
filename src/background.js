@@ -94,6 +94,20 @@ function saveLocal(items, done, attempt = 0) {
   });
 }
 
+// 최근에 있었던 일. 페이지가 답을 못 받았을 때 '원인 복사'로 함께 보여준다(content.js).
+// background가 죽어도 남도록 storage에 둔다. 주소나 글은 적지 않는다
+const DIAGNOSIS_KEY = 'diagnosis'; // [{ at, text }]
+let diagnosisChain = Promise.resolve();
+function noteEvent(text) {
+  const event = { at: Date.now(), text: String(text).slice(0, 200) };
+  diagnosisChain = diagnosisChain.then(() => new Promise((resolve) => {
+    chrome.storage.local.get(DIAGNOSIS_KEY, (data) => {
+      const events = ((data && data[DIAGNOSIS_KEY]) || []).concat(event).slice(-40);
+      chrome.storage.local.set({ [DIAGNOSIS_KEY]: events }, resolve);
+    });
+  }));
+}
+
 let contextWriteChain = Promise.resolve();
 function updateContextCache(mutate) {
   contextWriteChain = contextWriteChain.then(() => new Promise((resolve) => {
@@ -376,6 +390,9 @@ function sweepOnStartup() {
 
 // ── 초기화 ───────────────────────────────────────────────
 
+noteEvent('background 시작');
+self.addEventListener('error', (e) => noteEvent(`오류 ${e.message} (${e.lineno}줄)`));
+self.addEventListener('unhandledrejection', (e) => noteEvent(`처리 안 된 오류 ${e.reason && e.reason.message}`));
 loadSettings();
 setupMessageListener();
 setupTabLifecycleListeners();
@@ -422,6 +439,7 @@ function buildApiHeaders(settings) {
 
 function setupMessageListener() {
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (/^(toggle-translate|translate-text|chat-ask|chat-retry)$/.test(message.action)) noteEvent(`받음 ${message.action}`);
     if (message.action === 'start-translate') {
       console.log('[LM Translate Background] start-translate received, settings:', JSON.stringify(message.settings));
       // 파이프라인을 띄우고 **즉시** 응답한다 (await 안 함).
@@ -478,7 +496,10 @@ function setupMessageListener() {
       return false;
     }
     if (/^chat-/.test(message.action) && sender.tab) {
-      handleChatMessage(message, sender.tab).then(sendResponse, () => sendResponse(null));
+      handleChatMessage(message, sender.tab).then(sendResponse, (err) => {
+        noteEvent(`${message.action} 처리 실패: ${err && err.message}`);
+        sendResponse(null);
+      });
       return true;
     }
     if (message.action === 'auto-translate' && sender.tab) {

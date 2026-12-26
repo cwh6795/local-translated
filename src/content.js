@@ -1892,7 +1892,7 @@ function requestToggle(cancel) {
       return;
     }
     settlePageButton();
-    showPageNotice('확장과 연결이 끊겼습니다. 페이지를 새로 고쳐 주세요', true);
+    reportNoAnswer('확장 프로그램이 응답하지 않습니다. 페이지를 새로 고쳐 주세요.');
   }, () => request === toggleRequest);
 }
 
@@ -2272,7 +2272,9 @@ function startTextJob(job) {
   const request = () => sendUntilAnswered({
     action: 'translate-text', requestId: job.id, text: job.text, context: job.context, previous: job.previous,
   }, (r) => {
-    if (!r) finishSelectionRequest(job.id, null, '확장 프로그램이 응답하지 않습니다. 페이지를 새로 고쳐 주세요.');
+    if (r) return;
+    finishSelectionRequest(job.id, null, '확장 프로그램이 응답하지 않습니다. 페이지를 새로 고쳐 주세요.');
+    reportNoAnswer('확장 프로그램이 응답하지 않았습니다.');
   }, () => job.state === 'waiting' && textJobs().includes(job));
   job.ping = () => sendToBackground({ action: 'keepalive', requestId: job.id }).then((r) => onSelectionPing(job.id, r, request));
   job.keepalive = createKeepalive(job.id, {
@@ -2292,25 +2294,96 @@ function isSameRange(a, b) {
 
 function sendToBackground(message) {
   if (message.action.startsWith('chat-')) message.at = location.href; // Safari를 껐다 켠 뒤 대화를 이 탭에 되돌려 주기 위해
+  const contact = { action: message.action, at: Date.now(), result: '기다리는 중' };
+  contacts.push(contact);
+  if (contacts.length > 20) contacts.shift();
+  const note = (result) => { contact.result = result; contact.ms = Date.now() - contact.at; };
   try {
-    return Promise.resolve(chrome.runtime.sendMessage(message)).catch(() => undefined);
+    return Promise.resolve(chrome.runtime.sendMessage(message)).then(
+      (reply) => { note(reply ? '답함' : '빈 답'); return reply; },
+      (err) => { note(`오류: ${err && err.message}`); });
   } catch (err) {
+    note(`보내지 못함: ${err.message}`);
     return Promise.resolve(undefined); // 확장이 업데이트되어 연결이 끊긴 페이지
   }
+}
+
+// ── 확장이 답하지 않은 원인 ──
+// 아이폰에서는 콘솔을 볼 수 없어, 무슨 일이 있었는지를 글로 복사해 개발자에게 전달할 수 있게 한다.
+// 페이지 주소와 글은 넣지 않는다
+
+const contacts = []; // 최근에 보낸 메시지 { action, at, ms, result }
+const pageLoadedAt = Date.now();
+let lastShownAt = 0; // 화면을 껐다 켜거나 탭으로 돌아온 때
+let diagnosis = '';
+document.addEventListener('visibilitychange', () => { if (!document.hidden) lastShownAt = Date.now(); });
+
+function clockText(at) {
+  const d = new Date(at);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':');
+}
+
+function pageDiagnosis(now) {
+  const lines = contacts.map((c) => `${clockText(c.at)} ${c.action} → ${c.result}${c.ms === undefined ? '' : ` (${(c.ms / 1000).toFixed(1)}초)`}`);
+  let connected = false;
+  try { connected = !!chrome.runtime.id; } catch (err) { /* 끊김 */ }
+  return [
+    `[Local Translate 원인] ${clockText(now)}`,
+    navigator.userAgent,
+    `페이지 연 때 ${clockText(pageLoadedAt)}, 마지막으로 돌아온 때 ${lastShownAt ? clockText(lastShownAt) : '없음'}, 확장 연결 ${connected ? '있음' : '없음'}`,
+    '페이지가 보낸 것:', ...lines,
+  ].join('\n');
+}
+
+// 버튼을 누르기 전에 미리 만들어 둔다 — 누른 뒤에 기다리면 Safari가 복사를 막는다
+function prepareDiagnosis() {
+  const page = pageDiagnosis(Date.now());
+  diagnosis = `${page}\n확장의 기록: 읽지 못함`;
+  try {
+    chrome.storage.local.get('diagnosis', (data) => {
+      const events = (data && data.diagnosis) || [];
+      diagnosis = [page, '확장의 기록:', ...events.map((e) => `${clockText(e.at)} ${e.text}`)].join('\n');
+    });
+  } catch (err) { /* 연결이 끊긴 페이지 */ }
+}
+
+function copyText(text) {
+  const byHand = () => {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.cssText = 'position:fixed;top:0;left:0;opacity:0;font-size:16px';
+    withoutObserving(() => document.body.append(area));
+    area.select();
+    const ok = document.execCommand('copy');
+    withoutObserving(() => area.remove());
+    return ok;
+  };
+  if (!navigator.clipboard) return Promise.resolve(byHand()); // http 페이지
+  return navigator.clipboard.writeText(text).then(() => true, byHand);
+}
+
+function copyDiagnosis() {
+  copyText(diagnosis).then((ok) => showPageNotice(ok ? '원인을 복사했습니다.' : '복사하지 못했습니다.', !ok));
+}
+
+function reportNoAnswer(text) {
+  prepareDiagnosis();
+  showPageNotice(text, true, { label: '원인 복사', run: copyDiagnosis });
 }
 
 // 아이폰을 잠갔다 돌아오면 background가 멈춘 채로 남아 있을 수 있다. Safari는 30초쯤 뒤에야 그것을 끝내면서
 // 빈 답을 주고, 그다음 메시지에서 새로 켠다(iOS 27.3 시뮬레이터 실측). 그래서 빈 답이면 다시 보낸다.
 // 같은 메시지가 두 번 갈 수 있으므로 background가 두 번 받아도 괜찮은 것만 이것으로 보낼 것
 const ANSWER_LIMIT_MS = 45000;
-function sendUntilAnswered(message, done, isWanted = () => true, tries = 3) {
+const ANSWER_RETRY_MS = [700, 1500, 3000, 5000, 5000]; // 빈 답이 잇달아 와도 켜질 시간을 준다
+function sendUntilAnswered(message, done, isWanted = () => true, tried = 0) {
   let settled = false;
   const finish = (reply, isLast) => {
     if (settled || !isWanted()) return;
     settled = true;
     clearTimeout(timer);
-    if (reply || isLast || tries <= 1) done(reply);
-    else setTimeout(() => { if (isWanted()) sendUntilAnswered(message, done, isWanted, tries - 1); }, 700);
+    if (reply || isLast || tried >= ANSWER_RETRY_MS.length) done(reply);
+    else setTimeout(() => { if (isWanted()) sendUntilAnswered(message, done, isWanted, tried + 1); }, ANSWER_RETRY_MS[tried]);
   };
   const timer = setTimeout(() => finish(undefined, true), ANSWER_LIMIT_MS);
   sendToBackground(message).then((reply) => finish(reply, false));
@@ -3006,7 +3079,7 @@ function sendQuestion(preset) {
     chatUi.hint.className = 'hint';
     chatUi.hint.textContent = '';
     chatSending = false;
-    if (!r) { chatUi.hint.textContent = '확장 프로그램이 응답하지 않습니다. 페이지를 새로 고쳐 주세요.'; return; }
+    if (!r) { showChatNoAnswer(); return; }
     if (!preset) chatUi.input.value = '';
     growChatInput();
     if (isTouchDevice()) chatUi.input.blur(); // 키보드를 내려 답이 보이게
@@ -3016,6 +3089,14 @@ function sendQuestion(preset) {
     applyChats(r.chats);
     chatUi.body.scrollTop = chatUi.body.scrollHeight;
   });
+}
+
+function showChatNoAnswer() {
+  prepareDiagnosis();
+  const copy = chatEl('button', 'copy', '원인 복사');
+  copy.type = 'button';
+  copy.addEventListener('click', () => copyText(diagnosis).then((ok) => { copy.textContent = ok ? '복사했습니다' : '복사하지 못했습니다'; }));
+  chatUi.hint.replaceChildren('확장 프로그램이 응답하지 않습니다. 페이지를 새로 고쳐 주세요. ', copy);
 }
 
 // ── 화면 ──
@@ -3838,6 +3919,7 @@ textarea:focus { outline: 2px solid var(--accent); }
 .send { flex: none; height: 38px; padding: 0 14px; border-radius: 10px; background: #4338ca; color: #fff; font-weight: 600; }
 .hint { min-height: 12px; padding: 2px 14px; color: var(--bad); font-size: 13px; }
 .hint.wait { color: var(--dim); }
+.hint .copy { padding: 4px; color: inherit; font-weight: 600; text-decoration: underline; }
 @media (prefers-color-scheme: dark) {
   .panel { --bg: #1c1c22; --fg: #ececf1; --soft: #2c2c35; --line: #3b3b46; --dim: #a5a5b3; --accent: #a7a0ff; --bad: #ffb4ab; --bar: #2a2a33; --chip: #353252; --chip-on: #433f68; }
 }
