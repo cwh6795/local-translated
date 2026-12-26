@@ -464,7 +464,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 화면 동기화는 위와 **별개 축**이다. `chrome.storage.onChanged`로 popup·options가 서로의 변경을 폼에 반영한다 — `sourceLang`/`translationMode`가 양쪽에 노출되므로 없으면 두 화면에 다른 값이 동시에 보인다. options는 편집 중(`document.activeElement`) 입력을 갱신에서 제외해 커서가 튀지 않게 하고, popup은 `serverUrl`이 바뀌면 `checkConnection()`을 다시 돌린다(상태 표시줄이 옛 서버 기준으로 남지 않도록). Safari에서 이 이벤트가 안 와도 저장값·번역 동작은 1~3이 독립적으로 보장한다 — **화면 동기화에 정합성을 의존하지 말 것**.
 
-**설정 페이지의 화면 이동**: 지금 화면은 주소의 해시가 정한다. 해시가 없으면 좁은 화면은 메뉴 목록(`.layout.home`), 넓은 화면은 첫 섹션이다. 그래서 Safari의 밀어서 뒤로 가기로도 목록에 돌아온다. `‹ 설정`은 목록에서 들어온 기록(`history.state.fromHome`)이 있으면 `history.back()`, 없으면 해시만 지운다. 미끄러지는 움직임은 버튼을 눌렀을 때만 넣는다(밀기는 Safari가 스스로 움직인다). 설명은 짧게 써서 늘 보이게 하고, 정말 긴 7곳만 이름 옆의 작은 `ⓘ`(`.info`, `setupInfo`)로 연다 — 좁은 화면은 아래에서 올라오는 창, 넓은 화면은 누른 자리의 말풍선이고 `<dialog>` 하나를 함께 쓴다. 고를 때 꼭 필요한 내용은 `ⓘ`에 숨기지 말 것(줄 안에서 펼치던 `자세히`는 폭이 좁아 읽기 어려워 2026-12-26에 없앴다). 0이 자동인 숫자 칸(`FIELDS`의 `auto`)은 비워서 보여준다
+**설정 페이지의 화면 이동**: 지금 화면은 주소의 해시가 정한다. 해시가 없으면 좁은 화면은 메뉴 목록(`.layout.home`), 넓은 화면은 첫 섹션이다. 그래서 Safari의 밀어서 뒤로 가기로도 목록에 돌아온다. `‹ 설정`은 목록에서 들어온 기록(`history.state.fromHome`)이 있으면 `history.back()`, 없으면 해시만 지운다. 미끄러지는 움직임은 버튼을 눌렀을 때만 넣는다(밀기는 Safari가 스스로 움직인다). 설명은 짧게 써서 늘 보이게 하고, 긴 10곳만 이름 옆의 작은 `ⓘ`(`.info`, `setupInfo`)로 연다 — 좁은 화면은 아래에서 올라오는 창, 넓은 화면은 누른 자리의 말풍선이고 `<dialog>` 하나를 함께 쓴다. 고를 때 꼭 필요한 내용은 `ⓘ`에 숨기지 말 것(줄 안에서 펼치던 `자세히`는 폭이 좁아 읽기 어려워 2026-12-26에 없앴다). 0이 자동인 숫자 칸(`FIELDS`의 `auto`)은 비워서 보여준다
 
 옵션 페이지는 `chrome.tabs.create({url: chrome.runtime.getURL('options/options.html')})`로 연다. `chrome.runtime.openOptionsPage()`는 Safari에서 동작이 불확실해 쓰지 않는다 — 매니페스트의 `options_ui` 선언은 Safari 확장 관리 UI의 진입점 용도.
 

@@ -254,21 +254,23 @@
             <div class="name">
               <label for="temperature">Temperature</label><button type="button" class="info" data-info="temperatureInfo" aria-haspopup="dialog" aria-label="Temperature 설명"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M12 11v5.4"/><path class="dot" d="M12 7.6h.01"/></svg></button>
               <p class="desc">낮을수록 답이 일정합니다. 0~2</p>
-              <ul id="temperatureInfo" hidden><li>Temperature, Top P, Top K는 비워두면 보내지 않습니다. 서버에 정해 둔 값이 쓰입니다.</li><li>범위를 벗어난 숫자는 가장 가까운 값으로 바뀝니다.</li><li>숫자를 넣으면 번역과 질문 모두에 그 값을 씁니다.</li><li>번역 줄이 빠지거나 서식이 자주 깨지면 Temperature를 0.3처럼 낮춰 보세요.</li></ul>
+              <ul id="temperatureInfo" hidden><li>다음 단어를 얼마나 자유롭게 고를지 정합니다. 낮으면 늘 비슷한 답이, 높으면 다양한 답이 나옵니다.</li><li>범위는 0~2입니다. 번역 줄이 빠지거나 서식이 자주 깨지면 0.3처럼 낮춰 보세요.</li><li>비워두면 보내지 않고, 서버에 정해 둔 값이 쓰입니다. 숫자를 넣으면 번역과 질문 모두에 씁니다.</li></ul>
             </div>
             <input type="number" id="temperature" inputmode="decimal" min="0" max="2" step="any" placeholder="서버 값">
           </div>
           <div class="row">
             <div class="name">
-              <label for="topP">Top P</label>
-              <p class="desc">확률이 높은 단어부터 이 비율까지만 고릅니다. 0~1</p>
+              <label for="topP">Top P</label><button type="button" class="info" data-info="topPInfo" aria-haspopup="dialog" aria-label="Top P 설명"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M12 11v5.4"/><path class="dot" d="M12 7.6h.01"/></svg></button>
+              <p class="desc">낮을수록 뻔한 단어만 씁니다. 0~1</p>
+              <ul id="topPInfo" hidden><li>확률이 높은 단어부터 더해서 합이 이 값이 될 때까지만 후보로 남깁니다. 0.9면 가능성이 낮은 나머지 10%는 쓰지 않습니다.</li><li>범위는 0~1입니다. 1이면 거르지 않습니다. 보통 0.8~0.95를 씁니다.</li><li>비워두면 서버에 정해 둔 값이 쓰입니다.</li></ul>
             </div>
             <input type="number" id="topP" inputmode="decimal" min="0" max="1" step="any" placeholder="서버 값">
           </div>
           <div class="row">
             <div class="name">
-              <label for="topK">Top K</label>
-              <p class="desc">확률이 높은 단어 몇 개 중에서 고를지입니다. 정수</p>
+              <label for="topK">Top K</label><button type="button" class="info" data-info="topKInfo" aria-haspopup="dialog" aria-label="Top K 설명"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M12 11v5.4"/><path class="dot" d="M12 7.6h.01"/></svg></button>
+              <p class="desc">후보로 둘 단어 수입니다. 0 이상</p>
+              <ul id="topKInfo" hidden><li>확률이 높은 순서로 이 개수만큼만 후보로 남깁니다. 작을수록 답이 일정합니다.</li><li>0 이상의 정수이고 위쪽 한계는 없습니다. 보통 20~64를 씁니다. 0은 대부분의 서버에서 제한 없음을 뜻합니다.</li><li>비워두면 서버에 정해 둔 값이 쓰입니다. 이 값을 받지 않는 서버도 있습니다.</li></ul>
             </div>
             <input type="number" id="topK" inputmode="numeric" min="0" step="any" placeholder="서버 값">
           </div>
