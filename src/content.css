@@ -393,11 +393,11 @@ body:has(> #lm-selection-toast) > #lm-translate-notice {
 .lm-paragraph-button > svg {
   all: initial;
   position: absolute;
-  top: 50%;
-  left: 50%;
+  top: calc(50% - 8px); /* margin으로 옮기면 Reddit처럼 첫 요소의 margin을 지우는 사이트에서 밀린다 */
+  left: calc(50% - 8px);
   width: 16px;
   height: 16px;
-  margin: -8px 0 0 -8px;
+  margin: 0;
   color: inherit;
   fill: none;
   stroke: currentColor;
@@ -448,7 +448,8 @@ body:has(> #lm-selection-toast) > #lm-translate-notice {
   .lm-paragraph-button > svg:not(.lm-ring) {
     width: 18px;
     height: 18px;
-    margin: -9px 0 0 -9px;
+    top: calc(50% - 9px);
+    left: calc(50% - 9px);
   }
 }
 
