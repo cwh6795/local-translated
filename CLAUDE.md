@@ -494,6 +494,7 @@ translationState = {
 - **background script는 감싸는 HTML 문서 없이 로드하면 charset이 Latin-1로 기본 설정됨** (위 "왜 background.html로 감쌌는가" 참고)
 - `AbortSignal.any()`는 비교적 최근 API — 구버전 Safari 대응 폴백이 `combineSignals()`에 들어있음 (검증 안 됨, 실제 구버전에서 테스트 필요)
 - **iOS Safari는 포커스된 입력의 글자가 16px 미만이면 화면을 확대한다**(그리고 되돌리지 않는다). `popup.css`(`pointer: coarse`)·`options.css`(폭 조건도 포함) 끝의 `@media` 블록이 폼 컨트롤만 16px로 올려 확대 조건 자체를 없앤다 — `user-scalable=no`로 줌을 막는 방향은 안 씀(핀치 줌은 살려둔다). **폼 컨트롤을 추가하면 이 블록에도 넣을 것**
+- **macOS Safari는 팝업을 열 때 첫 버튼(`설정`)에 포커스를 준다** → 포커스 테두리는 Tab·화살표 키를 누른 뒤에만 그린다(`.by-keyboard`)
 - **팝업을 연 직후 높이가 바뀌는 요소를 두지 말 것**: 설정을 읽은 뒤 서버 줄을 끼워 넣었더니 macOS 팝업 아래가 잘렸다(2026-12-24, 원인은 추정). 터치용 스타일에 폭 조건을 거는 것도 금물 — macOS 팝업이 360px라 함께 걸린다
 - **iPhone의 팝업은 화면 절반 높이로 뜨고 확장이 높이를 바꿀 수 없다**(iOS 27.3 시뮬레이터, 내용을 760px로 늘려도 그대로). 내용을 위로 밀면 전체 화면으로 펼쳐진다. 그래서 `설정`을 맨 위에 두고, 번역이 끝나면 막대는 내리고 문구만 남긴다(`showDoneProgress`). 창보다 길어지면 `fitPopup`이 간격을 좁히고 원본 언어·번역 모드, Reasoning 순으로 접는다(창이 커지면 다시 편다). 번역이 끝난 뒤 자동 번역 안내까지 떠도 iPhone 17의 절반 높이에 다 들어온다. macOS도 연 뒤에 늘어난 내용만큼 창이 커진다고 믿지 말 것
 - **팝업 `body`에 폭을 고정하지 말 것**: iOS 팝업은 시트로 뜨고 폭이 기기마다 다르다. `width: 360px`이면 시트 오른쪽에 죽은 여백이 남으므로 `min-width: 360px`(=macOS 팝업 폭) + `max-width: 100%`로 둔다. `<meta name="viewport" content="width=device-width, initial-scale=1">`도 함께 필요

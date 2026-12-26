@@ -630,6 +630,11 @@ serverSelect.addEventListener('change', () => {
   writeSettings((s) => selectServerPatch(s, id), () => checkConnection());
 });
 
+// 포커스 테두리는 키보드로 움직일 때만 보인다 (popup.css의 .by-keyboard)
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Tab' || e.key.startsWith('Arrow')) document.body.classList.add('by-keyboard');
+}, true);
+
 // 서버 목록에도 함께 저장해야 서버를 바꿨다 돌아와도 유지된다
 modelSelect.addEventListener('change', () => {
   const id = serverSelect.value;

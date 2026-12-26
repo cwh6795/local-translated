@@ -56,8 +56,14 @@ select {
   -webkit-tap-highlight-color: transparent;
 }
 
-button:focus-visible,
-select:focus-visible {
+/* Safari는 팝업을 열 때 첫 버튼(설정)에 포커스를 준다. 키보드로 움직이기 전에는 테두리를 그리지 않는다 */
+button:focus,
+select:focus {
+  outline: none;
+}
+
+.by-keyboard button:focus-visible,
+.by-keyboard select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
