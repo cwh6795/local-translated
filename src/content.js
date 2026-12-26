@@ -3422,6 +3422,7 @@ const AUTO = {
   MAX_ROOTS: 50,
   MAX_PER_SPOT: 5,            // 같은 자리의 글이 계속 '교체'될 때(시세·경과 시간) 쓰는 요청 상한
   MAX_FAILURES: 2,
+  MAX_RETRIES: 1,             // 응답에서 빠진 글을 다시 보내는 횟수 (요청 안에서도 한 번 재시도한다)
   HIDDEN_CHECK_MS: 1000,
   HIDDEN_PER_CHECK: 300,
   CACHE_SIZE: 2000,
@@ -3528,9 +3529,10 @@ function startAuto() {
     queue: new Set(),         // 화면 근처에 온 unit id
     pendingSince: new WeakMap(), // 블록 → 번역을 기다리기 시작한 시각
     roots: new Set(),
-    inFlight: null,           // { ids, done, timer }
     hidden: new Set(),        // 숨어 있어 건너뛴 요소
     hiddenTimer: setInterval(checkHidden, AUTO.HIDDEN_CHECK_MS),
+    retries: new Map(),       // 원문 → 번역이 빠져 다시 보낸 횟수
+    inFlight: null,           // { ids, done, timer }
     joining: false,           // 수동 번역에 끼워 넣기를 요청하고 답을 기다리는 중
     finished: 0,              // 표시기가 떠 있는 동안 끝낸 글 수
     shownTotal: 0,            // 표시기에 마지막으로 반영한 전체 글 수
@@ -3570,9 +3572,9 @@ function stopAuto(reason) {
   renderAutoProgress();
   a.mutations.disconnect();
   a.visibility.disconnect();
+  clearInterval(a.hiddenTimer);
   clearTimeout(a.scanTimer);
   clearTimeout(a.flushTimer);
-  clearInterval(a.hiddenTimer);
   document.removeEventListener('visibilitychange', scheduleAutoFlush);
   for (const type of AUTO_ACTIVITY_EVENTS) {
     window.removeEventListener(type, onAutoActivity, { capture: true });
@@ -3949,6 +3951,7 @@ function finishAutoBatch(batch, result) {
   stopSessionKeepalive();
   if (result.ok) {
     auto.failures = 0;
+    retryMissed(result.missed || []);
     batch.ids.forEach((id) => unitMap.delete(id));
     pruneUndoRecords();
     scheduleAutoFlush();
@@ -3962,6 +3965,19 @@ function finishAutoBatch(batch, result) {
   }
   batch.ids.forEach((id) => { if (unitMap.has(id)) auto.queue.add(id); });
   scheduleAutoFlush(AUTO.RETRY_MS);
+}
+
+// 모델이 빠뜨린 글 — 새 글처럼 다시 찾아 다음 묶음에 넣는다
+function retryMissed(ids) {
+  for (const id of ids) {
+    const unit = unitMap.get(id);
+    if (!unit) continue;
+    const tries = auto.retries.get(unit.text) || 0;
+    if (tries >= AUTO.MAX_RETRIES || !unit.block || !unit.block.isConnected) continue;
+    auto.retries.set(unit.text, tries + 1);
+    forgetUnit(id);
+    scheduleAutoScan(unit.block);
+  }
 }
 
 // 무한 스크롤에서 사이트가 버린 노드를 되돌리기 기록이 계속 붙잡고 있지 않도록
@@ -4117,6 +4133,7 @@ function setupMessageHandler() {
           reportAutoState();
           scheduleAutoFlush();
         } else startAuto();
+        if (auto) retryMissed(message.missed || []);
         sendResponse({ ok: true });
         return false;
 

@@ -727,7 +727,7 @@ test('자동 번역: 서버 실패가 연속 2번이면 끄고, 성공하면 다
     const { finish } = new Function('AUTO', 'env', `
       const resumeAuto = () => {};
       let auto = env.auto; const unitMap = env.unitMap;
-      const clearTimeout = () => {}, stopSessionKeepalive = () => {}, renderAutoProgress = () => {}, progressState = { visible: false }, showPageNotice = (text) => { env.notice = text; }, pruneUndoRecords = () => {}, scheduleAutoFlush = () => {};
+      const clearTimeout = () => {}, stopSessionKeepalive = () => {}, renderAutoProgress = () => {}, progressState = { visible: false }, showPageNotice = (text) => { env.notice = text; }, pruneUndoRecords = () => {}, retryMissed = () => {}, scheduleAutoFlush = () => {};
       const stopAuto = (r) => { env.stopped = r; };
       ${extract('finishAutoBatch')}
       return { finish: (ok) => { const b = { ids: ['u'], done: new Set() }; auto.inFlight = b; finishAutoBatch(b, { ok }); } };`)({ MAX_FAILURES: 2 }, env);
@@ -743,6 +743,24 @@ test('자동 번역: 서버 실패가 연속 2번이면 끄고, 성공하면 다
   const b = mk();
   b.finish(false); b.finish(true); b.finish(false);
   assert.strictEqual(b.env.stopped, null);
+});
+
+test('자동 번역: 모델이 빠뜨린 글은 한 번 더 보내고, 그래도 빠지면 그만둔다', () => {
+  const block = { isConnected: true };
+  const run = () => new Function('env', `
+    const { auto, unitMap, scheduleAutoScan } = env, AUTO = { MAX_RETRIES: 1 };
+    ${extract('forgetUnit')}
+    ${extract('retryMissed')}
+    return retryMissed;`);
+  const node = {};
+  const scans = [];
+  const env = { auto: { retries: new Map(), seen: new Set([node]) }, unitMap: new Map([['u', { text: 'Hi', nodes: [node], block }]]), scheduleAutoScan: (el) => scans.push(el) };
+  const retry = run()(env);
+  retry(['u', '없는 id']);
+  assert.ok(scans.length === 1 && scans[0] === block && !env.auto.seen.has(node), '새 글처럼 다시 찾는다');
+  env.unitMap.set('u2', { text: 'Hi', nodes: [node], block });
+  retry(['u2']);
+  assert.strictEqual(scans.length, 1);
 });
 
 test('자동 번역: 숨어 있던 글이 보이면 다시 훑는다', () => {

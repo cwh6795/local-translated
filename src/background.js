@@ -558,6 +558,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
   });
   let unfinished = false; // 취소·실패로 남은 글이 있을 수 있다 — 페이지가 번역을 다시 볼 때 이어서 번역한다
   let armAuto = false; // 자동 번역 시작 여부 — finally에서 세션 정리 후에 보낸다
+  let missedIds = []; // 원문으로 남은 글 — 자동 번역이 한 번 더 시도한다
 
   // 페이지 progress bar 표시
   if (!session.cancelled) chrome.tabs.sendMessage(tabId, { action: 'showProgress' }).catch(() => {}); // 준비하는 사이 취소했을 수 있다
@@ -659,6 +660,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
     //    워커 풀이 병렬이라 동시 완료가 가능하므로 주입은 프로미스 체인으로 직렬화 —
     //    DOM 변형 순서를 하나로 묶어두는 편이 추론 비용이 싸고 저장소의 기존 패턴과 일치
     const invalidIdSet = new Set();
+    const appliedIds = new Set();
     let injectChain = Promise.resolve();
 
     function injectBatch(entries) {
@@ -677,7 +679,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
         const applied = new Set();
         for (const s of (statuses || [])) {
           if (s.status === 'invalid') invalidIdSet.add(s.id);
-          else if (s.status === 'ok') { appliedCount++; applied.add(s.id); }
+          else if (s.status === 'ok') { appliedCount++; applied.add(s.id); appliedIds.add(s.id); }
         }
         if (store) { // 페이지에 제대로 들어간 것만 저장한다. 도중에 추가된 글도 reps에 있다
           const textOf = new Map(reps.map((u) => [u.id, u.text]));
@@ -715,7 +717,8 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
       console.log(`[LM Translate Background] ${invalidIds.length} units failed marker validation`);
       // 회복 패스는 translateItems를 silent로 부르므로(메인 바 재주행 방지) 단계 문구는 여기서만 씀
       reportProgress(tabId, session, 100, '처리 중 · 서식 복구');
-      await recoverInvalidUnits(invalidIds, translations, mergedSettings, effectiveLang, session, tabId, contextBlock);
+      const left = await recoverInvalidUnits(invalidIds, translations, mergedSettings, effectiveLang, session, tabId, contextBlock);
+      for (const id of invalidIds) if (!left.includes(id)) appliedIds.add(id);
     }
 
     // 마지막 요청이 끝난 뒤 취소하거나 문서가 사라지면 abort할 fetch가 없어 여기까지 온다
@@ -723,7 +726,9 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
 
     // 8. 완료 — done 기록 (소요시간까지 storage에 남겨 팝업 재오픈 시에도 복원)
     const elapsedSec = Math.max(1, Math.round((Date.now() - session.startedAt) / 1000));
-    const missed = [...translateUnits, ...reps.slice(repCount)].filter((u) => !translations.has(u.id)).length;
+    const requested = [...translateUnits, ...reps.slice(repCount)];
+    const missed = requested.filter((u) => !translations.has(u.id)).length;
+    missedIds = requested.map((u) => u.id).filter((id) => !appliedIds.has(id));
     const segments = results.length + savedCount;
     await updateTranslationState((state) => {
       state[tabId] = { status: 'done', segments, elapsedSec, missed, saved: savedCount };
@@ -771,7 +776,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
     const keepAuto = armAuto && !session.discarded;
     chrome.tabs.sendMessage(tabId, { action: 'hideProgress', keepAuto, unfinished }).catch(() => {});
     if (keepAuto) {
-      chrome.tabs.sendMessage(tabId, { action: 'auto-arm' }).catch(() => {});
+      chrome.tabs.sendMessage(tabId, { action: 'auto-arm', missed: missedIds }).catch(() => {});
     }
     finish();
   }
@@ -816,26 +821,31 @@ function restoreEntry(state, tabId, entry) {
 }
 
 // 마커 검증 실패 단위 회복 — 수동·자동 번역 공용
+// 반환: 그래도 글이 남은 단위의 id
 async function recoverInvalidUnits(invalidIds, translations, settings, effectiveLang, session, tabId, contextBlock) {
   if (settings.nodeFallback !== false) {
     // 노드별 폴백: 실패 단위들의 텍스트 노드를 모아 한 번의 번역 패스로 처리 (서식 100% 보존)
     const allSegs = [];
+    const unitOf = new Map(); // 조각 → 단위
     for (const unitId of invalidIds) {
       const segs = await chrome.tabs.sendMessage(tabId, { action: 'extract-fallback-nodes', unitId });
       if (segs && segs.length > 0) allSegs.push(...segs);
+      for (const seg of (segs || [])) unitOf.set(seg.id, unitId);
     }
-    if (allSegs.length === 0) return;
+    if (allSegs.length === 0) return [];
     const segSettings = { ...settings, translationMode: 'batch' };
     const segTranslations = await translateItems(allSegs, segSettings, effectiveLang, session, tabId, true, contextBlock);
     const legacy = [];
     segTranslations.forEach((translation, id) => legacy.push({ id, translation }));
     await chrome.tabs.sendMessage(tabId, { action: 'inject-translations', translations: legacy });
+    return Array.from(new Set(allSegs.filter((seg) => !segTranslations.has(seg.id)).map((seg) => unitOf.get(seg.id))));
   } else {
     // 옵션 OFF: 마커 벗긴 평문 주입 (번역은 살리고 해당 단위 서식만 포기)
     const plainResults = invalidIds
       .filter((id) => translations.has(id))
       .map((id) => ({ id, translated: translations.get(id), plain: true }));
     await chrome.tabs.sendMessage(tabId, { action: 'inject-units', results: plainResults });
+    return [];
   }
 }
 
@@ -850,6 +860,7 @@ async function handleAutoTranslate(tabId, units) {
   let finish;
   session.finished = new Promise((resolve) => { finish = resolve; });
   let ok = false;
+  let missed = []; // 응답에서 빠져 원문으로 남은 글 — 페이지가 다음 묶음에 다시 넣는다
   try {
     await loadSettings();
     const autoSettings = { ...settings, translationMode: 'batch' }; // 도중에 설정이 바뀌어도 이 묶음은 고정
@@ -879,6 +890,7 @@ async function handleAutoTranslate(tabId, units) {
       const lang = autoSettings.sourceLang === 'auto' ? detectLanguage(targets[0].text) : autoSettings.sourceLang;
       const { reps, groups } = dedupeUnits(targets);
       const invalidIds = [];
+      const appliedIds = new Set();
 
       const inject = async (entries) => {
         const results = [];
@@ -889,7 +901,7 @@ async function handleAutoTranslate(tabId, units) {
         const applied = new Set();
         for (const s of (statuses || [])) {
           if (s.status === 'invalid') invalidIds.push(s.id);
-          else if (s.status === 'ok') applied.add(s.id);
+          else if (s.status === 'ok') { applied.add(s.id); appliedIds.add(s.id); }
         }
         if (store) {
           writeSaved(store, entries.filter((e) => applied.has(e.id))
@@ -900,9 +912,11 @@ async function handleAutoTranslate(tabId, units) {
       const translations = await translateItems(reps, autoSettings, lang, session, tabId, true, contextBlock, inject);
       fanOutTranslations(translations, groups);
       if (invalidIds.length > 0) {
-        await recoverInvalidUnits(invalidIds, translations, autoSettings, lang, session, tabId, contextBlock);
+        const left = await recoverInvalidUnits(invalidIds, translations, autoSettings, lang, session, tabId, contextBlock);
+        for (const id of invalidIds) if (!left.includes(id)) appliedIds.add(id);
       }
-      ok = translations.size > 0;
+      missed = targets.map((u) => u.id).filter((id) => !appliedIds.has(id));
+      ok = translations.size > 0 || !!session.answered; // 답은 왔는데 글이 빠진 것은 서버 문제가 아니다
     } else {
       ok = true;
     }
@@ -911,7 +925,7 @@ async function handleAutoTranslate(tabId, units) {
   } finally {
     sessions.delete(tabId);
     if (!session.cancelled) {
-      chrome.tabs.sendMessage(tabId, { action: 'auto-result', ok }).catch(() => {});
+      chrome.tabs.sendMessage(tabId, { action: 'auto-result', ok, missed }).catch(() => {});
     }
     finish();
   }
@@ -976,7 +990,7 @@ async function readSaved({ db, host }, texts) {
         const request = table.get(savedKey(text, host));
         request.onsuccess = () => {
           const entry = request.result;
-          if (!entry) return;
+          if (!entry || (entry.t && isEcho(text, entry.t))) return; // 원문이 번역으로 저장돼 있던 것
           found.set(text, entry.t);
           if (Date.now() - entry.at > DAY_MS) old.push({ text, translated: entry.t });
         };
@@ -1606,6 +1620,14 @@ function groupToTranslateNext(waiting, order) {
   return first === undefined ? 0 : groupOf.get(first);
 }
 
+// 원문을 그대로 돌려준 응답. 번역으로 치면 저장까지 되어 계속 원문이 나온다 — 빠진 것으로 보고 다시 묻는다.
+// 짧은 글은 이름·제품명처럼 그대로가 맞는 경우가 많아 제외한다
+function isEcho(source, translated) {
+  const plain = (s) => stripMarkers(s).replace(/\s+/g, ' ').trim();
+  const text = plain(source);
+  return countAllLetters(text) >= 20 && text === plain(translated);
+}
+
 async function translateItems(items, settings, effectiveLang, session, tabId, silent, contextBlock, onGroupTranslated, nextGroup) {
   const limit = effectiveMaxSegmentChars(settings);
   const translations = new Map();
@@ -1668,7 +1690,7 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
         const translated = [];
         for (const { index, text } of lines) {
           const u = group[index];
-          if (!u || !text || text.trim() === '' || translations.has(u.id)) continue;
+          if (!u || !text || text.trim() === '' || translations.has(u.id) || isEcho(u.text, text)) continue;
           translations.set(u.id, text);
           translated.push({ id: u.id, translated: text });
         }
@@ -1692,6 +1714,7 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
       }
       stages.delete(group);
       failStreak = 0;
+      session.answered = true;
       const { results } = parseLineTranslations(rawResponse, group.length);
       take(presentLines(results)); // 마지막 줄, 또는 스트리밍이 아닌 응답 전체
       await Promise.all(applying);

@@ -1264,6 +1264,19 @@ test('자동 번역: 하나도 못 건지면 실패, 취소되면 결과를 보�
   assert.strictEqual(c.finished, true);
 });
 
+test('자동 번역: 답은 왔는데 빠진 글은 서버 실패로 세지 않고 페이지에 알린다', () => {
+  const r = runAutoTranslate((reps, onGroup, session) => { session.answered = true; return new Map(); }).tab.pop();
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.missed.join(), 'a,b');
+});
+
+test('원문을 그대로 돌려준 응답은 빠진 것으로 보고, 짧은 이름은 그대로 받는다', () => {
+  const { isEcho } = load(['isEcho', 'stripMarkers', 'countAllLetters', 'countUnicodeRange', 'countLatinLetters']);
+  assert.ok(isEcho('This is <b0>a whole</b0> sentence.', 'This is a whole  sentence.'));
+  assert.ok(!isEcho('Visual Studio Code', 'Visual Studio Code'));
+  assert.ok(!isEcho('This is a whole sentence.', '이것은 완전한 문장입니다.'));
+});
+
 test('단축키로 시작한 번역의 실패는 페이지에도 알린다', () => {
   const fail = () => { throw new Error('서버 오류'); };
   assert.ok(runSessionWith(fail, { notifyPage: true }).tabMessages.includes('show-notice'));
@@ -1319,7 +1332,7 @@ function runTranslateItems(count, respond, { silent = false, session = {}, perGr
       parseLineTranslations: (raw) => ({ results: raw }),
       callChatCompletions: (texts, lang, s, sess, ctx, onLines, onStage) => respond(texts, box.calls++, onLines, onStage),
     };
-    const body = ['shouldStopAfterFailure', 'presentLines', 'translateItems'].map(extract).join('\n')
+    const body = ['shouldStopAfterFailure', 'presentLines', 'isEcho', 'stripMarkers', 'countAllLetters', 'countUnicodeRange', 'translateItems'].map(extract).join('\n')
       .replace(/\bawait /g, '').replace(/\basync /g, '') + '\nreturn { translateItems };';
     const keys = Object.keys(injected);
     return new Function(...keys, body)(...keys.map((k) => injected[k]));
