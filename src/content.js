@@ -1732,9 +1732,10 @@ let tapWakeTimer = null;
 let movedAt = 0; // 페이지를 옮긴 시각. 그 뒤로 사용자가 만지면 0
 let shownView = null; // 지금 화면의 주소 — 새로 열지 않고 화면만 바꾸는 사이트에서 옮긴 것을 알아챈다
 let moveTimer = null;
+let noticeMove = null; // 누른 뒤 5초 동안, 화면이 바뀌었는지 보는 함수
 let lateButtonTimer = null;
 let pressedAt = null; // 손가락이 닿은 자리
-let pageButtonHidden = true; // 뒤로 온 페이지, 아래로 스크롤하는 동안, 그리고 한동안 가만히 있으면 숨김. 질문 버튼도 함께 숨는다
+let pageButtonHidden = false; // 아래로 스크롤하는 동안, 그리고 한동안 가만히 있으면 숨김. 질문 버튼도 함께 숨는다
 let pageButtonIdleTimer = null;
 let lastScrollY = 0;
 let lastUserScrollAt = 0;
@@ -1837,7 +1838,6 @@ function renderPageButton() {
       el.addEventListener('touchend', onPageButtonTouchEnd, { passive: false });
       el.append(...pageButtonArt());
       document.body.appendChild(el);
-      startHidden(el, 'lm-hidden');
     }
     const label = pageButtonLabel(manualRunning, translated, showingOriginal, pageButtonPending !== null, autoBusy);
     const shortcut = translated && !manualRunning && !autoBusy ? settings.shortcutToggle : settings.shortcutTranslate;
@@ -1848,7 +1848,6 @@ function renderPageButton() {
     el.setAttribute('aria-label', label);
     el.title = shortcut ? `${label} (${shortcutText(shortcut)})` : label;
     el.classList.toggle('lm-busy', busy);
-    el.classList.toggle('lm-still', movedAt > 0); // 옮긴 직후에는 미끄러지지 않고 제자리에서
     el.classList.toggle('lm-hidden', pageButtonHidden || chatOpen); // 질문 창 위에 겹치지 않게
   });
   renderChatLauncher();
@@ -1969,7 +1968,7 @@ function onPagePointer(event) {
   if (event.pointerType !== 'mouse') {
     // 바로 띄우면 이어서 오는 click이 방금 나타난 버튼에 떨어질 수 있다
     // 밀어서 뒤로 가는 손짓도 pointerup으로 끝난다
-    // 링크를 누르면 옮겨 간 페이지에서 나타나므로 떠나는 페이지에서는 부르지 않는다
+    // 링크를 누르면 옮겨 간 페이지에 버튼이 있으므로 떠나는 페이지에서는 부르지 않는다
     if (event.type === 'pointerup' && !isLinkPress(event) && pressedAt && Math.hypot(event.clientX - pressedAt.x, event.clientY - pressedAt.y) < 10) {
       clearTimeout(tapWakeTimer);
       tapWakeTimer = setTimeout(wakePageButton, 300);
@@ -1979,6 +1978,7 @@ function onPagePointer(event) {
 
 // 아래로 읽어 내려가면 숨기고 위로 올리면 보인다. 범위를 자르는 건 iOS의 고무줄 스크롤 때문
 function onPageScroll() {
+  if (noticeMove && noticeMove()) return; // 새 화면을 그리며 맨 위로 옮긴 것을 위로 스크롤한 것으로 보지 않는다
   const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
   const y = Math.max(0, Math.min(window.scrollY, max));
   const moved = y - lastScrollY;
@@ -1999,46 +1999,41 @@ function setupPageButton() {
   window.addEventListener('scroll', onPageScroll, { passive: true });
   for (const type of ['pointermove', 'pointerup']) window.addEventListener(type, onPagePointer, { capture: true, passive: true });
   for (const type of ['pointerdown', 'wheel', 'keydown']) window.addEventListener(type, onPageTouched, { capture: true, passive: true });
-  // 떠난 페이지는 멈춘 채 남아 뒤로 가면 그대로 보이므로 미리 숨겨 둔다
-  window.addEventListener('pagehide', () => { movedAt = Date.now(); hideButtonsNow(); });
-  window.addEventListener('pageshow', (e) => { if (e.persisted) onPageMoved(true); });
-  window.addEventListener('popstate', () => { if (pageKey() !== shownView.key) onPageMoved(true); });
+  // 떠난 페이지는 멈춘 채 남아 뒤로 가면 그대로 보이므로 미리 보이게 해 둔다
+  window.addEventListener('pagehide', showButtonsNow);
+  window.addEventListener('pageshow', (e) => { if (e.persisted) onPageMoved(); });
+  window.addEventListener('popstate', () => { if (pageKey() !== shownView.key) onPageMoved(); });
   window.addEventListener('click', watchPageMove, { capture: true, passive: true });
-  onPageMoved(isBackNavigation());
+  onPageMoved();
 }
 
-// 새 페이지에서는 버튼이 제자리에서 서서히 나타나고, 뒤로·앞으로 간 페이지에서는 숨어 있다.
+// 새 페이지든 뒤로 가기든, 옮기면 버튼이 움직임 없이 바로 있다.
 // 그 뒤로는 사용자가 스크롤하거나 톡 칠 때(또는 가만히 있을 때)만 바뀐다
-function onPageMoved(back) {
+function onPageMoved() {
   movedAt = Date.now();
   lastScrollY = window.scrollY;
   shownView = { key: pageKey(), historyLength: history.length };
   clearInterval(moveTimer);
-  if (back || pageButtonHidden) hideButtonsNow();
-  if (!back) wakePageButton();
+  noticeMove = null;
+  showButtonsNow();
+  wakePageButton();
   // 글을 나중에 채우는 사이트. 이미 보여준 버튼을 또 부르면 숨자마자 다시 나온다
   clearTimeout(lateButtonTimer);
   lateButtonTimer = setTimeout(() => {
     const had = !!pageUi(PAGE_BUTTON_ID);
     renderPageButton();
-    if (!had && !back && pageUi(PAGE_BUTTON_ID)) wakePageButton();
+    if (!had && pageUi(PAGE_BUTTON_ID)) wakePageButton();
   }, 3500);
 }
 
-// 앞으로 가기도 뒤로 가기와 같게 나온다
-function isBackNavigation() {
-  const [entry] = performance.getEntriesByType('navigation');
-  return !!entry && entry.type === 'back_forward';
-}
-
-function hideButtonsNow() {
+function showButtonsNow() {
   clearTimeout(tapWakeTimer);
   clearTimeout(pageButtonIdleTimer);
-  pageButtonHidden = true;
+  pageButtonHidden = false;
   renderPageButton();
   for (const el of [pageUi(PAGE_BUTTON_ID), chatUi && chatUi.launcher].filter(Boolean)) {
     el.style.transition = 'none';
-    el.getBoundingClientRect(); // 움직임 없이 숨은 모습을 지금 확정한다
+    el.getBoundingClientRect(); // 움직임 없이 보이는 모습을 지금 확정한다
     el.style.transition = '';
   }
 }
@@ -2048,37 +2043,22 @@ function watchPageMove(event) {
   if (!event.isTrusted) return;
   const sinceClick = isLinkPress(event) ? 0 : Infinity; // 뒤로 갔다가 다시 앞으로 가면 방문 기록 수가 그대로다
   shownView = { key: pageKey(), historyLength: history.length };
-  // Safari는 떠나는 화면을 사진으로 찍어 두었다가 밀어서 뒤로 갈 때 보여준다. 버튼이 찍히면 돌아온 뒤 뚝 사라진다
-  const leavingAt = !pageButtonHidden && isLeavingLink(event) ? Date.now() : 0;
-  if (leavingAt) {
-    movedAt = leavingAt;
-    hideButtonsNow();
-  }
+  noticeMove = () => {
+    const moved = isRouteChange(shownView, { key: pageKey(), historyLength: history.length, sinceClick });
+    if (moved) onPageMoved();
+    return moved;
+  };
   let left = 20;
   clearInterval(moveTimer);
   moveTimer = setInterval(() => {
-    if (--left <= 0) {
-      clearInterval(moveTimer);
-      if (leavingAt && movedAt === leavingAt) wakePageButton(); // 옮기지 않는 링크였다(내려받기, 메뉴)
-    }
-    if (isRouteChange(shownView, { key: pageKey(), historyLength: history.length, sinceClick })) onPageMoved(false);
+    if (noticeMove() || --left > 0) return;
+    clearInterval(moveTimer);
+    noticeMove = null;
   }, 250);
-}
-
-function isLeavingLink(event) {
-  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
-  const link = event.composedPath().find((el) => el.tagName === 'A' && !!el.href);
-  return !!link && /^https?:$/.test(link.protocol) && link.target !== '_blank' && link.origin + link.pathname + link.search !== pageKey();
 }
 
 function isLinkPress(event) {
   return event.composedPath().some((el) => el.tagName === 'A' && !!el.href);
-}
-
-// 숨은 모습을 먼저 확정해 두어야 이어서 보일 때 서서히 나타난다
-function startHidden(el, className) {
-  el.classList.add('lm-still', className);
-  el.getBoundingClientRect();
 }
 
 // 단축키·페이지 버튼으로 시작·취소한 번역의 안내 — 팝업이 닫혀 있어 보여줄 곳이 페이지뿐이다
@@ -3770,10 +3750,7 @@ function renderChatLauncher() {
   withoutObserving(() => {
     if (!label && !chatOpen && (!chatUi || chatUi.panel.hidden)) { if (chatUi) chatUi.host.remove(); return; }
     if (!chatUi) chatUi = buildChatUi();
-    if (!chatUi.host.isConnected) {
-      document.body.appendChild(chatUi.host);
-      startHidden(chatUi.launcher, 'away');
-    }
+    if (!chatUi.host.isConnected) document.body.appendChild(chatUi.host);
     const name = label === '질문' ? '이 페이지에 질문하기' : label;
     chatUi.launcher.setAttribute('aria-label', name);
     chatUi.launcher.title = settings.shortcutChat ? `${name} (${shortcutText(settings.shortcutChat)})` : name;
@@ -3783,7 +3760,6 @@ function renderChatLauncher() {
     chatUi.launcher.classList.toggle('raised', hasPageButton); // 번역 버튼 위로
     chatUi.launcher.classList.toggle('ready', label === '답변 완료');
     chatUi.launcher.classList.toggle('unanswered', label === '답변 실패');
-    chatUi.launcher.classList.toggle('lm-still', movedAt > 0);
     chatUi.launcher.classList.toggle('away', pageButtonHidden && !chatLauncherCalled);
     showChatPanel();
   });
@@ -4012,7 +3988,6 @@ button { border: 0; background: none; cursor: pointer; }
 .launcher.ready { background: #4338ca; }
 .launcher.unanswered { background: #a81c1c; }
 .launcher.away:not(:focus-visible) { transform: translateX(28px); opacity: 0; pointer-events: none; }
-.launcher.lm-still.away:not(:focus-visible) { transform: none; }
 .panel {
   --bg: #fff; --fg: #1c1c22; --soft: #f1f1f6; --line: #dcdce4; --dim: #666675; --accent: #4338ca; --bad: #b3261e;
   --bar: #f1f1f6; --chip: #e9e7fb; --chip-on: #dad6f7;

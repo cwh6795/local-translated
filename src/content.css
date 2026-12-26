@@ -252,11 +252,6 @@
   pointer-events: none;
 }
 
-/* 페이지를 옮긴 직후에는 미끄러지지 않고 제자리에서 서서히 나타난다 */
-#lm-translate-button.lm-still.lm-hidden:not(:focus-visible) {
-  transform: none;
-}
-
 @media (prefers-reduced-motion: reduce) {
   #lm-translate-button.lm-hidden:not(:focus-visible) {
     transform: none;
