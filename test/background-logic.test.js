@@ -413,10 +413,10 @@ test('buildBriefSample: 마커 벗긴 평문을 개행 연결', () => {
     { id: 'u1', text: '<a0>Docker</a0> is a container platform.' },
     { id: 'u2', text: 'It ships images.' },
   ];
-  assert.strictEqual(buildBriefSample(units), 'Docker is a container platform.\nIt ships images.');
+  assert.strictEqual(buildBriefSample(units, 1500), 'Docker is a container platform.\nIt ships images.');
 });
 
-test('buildBriefSample: 1500자 도달 시 중단, 빈 평문 유닛 건너뜀', () => {
+test('buildBriefSample: 정한 글자 수 도달 시 중단, 빈 평문 유닛 건너뜀', () => {
   const { stripMarkers, buildBriefSample } = load(['stripMarkers', 'buildBriefSample']);
   const big = 'x'.repeat(800);
   const units = [
@@ -425,10 +425,10 @@ test('buildBriefSample: 1500자 도달 시 중단, 빈 평문 유닛 건너뜀',
     { id: 'u3', text: big },              // 여기서 누적 1600 ≥ 1500 — 포함 후 중단
     { id: 'u4', text: 'MUST NOT APPEAR' },
   ];
-  const sample = buildBriefSample(units);
+  const sample = buildBriefSample(units, 1500);
   assert.strictEqual(sample, big + '\n' + big);
   assert.ok(!sample.includes('MUST NOT APPEAR'));
-  assert.strictEqual(buildBriefSample([]), '');
+  assert.strictEqual(buildBriefSample([], 1500), '');
 });
 
 test('parseBrief: 정상 Genre/Tone/Glossary 파싱', () => {
@@ -461,10 +461,24 @@ test('parseBrief: 글로서리 15개 초과분 절단', () => {
   assert.ok(!brief.includes('- term15 = 역어15'), '16번째부터 절단');
 });
 
-test('parseBrief: 재조립 결과 800자 초과면 통째 폐기(null)', () => {
+test('parseBrief: 800자를 넘으면 넘치는 용어만 빼고 글 종류와 말투는 지킨다', () => {
   const { parseBrief } = load(['parseBrief']);
-  const raw = `Genre: ${'g'.repeat(500)}\nTone: ${'t'.repeat(400)}`;
-  assert.strictEqual(parseBrief(raw), null);
+  const long = `- ${'x'.repeat(700)} = 긴말`;
+  const many = Array.from({ length: 15 }, (_, i) => `- ${'term'.repeat(12)}${i} = 역어${i}`);
+  const brief = parseBrief(['Genre: docs', 'Tone: 문어체', 'Glossary:', '- a = 가', long, '- b = 나', ...many].join('\n'));
+  assert.ok(brief.startsWith('Genre: docs\nTone: 문어체\nGlossary:\n- a = 가\n'), brief);
+  assert.ok(brief.length <= 800, String(brief.length));
+  assert.strictEqual(parseBrief(`Genre: docs\nTone: 문어체\nGlossary:\n- ${'x'.repeat(900)} = 긴말`), 'Genre: docs\nTone: 문어체', '들어갈 용어가 없으면 제목도 없다');
+  assert.strictEqual(parseBrief(`Genre: ${'g'.repeat(500)}\nTone: ${'t'.repeat(400)}`), null, '말투부터 엉망이면 버린다');
+});
+
+test('문서 분석: 보낼 글자 수를 정할 수 있고, 많이 보내면 기다리는 시간도 는다', () => {
+  const { briefSampleChars, prepTimeout } = load(['briefSampleChars', 'prepTimeout']);
+  assert.strictEqual([undefined, 0, 100, 9000].map((n) => briefSampleChars({ briefSampleChars: n })).join(), '1500,1500,300,9000');
+  assert.strictEqual(prepTimeout({}), 30000);
+  assert.strictEqual(prepTimeout({}, 1500), 30000);
+  assert.strictEqual(prepTimeout({}, 9500), 110000);
+  assert.strictEqual(prepTimeout({ apiTimeout: 5000 }, 9500), 5000, '직접 정한 값이 먼저');
 });
 
 test('parseBrief: 반복 응답은 첫 블록이 이김 (gemma temp0 퇴행 방어)', () => {
@@ -603,7 +617,7 @@ test('배선: contextCache — 같은 URL 재사용, 브리프 성공 시에만 
   const fnStart = src.indexOf('async function buildContextBlock(units, settings, session, tabId)');
   const fn = src.slice(fnStart, src.indexOf('\n}', fnStart));
   assert.ok(fn.includes('await readContextCache(tabId)'), '캐시 조회');
-  assert.ok(fn.includes('cached.url === tabUrl'), 'URL 일치 시에만 재사용 — SPA 이동으로 다른 글의 글로서리를 들고 가는 것 방어');
+  assert.ok(fn.includes('pageKeyOf(cached.url) === pageKeyOf(tabUrl)'), 'URL 일치 시에만 재사용 — SPA 이동으로 다른 글의 글로서리를 들고 가는 것 방어');
   assert.ok(fn.includes('return cached.block'), '히트 시 브리프 왕복 생략');
   assert.ok(/if \(brief && tabUrl\) \{[\s\S]*?cache\[tabId\] = \{ url: tabUrl, block \}/.test(fn),
     '브리프 성공 시에만 저장 — 실패(메타만) 세션은 다음 세션이 재시도');

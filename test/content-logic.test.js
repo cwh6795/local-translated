@@ -1096,7 +1096,7 @@ test('페이지 버튼: 가만히 있으면 숨고, 구석에 마우스를 대�
 });
 
 test('같은 페이지인지: #은 페이지 안의 이동이지만 #/로 화면을 바꾸는 사이트는 다른 페이지다', () => {
-  const key = (hash) => load(['pageKey'], { location: { origin: 'https://a.b', pathname: '/x', search: '?q', hash } }).pageKey();
+  const key = (hash) => load(['pageKeyOf']).pageKeyOf(`https://a.b/x?q${hash}`);
   assert.ok(key('') === key('#sec') && key('') === 'https://a.b/x?q');
   assert.ok(key('#/1') !== key('#/2') && key('#!/1') !== key(''));
   assert.ok(!/location\.pathname \+ location\.search(?!; \/\/ 해시)/.test(src), '주소를 따로 비교하면 판단이 어긋난다');

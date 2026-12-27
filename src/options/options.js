@@ -34,6 +34,7 @@ const FIELDS = [
   { id: 'nodeFallback', kind: 'bool' },
   { id: 'filterEnabled', kind: 'bool' },
   { id: 'contextEnabled', kind: 'bool' },
+  { id: 'briefSampleChars', kind: 'int', auto: true },
   { id: 'highlightTranslated', kind: 'bool' },
   { id: 'highlightColor', kind: 'select' },
   { id: 'highlightStrength', kind: 'select' },

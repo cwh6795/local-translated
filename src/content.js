@@ -4077,10 +4077,8 @@ function rememberTranslation(text, translated) {
   translationCache.set(text, translated);
 }
 
-// '같은 페이지인가'는 어디서든 이 값으로 비교한다
 function pageKey() {
-  const page = location.origin + location.pathname + location.search; // 해시(#)는 같은 페이지 안의 이동
-  return /^#!?\//.test(location.hash) ? page + location.hash : page; // '#/글/3'처럼 해시로 화면을 바꾸는 사이트
+  return pageKeyOf(location.href);
 }
 
 // 주소가 바뀌었을 때 "다른 페이지로 갔다"인지. 스크롤에 맞춰 주소만 고쳐 쓰는 사이트

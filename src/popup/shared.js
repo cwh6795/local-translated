@@ -25,6 +25,7 @@ const DEFAULT_SETTINGS = {
   nodeFallback: true,        // 표시가 어긋난 글을 노드별로 다시 번역해 서식을 지킨다
   filterEnabled: false,      // 번역할 글인지 모델에 먼저 묻는다
   contextEnabled: true,      // 문서 분석 결과를 모든 요청에 함께 보낸다
+  briefSampleChars: 0,       // 문서 분석에 보낼 글자 수. 0 = 1500
   saveTranslations: true,    // 번역을 저장해 두고 같은 글에 다시 쓴다
   autoTranslate: true,       // 번역한 페이지에 새로 나타난 글을 이어서 번역
   highlightTranslated: false, // 번역한 글에 옅은 배경
@@ -68,6 +69,12 @@ function buildApiHeaders(settings) {
   const token = (settings && settings.apiToken || '').trim();
   if (token) headers['Authorization'] = `Bearer ${token}`;
   return headers;
+}
+
+// '같은 페이지인가'는 어디서든 이 값으로 비교한다
+function pageKeyOf(url) {
+  const [page, hash = ''] = url.split(/#(.*)/s); // 해시(#)는 같은 페이지 안의 이동
+  return /^!?\//.test(hash) ? `${page}#${hash}` : page; // '#/글/3'처럼 해시로 화면을 바꾸는 사이트
 }
 
 // ── 단축키 · 배경색 ──────────────────────────────────────

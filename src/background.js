@@ -1321,8 +1321,8 @@ function fanOutTranslations(translations, groups) {
 // 문서 전역 컨텍스트 블록(메타데이터 + LLM 브리프)의 파싱/조립.
 // 스펙: docs/superpowers/specs/2026-07-19-context-injection-design.md
 
-// 브리프 생성용 샘플: 유닛 평문(마커 제거)을 앞에서부터 누적 1500자 도달까지 수집
-function buildBriefSample(units) {
+// 브리프 생성용 샘플: 유닛 평문(마커 제거)을 앞에서부터 limit자까지 수집
+function buildBriefSample(units, limit) {
   const parts = [];
   let size = 0;
   for (const u of units) {
@@ -1330,13 +1330,18 @@ function buildBriefSample(units) {
     if (!plain) continue;
     parts.push(plain);
     size += plain.length;
-    if (size >= 1500) break;
+    if (size >= limit) break;
   }
   return parts.join('\n');
 }
 
+// 비워 두면 1500자
+function briefSampleChars(settings) {
+  return settings.briefSampleChars > 0 ? Math.max(300, settings.briefSampleChars) : 1500;
+}
+
 // 브리프 응답 파싱: Genre/Tone 라인 필수, "- term = 역어" 글로서리 최대 15개로 재조립.
-// 검증 실패·재조립 800자 초과는 null — 호출부가 메타데이터 층만으로 강등 (fail-open)
+// 검증 실패는 null — 호출부가 메타데이터 층만으로 강등 (fail-open)
 function parseBrief(rawResponse) {
   if (!rawResponse) return null;
   let text = rawResponse.trim();
@@ -1363,10 +1368,15 @@ function parseBrief(rawResponse) {
     if (glossary.length >= 15) break;
   }
 
-  const parts = [lines[genreIdx], lines[toneIdx]];
-  if (glossary.length > 0) parts.push('Glossary:', ...glossary);
-  const brief = parts.join('\n');
+  // 모든 번역 요청에 붙으므로 800자까지만. 넘치면 용어만 덜어 내고 글 종류와 말투는 지킨다
+  let brief = `${lines[genreIdx]}\n${lines[toneIdx]}`;
   if (brief.length > 800) return null;
+  let title = '\nGlossary:';
+  for (const line of glossary) {
+    if (brief.length + title.length + line.length + 1 > 800) continue;
+    brief += `${title}\n${line}`;
+    title = '';
+  }
   return brief;
 }
 
@@ -1438,13 +1448,16 @@ async function buildContextBlock(units, settings, session, tabId) {
   // 캐시 히트: 같은 탭 + 같은 URL이면 첫 세션의 블록 재사용 (왕복 0회 + 글로서리 드리프트 방지).
   // URL이 다르면 SPA 이동 — 캐시 무시하고 새로 생성 (아래 set이 덮어씀)
   const cached = await readContextCache(tabId);
-  if (cached && tabUrl && cached.url === tabUrl) {
+  if (cached && tabUrl && pageKeyOf(cached.url) === pageKeyOf(tabUrl)) {
     console.log('[LM Translate Background] buildContextBlock: cache hit — reusing previous context block');
     return cached.block;
   }
 
   let brief = null;
-  const sample = buildBriefSample(units);
+  const limit = briefSampleChars(settings);
+  let sample = buildBriefSample(units, limit);
+  // 많이 보내기로 했어도 모델이 읽을 수 있는 만큼만 — 넘치면 분석이 통째로 실패한다
+  if (limit > 1500) sample = fitTokens(sample, Math.floor((await modelInfo(settings)).context * 0.6)).text;
   if (sample) {
     const analyzing = '처리 중 · 문서 분석';
     reportProgress(tabId, session, 0, analyzing);
@@ -1476,7 +1489,7 @@ List up to 15 key terms in the Glossary that must be translated consistently acr
     const releaseSlot = await acquireLlmSlot(() => reportProgress(tabId, session, 0, WAITING_TEXT), session.abortController.signal);
     reportProgress(tabId, session, 0, analyzing);
     const controller = new AbortController();
-    const timeout = prepTimeout(settings);
+    const timeout = prepTimeout(settings, sample.length);
     // 타이머는 슬롯 확보 후 시작 — 세마포어 대기 시간이 타임아웃에 포함되지 않도록
     const timer = setTimeout(() => controller.abort(), timeout);
 
@@ -1784,7 +1797,7 @@ async function handleTranslateText(tabId, { requestId, text, context, previous }
     llmSemaphore.setLimit(effectiveMaxConcurrent(settings));
     const lines = text.split('\n');
     const cached = previous ? await readContextCache(tabId) : null;
-    const contextBlock = textContext(context, previous, cached && cached.url === url ? cached.block : '');
+    const contextBlock = textContext(context, previous, cached && url && pageKeyOf(cached.url) === pageKeyOf(url) ? cached.block : '');
     const response = await callChatCompletions(lines, settings.sourceLang, settings, session, contextBlock);
     const translated = joinTranslatedLines(response, lines);
     await reply(translated ? { text: translated } : { error: '모델이 번역을 돌려주지 않았습니다.' });
@@ -2422,9 +2435,10 @@ async function postChat(apiUrl, body, settings, signal) {
 }
 
 // 전처리·문서 분석의 제한 시간. 생각을 켠 모델은 30초 안에 못 끝내 결과를 통째로 버리게 된다
-function prepTimeout(settings) {
+function prepTimeout(settings, chars = 0) {
   if (settings.apiTimeout > 0) return settings.apiTimeout;
-  return (settings.reasoningEffort || 'none') === 'none' ? 30000 : 90000;
+  const reading = Math.max(0, chars - 1500) * 10; // 많이 보내기로 했으면 읽을 시간도 더 준다
+  return ((settings.reasoningEffort || 'none') === 'none' ? 30000 : 90000) + reading;
 }
 
 // 생각에 쓴 토큰도 max_tokens에 포함되므로 그만큼 더 준다
