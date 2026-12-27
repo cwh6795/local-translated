@@ -86,7 +86,6 @@ async function init() {
   await loadSettings();
   setupMessageHandler();
   setupSettingsSync();
-  setupRouteReset();
   setupShortcuts();
   setupPageButton();
   setupSelectionTranslate();
@@ -2020,7 +2019,7 @@ function setupPageButton() {
   // 떠난 페이지는 멈춘 채 남아 뒤로 가면 그대로 보이므로 미리 보이게 해 둔다
   window.addEventListener('pagehide', showButtonsNow);
   window.addEventListener('pageshow', (e) => { if (e.persisted) onPageMoved(); });
-  window.addEventListener('popstate', () => { if (pageKey() !== shownView.key) onPageMoved(); });
+  window.addEventListener('popstate', onPopState);
   window.addEventListener('click', watchPageMove, { capture: true, passive: true });
   onPageMoved();
 }
@@ -2318,7 +2317,7 @@ function translateSelection(target) {
 
   const job = { ...target, id: newRequestId(), state: 'waiting', result: '', seen: false, retries: 0 };
   selectionJobs.push(job);
-  selectionPage = location.pathname + location.search;
+  selectionPage = pageKey();
   if (job.text.length > SELECTION_MAX_CHARS) {
     finishSelectionRequest(job.id, null, `선택한 글이 너무 깁니다. ${SELECTION_MAX_CHARS.toLocaleString()}자까지 번역할 수 있습니다.`);
     return;
@@ -4174,19 +4173,23 @@ textarea:focus { outline: 2px solid var(--accent); }
 
 // 레거시 경로뿐 아니라 블록 단위 경로 상태도 함께 비워야
 // 라우트 전환 후 이전 페이지의 unit/undo 기록이 새 페이지에 잘못 적용되지 않음
-function setupRouteReset() {
-  window.addEventListener('popstate', () => {
-    stopAuto('navigation');
-    autoStopReason = 'navigation'; // 그 전에 꺼 두었더라도 다시 켜지 않는다
-    originalMap.clear();
-    unitMap.clear();
-    withoutObserving(() => paragraphs.slice().forEach((p) => closeParagraph(p, false)));
-    unitUndoRecords = [];
-    showingOriginal = false;
-    if (selectionPage !== location.pathname + location.search) closeSelectionTranslate(); // 페이지 안 이동(#)은 제외
-    chrome.storage.local.remove('originalMap');
-    renderPageButton();
-  });
+function forgetPage() {
+  stopAuto('navigation');
+  autoStopReason = 'navigation'; // 그 전에 꺼 두었더라도 다시 켜지 않는다
+  originalMap.clear();
+  unitMap.clear();
+  withoutObserving(() => paragraphs.slice().forEach((p) => closeParagraph(p, false)));
+  unitUndoRecords = [];
+  showingOriginal = false;
+  if (selectionPage !== pageKey()) closeSelectionTranslate();
+  chrome.storage.local.remove('originalMap');
+}
+
+// 목차 링크를 눌러 같은 페이지 안에서 움직여도(#) 이 이벤트가 온다. 이때 기록을 버리면 원문으로 돌아갈 수 없다
+function onPopState() {
+  if (pageKey() === shownView.key) return;
+  forgetPage();
+  onPageMoved();
 }
 
 // ── 자동 번역 (새로 나타난 글) ───────────────────────────
@@ -4230,8 +4233,10 @@ function rememberTranslation(text, translated) {
   translationCache.set(text, translated);
 }
 
+// '같은 페이지인가'는 어디서든 이 값으로 비교한다
 function pageKey() {
-  return location.origin + location.pathname + location.search; // 해시(#)는 같은 페이지 안의 이동
+  const page = location.origin + location.pathname + location.search; // 해시(#)는 같은 페이지 안의 이동
+  return /^#!?\//.test(location.hash) ? page + location.hash : page; // '#/글/3'처럼 해시로 화면을 바꾸는 사이트
 }
 
 // 주소가 바뀌었을 때 "다른 페이지로 갔다"인지. 스크롤에 맞춰 주소만 고쳐 쓰는 사이트

@@ -1217,16 +1217,23 @@ test('페이지 버튼: 가만히 있으면 숨고, 구석에 마우스를 대�
   assert.strictEqual(ui.wait(), false, '0이면 숨기지 않는다');
 });
 
+test('같은 페이지인지: #은 페이지 안의 이동이지만 #/로 화면을 바꾸는 사이트는 다른 페이지다', () => {
+  const key = (hash) => load(['pageKey'], { location: { origin: 'https://a.b', pathname: '/x', search: '?q', hash } }).pageKey();
+  assert.ok(key('') === key('#sec') && key('') === 'https://a.b/x?q');
+  assert.ok(key('#/1') !== key('#/2') && key('#!/1') !== key(''));
+  assert.ok(!/location\.pathname \+ location\.search(?!; \/\/ 해시)/.test(src), '주소를 따로 비교하면 판단이 어긋난다');
+});
+
 test('페이지 버튼: 어떻게 옮기든 움직임 없이 바로 보인다', () => {
   const on = {}, env = { key: 'a', length: 1, tick: null, snaps: 0 };
   const el = { style: {}, getBoundingClientRect: () => { if (el.style.transition === 'none') env.snaps++; } };
   const deps = {
     window: { scrollY: 0, addEventListener: (name, fn) => { on[name] = fn; } }, pageUi: () => el, PAGE_BUTTON_ID: 'x', AUTO: { NAV_CLICK_MS: 1000 },
     history: { get length() { return env.length; } }, pageKey: () => env.key, renderPageButton: () => {}, onPageScroll: 0, onPagePointer: 0, onPageTouched: 0,
-    chatUi: null, pageButtonIdleSec: () => 0, setTimeout: () => 1, clearTimeout: () => {}, setInterval: (fn) => { env.tick = fn; return 1; }, clearInterval: () => { env.tick = null; },
+    chatUi: null, forgetPage: () => { env.forgot = (env.forgot || 0) + 1; }, pageButtonIdleSec: () => 0, setTimeout: () => 1, clearTimeout: () => {}, setInterval: (fn) => { env.tick = fn; return 1; }, clearInterval: () => { env.tick = null; },
   };
   const page = new Function(...Object.keys(deps), `let lastScrollY, movedAt, shownView, moveTimer, noticeMove, lateButtonTimer, tapWakeTimer, pageButtonIdleTimer, pageButtonHidden = true;
-    ${['setupPageButton', 'onPageMoved', 'showButtonsNow', 'wakePageButton', 'watchPageMove', 'isLinkPress', 'isRouteChange'].map(extract).join('\n')}
+    ${['setupPageButton', 'onPopState', 'onPageMoved', 'showButtonsNow', 'wakePageButton', 'watchPageMove', 'isLinkPress', 'isRouteChange'].map(extract).join('\n')}
     setupPageButton();
     return { hidden: () => pageButtonHidden, hide: () => { pageButtonHidden = true; } };`)(...Object.values(deps));
   const appears = (fn) => { page.hide(); const before = env.snaps; fn(); return !page.hidden() && env.snaps === before + 1; };
@@ -1237,7 +1244,9 @@ test('페이지 버튼: 어떻게 옮기든 움직임 없이 바로 보인다', 
   assert.ok(appears(() => on.pageshow({ persisted: true })), '멈춰 있던 페이지로 뒤로 가기');
   assert.ok(appears(() => click(true, 'b', 2)), '화면만 바꾸는 사이트에서 새 화면으로');
   assert.ok(!appears(on.popstate), '페이지 안의 이동(#)');
+  assert.ok(!env.forgot, '목차 링크를 눌러도 번역 기록을 버리지 않는다');
   assert.ok(appears(() => { env.key = 'a'; on.popstate(); }), '화면만 바꾸는 사이트에서 뒤로');
+  assert.strictEqual(env.forgot, 1);
   assert.ok(appears(() => click(true, 'c', 2)), '뒤로 갔다가 새 화면으로 — 방문 기록 수가 그대로');
   assert.ok(!appears(() => click(false, 'c2', 2)), '스크롤에 맞춰 주소만 고쳐 쓰는 사이트');
   assert.ok(appears(() => click(false, 'd', 3)), '링크가 아닌 버튼으로 이동');
