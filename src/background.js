@@ -1340,16 +1340,44 @@ function briefSampleChars(settings) {
   return settings.briefSampleChars > 0 ? Math.max(300, settings.briefSampleChars) : 1500;
 }
 
-// 모델이 같은 말을 되풀이하는 루프에 빠졌는가: 100자 이하의 토막이 네 번 넘게 이어진다.
-// 'ㅋㅋㅋㅋ'나 '-----'처럼 짧은 것은 정상이라 합쳐서 20자가 넘을 때만
-function isLooping(text) {
-  const m = text.match(/(.{1,100}?)\1{3,}/s);
-  return !!m && m[0].length >= 20;
+// 모델이 같은 말을 되풀이하는 루프에 빠졌는가: 300자 이하의 토막이 네 번 넘게 이어진다.
+// 'ㅋㅋㅋㅋ'나 '-----'처럼 짧은 것은 정상이라 합쳐서 min자가 넘을 때만
+function isLooping(text, min = 20) {
+  return (text.match(/(.{1,300}?)\1{3,}/gs) || []).some((m) => m.length >= min);
 }
 
-// 브리프 응답 파싱: Genre/Tone 라인 필수, "- term = 역어" 글로서리 최대 15개로 재조립.
+const LOOP_MIN_CHARS = 120; // 번역은 멀쩡한 글을 버리지 않게 더 길게 이어질 때만
+
+// 다 쓴 번역 한 줄이 루프인가. 원문부터 반복하는 글(웃음소리, 점선)은 아니다
+function isLoopedTranslation(source, translated) {
+  return isLooping(translated, LOOP_MIN_CHARS) && !isLooping(source);
+}
+
+// 받는 중인 답을 여기서 끊어도 되는가: 다 받았는데 더 쓰거나, 같은 말을 되풀이한다
+function shouldStopReading(answer, texts) {
+  const lines = answer.split('\n');
+  const writing = lines.pop();
+  const seen = new Map();
+  for (const line of lines) {
+    const m = line.match(/^(\d+)\s*:/);
+    if (!m || !texts[m[1]]) continue;
+    seen.set(m[1], (seen.get(m[1]) || 0) + 1);
+    if (seen.get(m[1]) >= 3) return true;
+  }
+  if (seen.size === texts.length && writing.trim()) return true;
+  const now = writing.match(/^(\d+)\s*:/);
+  const tail = answer.slice(-1500).match(/(.{1,300}?)\1{3,}$/s);
+  return !!tail && tail[0].length >= LOOP_MIN_CHARS && !isLooping((now && texts[now[1]]) || '');
+}
+
+// 비워 두면 15개
+function glossaryTerms(settings) {
+  return settings.glossaryTerms > 0 ? Math.min(100, settings.glossaryTerms) : 15;
+}
+
+// 브리프 응답 파싱: Genre/Tone 라인 필수, "- term = 역어" 글로서리 최대 maxTerms개로 재조립.
 // 검증 실패는 null — 호출부가 메타데이터 층만으로 강등 (fail-open)
-function parseBrief(rawResponse) {
+function parseBrief(rawResponse, maxTerms = 15) {
   if (!rawResponse) return null;
   let text = rawResponse.trim();
   const fence = text.match(/^```[a-z]*\n([\s\S]*?)\n?```$/);
@@ -1372,7 +1400,7 @@ function parseBrief(rawResponse) {
     if (seenTerms.has(term)) continue;
     seenTerms.add(term);
     glossary.push(line);
-    if (glossary.length >= 15) break;
+    if (glossary.length >= maxTerms) break;
   }
 
   const parts = [lines[genreIdx], lines[toneIdx]];
@@ -1461,6 +1489,8 @@ async function buildContextBlock(units, settings, session, tabId) {
   if (limit > 1500) sample = fitTokens(sample, Math.floor((await modelInfo(settings)).context * 0.6)).text;
   if (sample) {
     const analyzing = '처리 중 · 문서 분석';
+    const terms = glossaryTerms(settings);
+    const more = Math.max(0, terms - 15); // 용어를 더 받으려면 쓸 자리와 시간도 더 필요하다
     reportProgress(tabId, session, 0, analyzing);
 
     const prompt = `You are a translation planning assistant. Based on the document sample below, produce a translation brief for translating this document to Korean.
@@ -1476,13 +1506,13 @@ Tone: <recommended Korean register, e.g. 격식체 문어체 or 자연스러운 
 Glossary:
 - <source term> = <Korean rendering>
 
-List up to 15 key terms in the Glossary that must be translated consistently across the document. If there are none, omit the Glossary section. Keep every value short — no explanations, no parentheses.`;
+List up to ${terms} key terms in the Glossary that must be translated consistently across the document. If there are none, omit the Glossary section. Keep every value short — no explanations, no parentheses.`;
 
     const url = settings.serverUrl.replace(/\/$/, '');
     const body = {
       model: settings.model,
       messages: [{ role: 'user', content: prompt }],
-      max_tokens: 1024 + prepReasoningTokens(settings),
+      max_tokens: 1024 + more * 40 + prepReasoningTokens(settings),
       ...samplingParams(settings),
       reasoning_effort: settings.reasoningEffort || 'none',
     };
@@ -1490,7 +1520,7 @@ List up to 15 key terms in the Glossary that must be translated consistently acr
     const releaseSlot = await acquireLlmSlot(() => reportProgress(tabId, session, 0, WAITING_TEXT), session.abortController.signal);
     reportProgress(tabId, session, 0, analyzing);
     const controller = new AbortController();
-    const timeout = prepTimeout(settings, sample.length);
+    const timeout = prepTimeout(settings, sample.length, more);
     // 타이머는 슬롯 확보 후 시작 — 세마포어 대기 시간이 타임아웃에 포함되지 않도록
     const timer = setTimeout(() => controller.abort(), timeout);
 
@@ -1514,7 +1544,7 @@ List up to 15 key terms in the Glossary that must be translated consistently acr
       console.log(`[LM Translate Background] ── BRIEF RESPONSE TEXT ──`);
       console.log(rawResponse);
 
-      brief = parseBrief(rawResponse);
+      brief = parseBrief(rawResponse, terms);
       if (!brief) console.warn('[LM Translate Background] buildContextBlock: brief unparsable — metadata only');
     } catch (err) {
       // 사용자 취소는 fail-open 대상이 아님 — 남은 파이프라인까지 즉시 중단되도록 전파
@@ -1664,7 +1694,7 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
         const translated = [];
         for (const { index, text } of lines) {
           const u = group[index];
-          if (!u || !text || text.trim() === '' || translations.has(u.id) || isEcho(u.text, text)) continue;
+          if (!u || !text || text.trim() === '' || translations.has(u.id) || isEcho(u.text, text) || isLoopedTranslation(u.text, text)) continue;
           translations.set(u.id, text);
           translated.push({ id: u.id, translated: text });
         }
@@ -1799,7 +1829,7 @@ async function handleTranslateText(tabId, { requestId, text, context, previous }
     const lines = text.split('\n');
     const cached = previous ? await readContextCache(tabId) : null;
     const contextBlock = textContext(context, previous, cached && url && pageKeyOf(cached.url) === pageKeyOf(url) ? cached.block : '');
-    const response = await callChatCompletions(lines, settings.sourceLang, settings, session, contextBlock);
+    const response = await callChatCompletions(lines, settings.sourceLang, settings, session, contextBlock, () => {}); // 조금씩 받아야 루프를 끊을 수 있다
     const translated = joinTranslatedLines(response, lines);
     await reply(translated ? { text: translated } : { error: '모델이 번역을 돌려주지 않았습니다.' });
   } catch (err) {
@@ -2190,7 +2220,7 @@ async function modelInfo(config) {
     try {
       const response = await fetch(base + path, { headers: buildApiHeaders(config), signal: controller.signal });
       const list = response.ok ? (await response.json()).data : null;
-      const model = Array.isArray(list) ? list.find((m) => m && m.id === config.model) : null;
+      const model = Array.isArray(list) ? (list.find((m) => m && m.id === config.model) || (list.length === 1 ? list[0] : null)) : null; // 하나뿐이면 이름이 달라도 그 모델이 답한다
       if (vision === null) vision = readsImages(model);
       const context = contextLength(model);
       if (context > 0) return { context, vision };
@@ -2436,10 +2466,10 @@ async function postChat(apiUrl, body, settings, signal) {
 }
 
 // 전처리·문서 분석의 제한 시간. 생각을 켠 모델은 30초 안에 못 끝내 결과를 통째로 버리게 된다
-function prepTimeout(settings, chars = 0) {
+function prepTimeout(settings, chars = 0, moreTerms = 0) {
   if (settings.apiTimeout > 0) return settings.apiTimeout;
-  const reading = Math.max(0, chars - 1500) * 10; // 많이 보내기로 했으면 읽을 시간도 더 준다
-  return ((settings.reasoningEffort || 'none') === 'none' ? 30000 : 90000) + reading;
+  const extra = Math.max(0, chars - 1500) * 10 + moreTerms * 2000; // 많이 읽고 쓰게 했으면 시간도 더 준다
+  return ((settings.reasoningEffort || 'none') === 'none' ? 30000 : 90000) + extra;
 }
 
 // 생각에 쓴 토큰도 max_tokens에 포함되므로 그만큼 더 준다
@@ -2522,7 +2552,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
         }
 
         if (onLines && /event-stream/i.test(response.headers.get('content-type') || '')) {
-          const streamed = await readTranslationStream(response, onLines, () => onStage('번역 중'), () => {
+          const streamed = await readTranslationStream(response, texts, onLines, () => onStage('번역 중'), () => {
             writing = true;
             clearTimeout(timer);
             timer = setTimeout(() => controller.abort(), idleMs);
@@ -2576,13 +2606,14 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
 }
 
 // onChunk는 답을 쓰기 시작한 뒤 조각이 올 때마다 — 생각만 하는 동안에는 부르지 않는다
-async function readTranslationStream(response, onLines, onStart = () => {}, onChunk = () => {}) {
+async function readTranslationStream(response, texts, onLines, onStart = () => {}, onChunk = () => {}) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   let raw = '';
   let from = 0;
   let started = false;
+  let checked = 0;
   for (;;) {
     const { done, value } = await reader.read();
     buffer += done ? '\n' : decoder.decode(value, { stream: true });
@@ -2600,6 +2631,15 @@ async function readTranslationStream(response, onLines, onStart = () => {}, onCh
     from = finished.next;
     if (finished.lines.length > 0) onLines(finished.lines);
     if (done) return visibleAnswer(raw);
+    // 글자가 계속 나오는 동안은 시간 제한이 끊어 주지 않는다. 못 받은 줄은 호출부가 다시 요청한다
+    if (raw.length - checked < 100) continue;
+    checked = raw.length;
+    const answer = raw.replace(/<think>[\s\S]*?(<\/think>|$)/g, '');
+    if (shouldStopReading(answer, texts)) {
+      console.warn(`[LM Translate Background] model keeps writing — stopped at ${raw.length} chars`);
+      reader.cancel().catch(() => {}); // 연결이 끊겨야 서버도 쓰기를 멈춘다
+      return answer.slice(0, answer.lastIndexOf('\n') + 1).trim(); // 쓰다 만 줄은 버린다
+    }
   }
 }
 

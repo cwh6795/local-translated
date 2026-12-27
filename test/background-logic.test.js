@@ -472,6 +472,13 @@ test('parseBrief: 길어도 버리지 않고, 되풀이하는 줄만 뺀다', ()
   assert.strictEqual(parseBrief(`Genre: docs\nTone: ${'문어체, '.repeat(50)}`), null, '말투부터 되풀이하면 버린다');
 });
 
+test('용어집 개수: 정한 만큼만 받는다', () => {
+  const { glossaryTerms, parseBrief } = load(['glossaryTerms', 'parseBrief', 'isLooping']);
+  assert.strictEqual([undefined, 0, 3, 40, 999].map((n) => glossaryTerms({ glossaryTerms: n })).join(), '15,15,3,40,100');
+  const raw = 'Genre: docs\nTone: 문어체\nGlossary:\n- a = 가\n- b = 나\n- c = 다';
+  assert.strictEqual(parseBrief(raw, 2), 'Genre: docs\nTone: 문어체\nGlossary:\n- a = 가\n- b = 나');
+});
+
 test('isLooping: 같은 말이 이어질 때만', () => {
   const { isLooping } = load(['isLooping']);
   assert.ok(isLooping('번역 결과는 다음과 같습니다. '.repeat(4)));
@@ -485,6 +492,7 @@ test('문서 분석: 보낼 글자 수를 정할 수 있고, 많이 보내면 �
   assert.strictEqual(prepTimeout({}), 30000);
   assert.strictEqual(prepTimeout({}, 1500), 30000);
   assert.strictEqual(prepTimeout({}, 9500), 110000);
+  assert.strictEqual(prepTimeout({}, 1500, 10), 50000);
   assert.strictEqual(prepTimeout({ apiTimeout: 5000 }, 9500), 5000, '직접 정한 값이 먼저');
 });
 
@@ -1350,6 +1358,7 @@ function runTranslateItems(count, respond, { silent = false, session = {}, perGr
       reportProgress: (tabId, sess, percent, text) => { box.percents.push(percent); box.texts.push(text); },
       WAITING_TEXT: '대기 중 · 다른 요청',
       filterUnits: (units) => filter(units),
+      LOOP_MIN_CHARS: 120,
       effectiveMaxSegmentChars: () => 1,
       effectiveMaxConcurrent: () => 1,
       packUnits: (items) => Array.from({ length: Math.ceil(items.length / perGroup) },
@@ -1357,7 +1366,7 @@ function runTranslateItems(count, respond, { silent = false, session = {}, perGr
       parseLineTranslations: (raw) => ({ results: raw }),
       callChatCompletions: (texts, lang, s, sess, ctx, onLines, onStage) => respond(texts, box.calls++, onLines, onStage),
     };
-    const body = ['shouldStopAfterFailure', 'presentLines', 'isEcho', 'stripMarkers', 'countAllLetters', 'countUnicodeRange', 'translateItems'].map(extract).join('\n')
+    const body = ['shouldStopAfterFailure', 'presentLines', 'isEcho', 'isLooping', 'isLoopedTranslation', 'stripMarkers', 'countAllLetters', 'countUnicodeRange', 'translateItems'].map(extract).join('\n')
       .replace(/\bawait /g, '').replace(/\basync /g, '') + '\nreturn { translateItems };';
     const keys = Object.keys(injected);
     return new Function(...keys, body)(...keys.map((k) => injected[k]));
@@ -1521,6 +1530,29 @@ test('한 줄씩 적용: 중간에 끊기면 받은 줄은 두고 나머지만 �
   assert.strictEqual(asked.join(' / '), 't0,t1,t2 / t1,t2');
   assert.strictEqual(r.map.size, 3);
   assert.strictEqual(r.error, null);
+});
+
+test('번역 루프: 같은 말을 되풀이하거나, 다 쓰고도 계속 쓰면 그만 읽는다', () => {
+  const { shouldStopReading: f, isLoopedTranslation } = load(['shouldStopReading', 'isLoopedTranslation', 'isLooping'], { LOOP_MIN_CHARS: 120 });
+  const two = ['one', 'two'];
+  assert.ok(!f('0: 하나\n1: 둘', two), '정상');
+  assert.ok(!f('0: 하나\n1: 둘\n', two), '마지막 줄바꿈까지는 정상');
+  assert.ok(f('0: 하나\n1: 둘\n다시 정리하면', two), '다 받았다');
+  assert.ok(f(`0: ${'가중치 '.repeat(40)}가중`, two), '토막 중간에서 끊겨도');
+  assert.ok(f(`0: 하나\n${'번역:\n'.repeat(40)}`, two), '번호 없는 줄');
+  assert.ok(!f('0: 하하하하하하하하', two), '짧은 반복은 정상');
+  assert.ok(!f(`0: ${'하'.repeat(200)}`, ['ha'.repeat(100), 'two']), '원문부터 반복한다');
+  assert.ok(!f(`0: ${'하'.repeat(200)}\n1: 둘`, ['ha'.repeat(100), 'two']), '앞줄의 반복을 다음 줄의 루프로 보지 않는다');
+  const some = ['a', 'b', 'c', 'd'];
+  assert.ok(!f('0: 가\n1: 나\n0: 가\n1: 나\n', some), '한 번 다시 쓰는 것은 봐준다');
+  assert.ok(f('0: 가\n1: 나\n0: 가\n1: 나\n0: 가\n', some), '빠진 줄이 있는 채로 되풀이');
+  assert.ok(isLoopedTranslation('two', '가중치 '.repeat(40)) && !isLoopedTranslation('ha'.repeat(100), '하'.repeat(200)) && !isLoopedTranslation('two', '둘'));
+});
+
+test('배선: 받는 중에 루프를 보면 연결을 끊고 끝난 줄까지만 돌려준다', () => {
+  const fn = extract('readTranslationStream');
+  assert.ok(/if \(shouldStopReading\(answer, texts\)\) \{[\s\S]*reader\.cancel\(\)[\s\S]*answer\.lastIndexOf\('\\n'\)/.test(fn));
+  assert.ok(/if \(raw\.length - checked < 100\) continue;/.test(fn), '조각마다 검사하면 느리다');
 });
 
 test('groupToTranslateNext: 지금 읽는 곳의 그룹부터, 모르면 순서대로', () => {

@@ -26,6 +26,7 @@ const DEFAULT_SETTINGS = {
   filterEnabled: false,      // 번역할 글인지 모델에 먼저 묻는다
   contextEnabled: true,      // 문서 분석 결과를 모든 요청에 함께 보낸다
   briefSampleChars: 0,       // 문서 분석에 보낼 글자 수. 0 = 1500
+  glossaryTerms: 0,          // 문서 분석이 뽑는 용어 수. 0 = 15
   saveTranslations: true,    // 번역을 저장해 두고 같은 글에 다시 쓴다
   autoTranslate: true,       // 번역한 페이지에 새로 나타난 글을 이어서 번역
   highlightTranslated: false, // 번역한 글에 옅은 배경
