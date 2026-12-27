@@ -172,25 +172,16 @@
         <p class="note">LM Studio, vLLM, Ollama처럼 OpenAI 호환 <code>/v1</code> 주소가 있는 서버면 됩니다. 번역은 모두 이 서버에서 처리합니다.</p>
         <h3>다른 기기로 옮기기</h3>
         <div class="group">
-          <div class="row">
-            <div class="name">서버 내보내기
-              <p class="desc" id="exportCount"></p>
-            </div>
-            <button type="button" class="btn-minor" id="exportPick">고르기</button>
-          </div>
-          <div class="row wrap">
-            <div class="name">서버 가져오기
-              <p class="desc">지금 있는 서버는 지우지 않습니다.</p>
-            </div>
-            <div class="buttons-inline">
-              <button type="button" class="btn-minor" id="importPaste">붙여넣기</button>
-              <button type="button" class="btn-minor" id="importFile">파일</button>
-              <input type="file" id="importFileInput" accept=".json,application/json,text/plain" hidden>
-            </div>
-            <div class="lines" id="importTextBox" hidden>
-              <textarea id="importText" rows="3" placeholder="복사한 내용을 여기에 붙여넣으세요" aria-label="복사한 서버 목록" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>
-            </div>
-          </div>
+          <button type="button" class="row row-link" id="exportOpen">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>
+            <span class="name">서버 내보내기<span class="desc" id="exportCount"></span></span>
+            <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+          </button>
+          <button type="button" class="row row-link" id="importOpen">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M8 11l4 4 4-4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>
+            <span class="name">서버 가져오기<span class="desc">지금 있는 서버는 지우지 않습니다.</span></span>
+            <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+          </button>
         </div>
       </section>
 
@@ -438,7 +429,8 @@
   <!-- 가져오기 전에 무엇이 바뀌는지 보여주는 창 -->
   <dialog class="info-dialog transfer-dialog" id="exportDialog" tabindex="-1" aria-labelledby="exportTitle">
     <header>
-      <h2 id="exportTitle">내보낼 서버</h2>
+      <button type="button" class="transfer-close" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
+      <h2 id="exportTitle">서버 내보내기</h2>
     </header>
     <ul class="group" id="exportList"></ul>
     <div class="group" id="exportTokenRow">
@@ -449,21 +441,36 @@
         <input type="checkbox" role="switch" class="switch" id="exportToken">
       </label>
     </div>
+    <p class="transfer-count" id="exportPicked" role="status"></p>
     <div class="transfer-actions">
-      <button type="button" class="btn-minor cancel">취소</button>
-      <button type="button" class="btn-minor" id="exportFile">파일</button>
-      <button type="button" class="btn-minor primary" id="exportCopy"></button>
+      <button type="button" class="tile" id="exportCopy"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M10 3h4a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/></svg>클립보드에 복사</button>
+      <button type="button" class="tile" id="exportFile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3v5h5M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM12 18v-6M9.5 14.5L12 12l2.5 2.5"/></svg>파일로 보내기</button>
+    </div>
+  </dialog>
+
+  <dialog class="info-dialog transfer-dialog" id="importSource" tabindex="-1" aria-labelledby="importSourceTitle">
+    <header>
+      <button type="button" class="transfer-close" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
+      <h2 id="importSourceTitle">서버 가져오기</h2>
+    </header>
+    <div class="transfer-actions">
+      <button type="button" class="tile" id="importPaste"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M10 3h4a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/></svg>클립보드에서 붙여넣기</button>
+      <button type="button" class="tile" id="importFile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h4l3 3h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg>파일에서 가져오기</button>
+    </div>
+    <input type="file" id="importFileInput" accept=".json,application/json,text/plain" hidden>
+    <div class="group" id="importTextBox" hidden>
+      <textarea id="importText" rows="3" placeholder="복사한 내용을 여기에 붙여넣으세요" aria-label="복사한 서버 목록" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>
     </div>
   </dialog>
 
   <dialog class="info-dialog transfer-dialog" id="importDialog" tabindex="-1" aria-labelledby="importTitle">
     <header>
+      <button type="button" class="transfer-close" aria-label="닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
       <h2 id="importTitle"></h2>
     </header>
     <ul class="group" id="importList"></ul>
     <ul class="group" id="importSame"></ul>
     <div class="transfer-actions">
-      <button type="button" class="btn-minor cancel" id="importCancel">취소</button>
       <button type="button" class="btn-minor primary" id="importApply"></button>
     </div>
   </dialog>

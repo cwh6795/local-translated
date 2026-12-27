@@ -585,16 +585,24 @@ function importKindText(row) {
 
 function setupServerTransfer() {
   const $id = (id) => document.getElementById(id);
-  $id('exportPick').addEventListener('click', openExportDialog);
+  $id('exportOpen').addEventListener('click', openExportDialog);
+  const source = $id('importSource');
+  $id('importOpen').addEventListener('click', () => {
+    $id('importTextBox').hidden = true;
+    $id('importText').value = '';
+    source.showModal();
+    source.focus();
+  });
 
   const receive = (text) => {
     const result = parseServersText(text);
     if (result.error) {
+      closeDialog(source); // 창이 떠 있으면 알림이 그 뒤에 가려진다
       showToast(result.error, true);
       return;
     }
-    $id('importTextBox').hidden = true;
-    $id('importText').value = '';
+    if (!source.open || source.classList.contains('closing')) return; // 읽는 동안 닫았다
+    source.close();
     openImportDialog(result.servers);
   };
   // 클립보드를 읽지 못하면 직접 붙여넣는 칸을 보여준다
@@ -631,9 +639,12 @@ function setupServerTransfer() {
 
   for (const dialog of document.querySelectorAll('.transfer-dialog')) {
     const close = () => closeDialog(dialog);
-    dialog.addEventListener('close', () => dialog.classList.remove('closing'));
-    dialog.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
-    dialog.querySelector('.cancel').addEventListener('click', close);
+    dialog.addEventListener('cancel', (e) => {
+      if (e.target !== dialog) return; // 파일 고르기를 취소해도 온다
+      e.preventDefault();
+      close();
+    });
+    dialog.querySelector('.transfer-close').addEventListener('click', close);
     // 주소를 고치다 바로 누르면 iOS가 키보드를 내리며 창을 옮겨 누른 것이 사라진다 → 포커스를 그대로 둔다
     dialog.querySelector('.transfer-actions').addEventListener('mousedown', (e) => e.preventDefault());
     window.addEventListener('hashchange', close);
@@ -714,7 +725,7 @@ function openExportDialog() {
     $id('exportTokenRow').classList.toggle('off', !hasToken);
     $id('exportFile').disabled = list.length === 0;
     $id('exportCopy').disabled = list.length === 0;
-    $id('exportCopy').textContent = list.length > 0 ? `${list.length}개 복사` : '복사';
+    $id('exportPicked').textContent = list.length > 0 ? `서버 ${list.length}개를` : '내보낼 서버를 고르세요';
   };
   $id('exportList').replaceChildren(...rows.map((x) => x.li));
   $id('exportToken').checked = false;
@@ -762,10 +773,9 @@ function openImportDialog(incoming) {
   $id('importSame').replaceChildren(...items(true));
   $id('importSame').hidden = items(true).length === 0;
   $id('importTitle').textContent = allSame ? '모두 이미 있는 서버입니다' : '가져올 서버';
-  $id('importCancel').textContent = allSame ? '닫기' : '취소';
 
   const apply = $id('importApply');
-  apply.hidden = allSame;
+  apply.parentElement.hidden = allSame;
   const render = () => {
     const now = plan();
     let count = 0;
@@ -1005,7 +1015,6 @@ function setupInfo() {
   let opener = null;
   const close = () => closeDialog(dialog);
   dialog.addEventListener('close', () => {
-    dialog.classList.remove('closing');
     if (opener) opener.setAttribute('aria-expanded', 'false');
   });
   dialog.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
@@ -1034,7 +1043,10 @@ function setupInfo() {
 function closeDialog(dialog) {
   if (!dialog.open || dialog.classList.contains('closing')) return;
   dialog.classList.add('closing');
-  setTimeout(() => dialog.close(), isNarrow() ? 200 : 0);
+  setTimeout(() => {
+    dialog.close();
+    dialog.classList.remove('closing'); // close 이벤트는 늦게 올 수 있어, 바로 다시 열면 남아 있다
+  }, isNarrow() ? 200 : 0);
 }
 
 function isNarrow() {
