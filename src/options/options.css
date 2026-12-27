@@ -297,6 +297,72 @@ svg {
   font-size: 0.9em;
 }
 
+/* 서버 가져오기 확인 창 — 넓은 화면에서는 가운데 */
+.import-dialog {
+  width: 400px;
+  max-width: calc(100% - 20px);
+  max-height: calc(100dvh - 40px);
+  margin: auto;
+  padding: 0 14px 14px;
+  background: var(--bg);
+  overflow-y: auto;
+}
+
+.import-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.import-dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 52px;
+}
+
+.import-dialog h2 {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.import-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.import-kind {
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+.import-kind.add {
+  color: var(--accent);
+}
+
+.import-list-address {
+  display: block;
+  width: 100%;
+  height: 36px;
+  margin-top: 8px;
+  padding: 0 10px;
+  font-size: 16px; /* 16px보다 작으면 iOS가 화면을 확대한다 */
+  background: var(--bg);
+  border: 0;
+  border-radius: 8px;
+}
+
+.import-dialog .desc.bad {
+  color: var(--bad);
+}
+
+.import-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
 .desc code,
 .note code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -471,6 +537,17 @@ svg {
 .buttons {
   justify-content: flex-end;
   gap: 8px;
+}
+
+.buttons-inline {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.btn-minor.primary {
+  color: #ffffff;
+  background: var(--action);
 }
 
 /* '표시' 토글은 화면 전용이라 설정으로 저장되지 않는다 */
@@ -798,6 +875,16 @@ svg {
 
   .info-dialog .group {
     padding: 0 16px;
+  }
+
+  .import-dialog {
+    max-width: none;
+  }
+
+  .import-actions .btn-minor {
+    flex: 1;
+    min-height: 46px;
+    font-size: 16px;
   }
 
   .info-dialog li {

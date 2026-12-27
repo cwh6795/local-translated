@@ -119,6 +119,7 @@ function init() {
   setupShortcutFields();
   setupTokenReveal();
   setupServerControls();
+  setupServerTransfer();
   setupResetButton();
   setupSavedTranslations();
   setupDisclosures();
@@ -429,6 +430,8 @@ function renderServers() {
   document.getElementById('serverRemove').disabled = list.length < 2;
   const name = document.getElementById('serverName');
   if (name !== document.activeElement) name.value = active.name || '';
+  document.getElementById('exportCount').textContent = `등록한 서버 ${list.length}개`;
+  document.getElementById('exportTokenRow').hidden = !list.some((x) => x.apiToken);
 }
 
 function appendOption(select, value, label) {
@@ -480,6 +483,265 @@ function setupServerControls() {
     const model = picker.value;
     writeSettings((s) => updateServerPatch(s, id, { model }), (err) => showSaved(err));
   });
+}
+
+// ── 서버 내보내기 / 가져오기 ────────────────────────────
+
+// 토큰은 고른 경우에만 담는다
+function exportServersText(servers, withToken) {
+  return JSON.stringify({
+    app: 'local-translate',
+    version: 1,
+    servers: servers.map((x) => ({
+      name: x.name || '',
+      serverUrl: x.serverUrl,
+      model: x.model || '',
+      ...(withToken && x.apiToken ? { apiToken: x.apiToken } : {}),
+    })),
+  }, null, 2);
+}
+
+// 하나라도 잘못됐으면 전부 받지 않는다. 메신저로 옮기며 앞뒤에 붙은 글은 무시한다
+function parseServersText(text) {
+  const body = String(text || '');
+  let data = null;
+  try {
+    data = JSON.parse(body.slice(body.indexOf('{'), body.lastIndexOf('}') + 1));
+  } catch {
+    return { error: '서버 목록이 아니거나 일부가 빠졌습니다' };
+  }
+  if (data.app !== 'local-translate' || !Array.isArray(data.servers) || data.servers.length === 0) {
+    return { error: '서버 목록이 아닙니다' };
+  }
+  if (data.version !== 1) return { error: '더 새로운 버전에서 내보낸 목록입니다' };
+  const str = (v) => (typeof v === 'string' ? v.trim() : '');
+  const servers = data.servers.map((x) => ({
+    name: str(x && x.name),
+    serverUrl: normalizeServerUrl(str(x && x.serverUrl)),
+    apiToken: str(x && x.apiToken),
+    model: str(x && x.model),
+  }));
+  if (!servers.every((x) => isServerUrl(x.serverUrl))) return { error: '주소가 잘못된 서버가 있습니다' };
+  return { servers };
+}
+
+function isServerUrl(url) {
+  try {
+    return /^https?:$/.test(new URL(url).protocol);
+  } catch {
+    return false;
+  }
+}
+
+// 다른 기기로 옮기면 뜻이 달라지는 주소
+function isLoopbackUrl(url) {
+  try {
+    return /^(localhost|.+\.localhost|127\.[\d.]+|0\.0\.0\.0|\[::1\])$/i.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+// 주소가 같으면 바꾸고 없으면 추가한다. 비어 있는 값(빠진 토큰 등)으로는 덮지 않는다.
+// 한 주소에 모델만 다른 서버를 여럿 등록할 수 있어, 이름까지 같은 것을 먼저 짝짓는다
+function planImport(existing, incoming, makeId) {
+  const servers = existing.map((x) => ({ ...x }));
+  const taken = new Set();
+  const match = incoming.map(() => null);
+  const pair = (same) => incoming.forEach((x, i) => {
+    if (match[i]) return;
+    const found = servers.find((y) => !taken.has(y.id) && normalizeServerUrl(y.serverUrl) === x.serverUrl && same(x, y));
+    if (!found) return;
+    taken.add(found.id);
+    match[i] = found;
+  });
+  pair((x, y) => x.name === (y.name || ''));
+  pair(() => true);
+
+  const rows = incoming.map((x, i) => {
+    if (!match[i]) {
+      servers.push({ id: makeId(i), ...x });
+      return { kind: 'add', changed: [] };
+    }
+    const changed = ['name', 'model', 'apiToken'].filter((key) => x[key] && x[key] !== match[i][key]);
+    for (const key of changed) match[i][key] = x[key];
+    return { kind: changed.length > 0 ? 'update' : 'same', changed };
+  });
+  return { servers, rows };
+}
+
+// 지금 고른 서버는 그대로 두되, 그 서버의 모델·토큰이 바뀌었으면 최상위 값에도 반영
+function importPatch(s, servers) {
+  const next = { ...s, servers };
+  return { servers, ...selectServerPatch(next, activeServer(s).id) };
+}
+
+function importKindText(row) {
+  if (row.kind === 'add') return '새로 추가';
+  if (row.kind === 'same') return '그대로';
+  const names = { name: '이름', model: '모델', apiToken: '토큰' };
+  return `${row.changed.map((key) => names[key]).join('·')} 바뀜`;
+}
+
+function setupServerTransfer() {
+  const $id = (id) => document.getElementById(id);
+  const exported = () => exportServersText(serverList(current), $id('exportToken').checked);
+
+  $id('exportCopy').addEventListener('click', () => {
+    navigator.clipboard.writeText(exported()).then(
+      () => showToast('복사했습니다. 다른 기기에서 붙여넣으세요 ✓'),
+      () => showToast('복사하지 못했습니다', true),
+    );
+  });
+  $id('exportFile').addEventListener('click', () => saveTextFile('local-translate-servers.json', exported()));
+
+  const receive = (text) => {
+    const result = parseServersText(text);
+    if (result.error) {
+      showToast(result.error, true);
+      return;
+    }
+    $id('importTextBox').hidden = true;
+    $id('importText').value = '';
+    openImportDialog(result.servers);
+  };
+  // 클립보드를 읽지 못하면 직접 붙여넣는 칸을 보여준다
+  $id('importPaste').addEventListener('click', async () => {
+    let text = null;
+    try {
+      text = await navigator.clipboard.readText();
+    } catch (err) {
+      console.log('[Translate] 클립보드를 읽지 못함:', err);
+    }
+    if (text !== null) {
+      receive(text);
+      return;
+    }
+    $id('importTextBox').hidden = false;
+    $id('importText').focus();
+  });
+  $id('importText').addEventListener('paste', () => setTimeout(() => receive($id('importText').value), 0));
+
+  const picker = $id('importFileInput');
+  $id('importFile').addEventListener('click', () => picker.click());
+  picker.addEventListener('change', async () => {
+    const file = picker.files[0];
+    if (!file) return;
+    let text = '';
+    try {
+      if (file.size < 1e6) text = await file.text();
+    } catch (err) {
+      console.log('[Translate] 파일을 읽지 못함:', err);
+    }
+    picker.value = ''; // 같은 파일을 다시 골라도 change가 오게
+    receive(text);
+  });
+
+  const dialog = $id('importDialog');
+  dialog.addEventListener('close', () => dialog.classList.remove('closing'));
+  dialog.addEventListener('cancel', (e) => { e.preventDefault(); closeDialog(dialog); });
+  $id('importCancel').addEventListener('click', () => closeDialog(dialog));
+  // 주소를 고치다 바로 누르면 iOS가 키보드를 내리며 창을 옮겨 누른 것이 사라진다 → 포커스를 그대로 둔다
+  dialog.querySelector('.import-actions').addEventListener('mousedown', (e) => e.preventDefault());
+  window.addEventListener('hashchange', () => closeDialog(dialog));
+}
+
+// 터치 기기는 공유 창(파일에 저장·AirDrop), 나머지는 내려받기
+function saveTextFile(name, text) {
+  const file = new File([text], name, { type: 'application/json' });
+  if (window.matchMedia('(pointer: coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) {
+    navigator.share({ files: [file] }).catch((err) => {
+      if (err.name !== 'AbortError') showToast('파일을 내보내지 못했습니다. 복사를 써 주세요', true);
+    });
+    return;
+  }
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(file);
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
+function openImportDialog(incoming) {
+  const dialog = document.getElementById('importDialog');
+  const list = document.getElementById('importList');
+  const stamp = Date.now().toString(36);
+  const makeId = (i) => `s${stamp}-${i}`;
+  document.getElementById('importTitle').textContent = `서버 ${incoming.length}개를 찾았습니다`;
+
+  const make = (tag, className, text) => {
+    const el = document.createElement(tag);
+    el.className = className;
+    el.textContent = text || '';
+    return el;
+  };
+  const first = planImport(serverList(current), incoming, makeId).rows;
+  const kinds = [];
+  const hints = [];
+  list.replaceChildren(...incoming.map((server, i) => {
+    const li = document.createElement('li');
+    const head = make('div', 'import-head');
+    kinds[i] = make('span', 'import-kind');
+    head.append(make('div', 'name', server.name || formatServerHost(server.serverUrl)), kinds[i]);
+    li.append(head);
+    if (!isLoopbackUrl(server.serverUrl) || first[i].kind === 'same') {
+      if (server.name) li.append(make('p', 'desc', formatServerHost(server.serverUrl)));
+      return li;
+    }
+    const input = make('input', 'import-list-address');
+    Object.assign(input, { type: 'text', inputMode: 'url', value: server.serverUrl, spellcheck: false, autocapitalize: 'off' });
+    input.setAttribute('aria-label', '서버 주소');
+    hints[i] = make('p', 'desc');
+    input.addEventListener('input', () => {
+      server.serverUrl = normalizeServerUrl(input.value);
+      render();
+    });
+    li.append(input, hints[i]);
+    return li;
+  }));
+
+  const apply = document.getElementById('importApply');
+  const render = () => {
+    const rows = planImport(serverList(current), incoming, makeId).rows;
+    let valid = true;
+    incoming.forEach((server, i) => {
+      const ok = isServerUrl(server.serverUrl);
+      valid = valid && ok;
+      kinds[i].textContent = ok ? importKindText(rows[i]) : '';
+      kinds[i].classList.toggle('add', rows[i].kind === 'add');
+      if (!hints[i]) return;
+      hints[i].classList.toggle('bad', !ok);
+      hints[i].textContent = ok
+        ? '이 주소는 이 기기 자신을 뜻합니다. 다른 기기의 서버라면 그 기기의 주소로 바꾸세요.'
+        : '주소를 확인해 주세요.';
+      // 고치는 동안 창 높이가 출렁이지 않게 자리는 남겨 둔다
+      hints[i].style.visibility = ok && !isLoopbackUrl(server.serverUrl) ? 'hidden' : '';
+    });
+    apply.disabled = !valid;
+  };
+  render();
+
+  apply.onclick = () => {
+    let rows = [];
+    writeSettings((s) => {
+      const plan = planImport(serverList(s), incoming, makeId);
+      rows = plan.rows;
+      return importPatch(s, plan.servers);
+    }, (err) => {
+      if (err) {
+        showSaved(err);
+        return;
+      }
+      const count = (kind) => rows.filter((x) => x.kind === kind).length;
+      const parts = [];
+      if (count('add')) parts.push(`${count('add')}개 추가`);
+      if (count('update')) parts.push(`${count('update')}개 변경`);
+      showToast(parts.length > 0 ? `서버 ${parts.join(', ')} ✓` : '이미 모두 있는 서버입니다');
+    });
+    closeDialog(dialog);
+  };
+  dialog.showModal();
+  dialog.focus();
 }
 
 // ── 모델 목록 / 연결 테스트 ─────────────────────────────
@@ -643,11 +905,7 @@ function setupDisclosures() {
 function setupInfo() {
   const dialog = document.getElementById('infoDialog');
   let opener = null;
-  const close = () => {
-    if (!dialog.open || dialog.classList.contains('closing')) return;
-    dialog.classList.add('closing');
-    setTimeout(() => dialog.close(), isNarrow() ? 200 : 0);
-  };
+  const close = () => closeDialog(dialog);
   dialog.addEventListener('close', () => {
     dialog.classList.remove('closing');
     if (opener) opener.setAttribute('aria-expanded', 'false');
@@ -672,6 +930,13 @@ function setupInfo() {
       if (!isNarrow()) placeInfo(dialog, btn.getBoundingClientRect());
     });
   }
+}
+
+// 좁은 화면에서는 아래로 내려간 뒤에 닫는다
+function closeDialog(dialog) {
+  if (!dialog.open || dialog.classList.contains('closing')) return;
+  dialog.classList.add('closing');
+  setTimeout(() => dialog.close(), isNarrow() ? 200 : 0);
 }
 
 function isNarrow() {
@@ -766,9 +1031,13 @@ function showSection(name) {
 // ── 저장 알림 ───────────────────────────────────────────
 
 function showSaved(err, text) {
-  saveToast.textContent = err ? '저장 실패' : (text || '저장됨 ✓');
-  saveToast.classList.toggle('failed', !!err);
+  showToast(err ? '저장 실패' : (text || '저장됨 ✓'), !!err);
+}
+
+function showToast(text, failed) {
+  saveToast.textContent = text;
+  saveToast.classList.toggle('failed', !!failed);
   saveToast.classList.add('visible');
   if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => saveToast.classList.remove('visible'), 2000);
+  toastTimer = setTimeout(() => saveToast.classList.remove('visible'), failed ? 4000 : 2000);
 }

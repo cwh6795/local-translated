@@ -405,6 +405,85 @@ test('서버 목록: 삭제하면 남은 서버로 전환, 마지막 하나는 �
   assert.strictEqual(Object.keys(f.removeServerPatch(s, 'default')).length, 0);
 });
 
+const transfer = () => loadFrom(optionsSrc,
+  [...SERVER_FNS, 'normalizeServerUrl', 'exportServersText', 'parseServersText', 'isServerUrl', 'isLoopbackUrl', 'planImport', 'importPatch', 'importKindText'],
+  { URL: FakeURL });
+
+// JavaScriptCore에는 URL이 없다
+function FakeURL(url) {
+  const m = /^(\w+:)\/\/((\[[^\]]+\]|[^:/?#\s]+)(:\d+)?)([/?#]|$)/.exec(url);
+  if (!m) throw new Error('Invalid URL');
+  this.protocol = m[1];
+  this.host = m[2];
+  this.hostname = m[3];
+}
+
+test('서버 내보내기: 토큰은 고른 경우에만 담고, 다시 읽으면 같다', () => {
+  const f = transfer();
+  const list = [{ id: 'a', name: '집', serverUrl: 'http://h:1', apiToken: 'secret', model: 'm' }];
+  assert.ok(!f.exportServersText(list, false).includes('secret'));
+  const back = f.parseServersText(`보냄: ${f.exportServersText(list, true)} 끝`).servers;
+  assert.strictEqual(JSON.stringify(back), JSON.stringify([{ name: '집', serverUrl: 'http://h:1', apiToken: 'secret', model: 'm' }]));
+});
+
+test('서버 가져오기: 잘린 글·다른 글·잘못된 주소는 통째로 거절', () => {
+  const f = transfer();
+  const text = f.exportServersText([{ serverUrl: 'http://h:1' }, { serverUrl: 'http://i:1' }], false);
+  assert.ok(f.parseServersText(text.slice(0, -20)).error);
+  assert.ok(f.parseServersText('').error);
+  assert.ok(f.parseServersText('{"a":1}').error);
+  assert.ok(f.parseServersText(text.replace('"version": 1', '"version": 2')).error);
+  assert.ok(f.parseServersText(text.replace('http://i:1', '')).error);
+  assert.ok(f.parseServersText('{"app":"local-translate","version":1,"servers":[null]}').error);
+});
+
+test('planImport: 같은 주소는 바꾸고 없으면 추가, 빈 값으로 덮거나 지우지 않는다', () => {
+  const f = transfer();
+  const mine = [
+    { id: 'a', name: '집', serverUrl: 'http://h:1', apiToken: 'tok', model: 'old' },
+    { id: 'b', name: '내 것', serverUrl: 'http://only-here:1', apiToken: '', model: '' },
+  ];
+  const incoming = [
+    { name: '', serverUrl: 'http://h:1', apiToken: '', model: 'new' },
+    { name: '회사', serverUrl: 'http://w:1', apiToken: '', model: 'w' },
+  ];
+  const { servers, rows } = f.planImport(mine, incoming, (i) => `n${i}`);
+  assert.strictEqual(servers.length, 3);
+  assert.strictEqual(JSON.stringify(servers[0]), JSON.stringify({ ...mine[0], model: 'new' }));
+  assert.strictEqual(servers[2].id, 'n1');
+  assert.strictEqual(rows.map(f.importKindText).join(), '모델 바뀜,새로 추가');
+  assert.strictEqual(mine[0].model, 'old', '미리보기가 지금 설정을 건드리면 안 됨');
+  const again = f.planImport(servers, incoming, (i) => `m${i}`);
+  assert.strictEqual(again.rows.map((x) => x.kind).join(), 'same,same', '두 번 가져와도 늘지 않음');
+});
+
+test('planImport: 한 주소에 모델이 다른 서버 둘이면 이름으로 짝짓는다', () => {
+  const f = transfer();
+  const mine = [
+    { id: 'a', name: 'A', serverUrl: 'http://h:1', apiToken: '', model: 'ma' },
+    { id: 'b', name: 'B', serverUrl: 'http://h:1', apiToken: '', model: 'mb' },
+  ];
+  const { rows } = f.planImport(mine, [{ ...mine[1] }, { ...mine[0] }], String);
+  assert.strictEqual(rows.map((x) => x.kind).join(), 'same,same');
+});
+
+test('importPatch: 고른 서버는 그대로, 그 서버의 바뀐 모델은 최상위에도', () => {
+  const f = transfer();
+  const { servers } = f.planImport(f.serverList(LEGACY),
+    [{ name: '새', serverUrl: 'http://n:1', apiToken: '', model: 'n' },
+      { name: '', serverUrl: LEGACY.serverUrl, apiToken: '', model: '바뀐 모델' }], (i) => `n${i}`);
+  const patch = f.importPatch(LEGACY, servers);
+  assert.strictEqual(patch.activeServerId, 'default');
+  assert.strictEqual(patch.serverUrl, LEGACY.serverUrl);
+  assert.strictEqual(patch.model, '바뀐 모델');
+});
+
+test('isLoopbackUrl: 기기마다 뜻이 달라지는 주소만', () => {
+  const { isLoopbackUrl } = transfer();
+  for (const u of ['http://localhost:1', 'http://127.0.0.1:1', 'http://[::1]:1']) assert.ok(isLoopbackUrl(u), u);
+  for (const u of ['http://192.168.0.5:1', 'http://localhost.example.com']) assert.ok(!isLoopbackUrl(u), u);
+});
+
 test('normalizeServerUrl: 흔한 입력을 요청 가능한 주소로', () => {
   const { normalizeServerUrl } = loadFrom(optionsSrc, ['normalizeServerUrl']);
   assert.strictEqual(normalizeServerUrl(' 192.168.0.5:1234 '), 'http://192.168.0.5:1234');
