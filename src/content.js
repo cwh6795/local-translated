@@ -1256,23 +1256,40 @@ function retintTranslated() {
     .map(({ node }) => node));
 }
 
-// 효과를 넣으면 화면은 한 박자 뒤에 바뀐다 — 바뀐 뒤의 상태가 필요하면 done에서 읽을 것
-function toggleView(done) {
-  if (manualRunning || !hasTranslation()) { if (done) done(); return; }
+// 원문 ↔ 번역 화면을 바꾸는 유일한 길 — 효과·높이·스크롤·배경색이 모두 여기 있다.
+// showOriginal/showTranslation을 직접 부르면 그 길에서만 효과가 빠진다 (테스트가 막는다).
+// 효과를 넣으면 화면은 한 박자 뒤에 바뀐다 — 바뀐 뒤의 상태가 필요하면 done이나 afterSwitch에서 읽을 것
+let switching = null; // 바뀌길 기다리는 중 {original, done}
+
+function switchView(original, done) {
+  if (switching) switching.original = original; // 아직 안 바뀌었으면 갈 곳만 고친다
+  if (switching || showingOriginal === original) { afterSwitch(done || (() => {})); return; }
+  const going = { original, done: done ? [done] : [] };
+  switching = going;
   playSwitch(() => {
-    if (!manualRunning && hasTranslation()) { // 그사이 번역을 시작했을 수 있다
+    switching = null;
+    if (showingOriginal !== going.original && (showingOriginal || hasTranslation())) {
       changeSmoothly(unitUndoRecords.map((r) => r.unit), () => {
-        if (showingOriginal) showTranslation();
-        else showOriginal();
+        if (going.original) showOriginal();
+        else showTranslation();
       }, keepScrollPosition);
       retintTranslated();
-      if (!showingOriginal) {
-        if (!continueManual()) resumeAuto(); // 자동 번역을 껐더라도 번역을 다시 보면 켜진다
-      }
+      // 끊긴 번역을 잇거나, 껐던 자동 번역을 켠다. 수동 번역이 시작되면서 돌아온 것이면 그 번역이 다 맡는다
+      if (!showingOriginal && !manualRunning && !continueManual()) resumeAuto();
       renderPageButton();
     }
-    if (done) done();
+    going.done.forEach((run) => run());
   });
+}
+
+function afterSwitch(run) {
+  if (switching) switching.done.push(run);
+  else run();
+}
+
+function toggleView(done) {
+  if (manualRunning || !hasTranslation()) { if (done) done(); return; }
+  switchView(!(switching ? switching.original : showingOriginal), done);
 }
 
 // ── 문단 하나만 원문 보기 ────────────────────────────────
@@ -1698,6 +1715,7 @@ function onShortcutKey(event) {
   if (pressed === settings.shortcutTranslate) {
     if (isAutoBusy()) cancelAuto();
     else if (manualRunning || pageButtonPending !== null) cancelManual();
+    else if (showingOriginal && hasTranslation()) switchView(false); // 이미 번역이 있다. 남은 글이 있으면 이어진다
     else startManual();
   } else if (pressed === settings.shortcutToggle) {
     toggleView();
@@ -1869,7 +1887,7 @@ function onPageButtonTap(event) {
 function onContinueTap() {
   fadeOut(pageUi('lm-translate-notice'));
   if (manualRunning || pageButtonPending !== null) return; // 그사이 다른 방법으로 시작했다
-  if (showingOriginal) toggleView(); // 번역으로 돌아가면서 이어진다
+  if (showingOriginal) switchView(false); // 번역으로 돌아가면서 이어진다
   else continueManual();
 }
 
@@ -4380,7 +4398,7 @@ function canResumeAuto() {
 
 function resumeAuto() {
   if (!canResumeAuto()) return;
-  if (showingOriginal) { toggleView(); return; } // 번역으로 돌아가면서 켜진다
+  if (showingOriginal) { switchView(false); return; } // 번역으로 돌아가면서 켜진다
   startAuto();
   fadeOut(pageUi('lm-translate-notice'));
 }
@@ -4787,23 +4805,24 @@ function setupMessageHandler() {
         sendResponse({ ok: true });
         return false;
 
-      case 'extract-units': {
-        console.log('[LM Translate] extract-units requested');
-        withoutObserving(() => paragraphs.slice().forEach((p) => closeParagraph(p)));
-        const units = extractUnits();
-        if (message.fresh) { // 이미 번역한 글도 다시 보낸다. 화면은 새 번역이 올 때까지 그대로 둔다
-          for (const { unit, insertedNodes } of unitUndoRecords) {
-            if (!unit || !insertedNodes.some((n) => n.isConnected)) continue;
-            unitMap.set(unit.id, unit); // 자동 번역은 끝난 단위를 잊는다
-            units.push({ id: unit.id, text: unit.text, known: true });
+      case 'extract-units':
+        afterSwitch(() => {
+          console.log('[LM Translate] extract-units requested');
+          withoutObserving(() => paragraphs.slice().forEach((p) => closeParagraph(p)));
+          const units = extractUnits();
+          if (message.fresh) { // 이미 번역한 글도 다시 보낸다. 화면은 새 번역이 올 때까지 그대로 둔다
+            for (const { unit, insertedNodes } of unitUndoRecords) {
+              if (!unit || !insertedNodes.some((n) => n.isConnected)) continue;
+              unitMap.set(unit.id, unit); // 자동 번역은 끝난 단위를 잊는다
+              units.push({ id: unit.id, text: unit.text, known: true });
+            }
           }
-        }
-        startAuto(); // 번역하는 동안 나타나는 글도 끼워 넣는다 (설정이 켜져 있을 때만)
-        console.log(`[LM Translate] extracted ${units.length} units`);
-        const byId = new Map(units.map((u) => [u.id, u]));
-        sendResponse(inReadingOrder(Array.from(byId.keys())).map((id) => byId.get(id)));
-        return false;
-      }
+          startAuto(); // 번역하는 동안 나타나는 글도 끼워 넣는다 (설정이 켜져 있을 때만)
+          console.log(`[LM Translate] extracted ${units.length} units`);
+          const byId = new Map(units.map((u) => [u.id, u]));
+          sendResponse(inReadingOrder(Array.from(byId.keys())).map((id) => byId.get(id)));
+        });
+        return true;
 
       case 'saved-applied':
         showPageNotice(message.left > 0 ? `저장된 번역을 쓰고 ${message.left}개만 새로 번역했어요` : '저장된 번역을 적용했어요');
@@ -4886,8 +4905,8 @@ function setupMessageHandler() {
 
       case 'showProgress':
         stopAuto('restart'); // 수동 번역이 페이지 전체를 다룬다. 끝나면 auto-arm으로 다시 켜진다
-        if (showingOriginal) { showTranslation(); retintTranslated(); } // 원문을 보던 중이면 — 이미 번역한 글을 또 추출하지 않도록
         manualRunning = true;
+        switchView(false); // 원문을 보던 중이면 — 이미 번역한 글을 또 추출하지 않도록 (extract-units가 기다린다)
         unfinishedRoute = null;
         manualRoute = { key: pageKey(), historyLength: history.length };
         settlePageButton();

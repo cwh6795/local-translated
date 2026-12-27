@@ -274,10 +274,11 @@ test('원문 ↔ 번역: 번역하지 못한 노드는 건드리지 않는다', 
 
 // ── 단축키 ───────────────────────────────────────────────
 
-function pressKey(over, settings = { shortcutTranslate: 'Alt+KeyA', shortcutToggle: 'Alt+KeyZ' }, autoBusy = false, manualRunning = false) {
+function pressKey(over, settings = { shortcutTranslate: 'Alt+KeyA', shortcutToggle: 'Alt+KeyZ' }, autoBusy = false, manualRunning = false, showingOriginal = false) {
   const box = { sent: [], toggled: 0, prevented: false };
   const fns = load(['shortcutFromEvent', 'isTypingTarget', 'onShortcutKey', 'isChatHost'], {
     settings, CHAT_HOST_ID: 'lm-chat', manualRunning, pageButtonPending: null,
+    showingOriginal, hasTranslation: () => true, switchView: (original) => box.sent.push(original ? 'original' : 'translation'),
     cancelManual: () => box.sent.push('cancel'),
     toggleView: () => { box.toggled++; },
     startManual: () => box.sent.push('toggle-translate'),
@@ -296,6 +297,7 @@ test('단축키: 설정한 키만 받고, 받은 키는 페이지로 넘기지 �
   assert.strictEqual(pressKey({ code: 'KeyZ' }).toggled, 1);
   assert.strictEqual(pressKey({}, undefined, true).sent.join(), 'cancel-auto', '자동 번역 중이면 버튼과 똑같이 끈다');
   assert.strictEqual(pressKey({}, undefined, false, true).sent.join(), 'cancel', '번역 중이면 바로 취소');
+  assert.strictEqual(pressKey({}, undefined, false, false, true).sent.join(), 'translation', '원문을 보는 중이면 버튼과 똑같이 번역으로 돌아간다');
   assert.strictEqual(pressKey({ target: { id: 'lm-chat' } }).sent.length, 0, '질문을 쓰는 중에는 번역하지 않는다');
   const other = pressKey({ shiftKey: true });
   assert.ok(other.sent.length === 0 && !other.prevented, '조합이 다르면 무시');
@@ -882,7 +884,7 @@ test('자동 번역: 꺼도 번역을 다시 보면 켜지고, 기다리던 글�
     const env = { auto: { route: { key: '/a', historyLength: 1 }, queue: new Set(['q']), waiting: new Map([['el', ['w1', 'w2']]]), mutations: { disconnect() {} }, visibility: { disconnect() {} } },
       unitMap: new Map([['q', 1], ['w1', 1], ['w2', 1], ['done', 1]]), started: 0, settings: { autoTranslate: true }, ...over };
     const api = new Function('env', 'route', `
-      let auto = env.auto, autoStopReason = null, autoStopRoute = null, showingOriginal = false, manualRunning = false;
+      let switching = null, auto = env.auto, autoStopReason = null, autoStopRoute = null, showingOriginal = false, manualRunning = false;
       const continueManual = () => false;
       const playSwitch = (change) => change(), changeSmoothly = (units, change) => change(), unitUndoRecords = [];
       const { unitMap, settings } = env, AUTO_ACTIVITY_EVENTS = [], AUTO = { NAV_CLICK_MS: 2000 }, history = { length: 1 };
@@ -890,7 +892,7 @@ test('자동 번역: 꺼도 번역을 다시 보면 켜지고, 기다리던 글�
         reportAutoState = noop, retintTranslated = noop, scheduleAutoFlush = noop, fadeOut = noop, pageUi = noop, pageKey = () => route, hasTranslation = () => true;
       const showOriginal = () => { showingOriginal = true; }, showTranslation = () => { showingOriginal = false; }, keepScrollPosition = (fn) => fn();
       const startAuto = () => { env.started++; auto = {}; };
-      ${['stopAuto', 'isRouteChange', 'canResumeAuto', 'resumeAuto', 'toggleView'].map(extract).join('\n')}
+      ${['stopAuto', 'isRouteChange', 'canResumeAuto', 'resumeAuto', 'switchView', 'afterSwitch', 'toggleView'].map(extract).join('\n')}
       return { stopAuto, toggleView, resumeAuto };`)(env, route);
     return { env, ...api };
   };
@@ -1073,11 +1075,37 @@ test('번역 취소: background의 답을 기다리지 않고 바로 멈춘다',
   assert.strictEqual(did.join(), 'auto,bar,button,ping,번역이 취소되었습니다.,true');
 });
 
+test('원문 ↔ 번역: 어디서 바꾸든 switchView 하나를 거친다 (한 곳에서만 효과가 빠지지 않게)', () => {
+  const rest = src.replace(extract('switchView'), '').replace(/^function show(Original|Translation)\(\)/gm, '').replace(/^\s*\/\/.*$/gm, '');
+  assert.ok(!/\bshow(Original|Translation)\(\)/.test(rest));
+  const started = /case 'showProgress':[\s\S]*?return false;/.exec(src)[0];
+  assert.ok(started.indexOf('manualRunning = true') < started.indexOf('switchView(false)'), '번역으로 돌아가면서 또 시작하지 않게');
+  assert.ok(/case 'extract-units':\s*afterSwitch\(/.test(src), '바뀌기 전의 원문을 뽑지 않게');
+});
+
+test('원문 ↔ 번역: 화면이 바뀌기 전에 또 바꾸면 마지막에 고른 쪽만 남는다', () => {
+  const run = (steps) => new Function('steps', `
+    let switching = null, showingOriginal = false, manualRunning = false, pending = null;
+    const did = [], noop = () => {}, unitUndoRecords = [], retintTranslated = noop, renderPageButton = noop, keepScrollPosition = noop;
+    const playSwitch = (change) => { did.push('effect'); pending = change; }, changeSmoothly = (units, change) => change();
+    const showOriginal = () => { showingOriginal = true; did.push('original'); }, showTranslation = () => { showingOriginal = false; did.push('translation'); };
+    const continueManual = () => { did.push('continue'); return true; }, resumeAuto = noop, hasTranslation = () => true;
+    ${['switchView', 'afterSwitch', 'toggleView'].map(extract).join('\n')}
+    const frame = () => { const change = pending; pending = null; if (change) change(); };
+    steps({ toggleView, switchView, afterSwitch, frame, did, manual: () => { manualRunning = true; switchView(false); } });
+    return did.join();`)(steps);
+  assert.strictEqual(run((v) => { v.toggleView(); v.frame(); v.toggleView(); v.frame(); }), 'effect,original,effect,translation,continue');
+  assert.strictEqual(run((v) => { v.toggleView(); v.toggleView(); v.frame(); }), 'effect', '제자리');
+  assert.strictEqual(run((v) => { v.toggleView(); v.frame(); v.manual(); v.afterSwitch(() => v.did.push('extract')); v.frame(); }),
+    'effect,original,effect,translation,extract', '번역을 시작하면 돌아온 뒤에 글을 뽑고, 이어서 번역은 따로 시작하지 않는다');
+  assert.strictEqual(run((v) => { v.toggleView(); v.manual(); v.afterSwitch(() => v.did.push('extract')); v.frame(); }), 'effect,extract', '원문으로 가던 중에 번역 시작');
+});
+
 test('취소한 번역: 번역을 다시 볼 때 남은 글이 있으면 이어서 번역한다', () => {
   const run = (left, { unfinished = true, route = '/a', tapped } = {}) => {
     const env = { did: [], left, unitMap: new Map([['old', 1]]) };
     const { endManual, toggleView, onContinueTap } = new Function('env', `
-      let manualRunning = true, showingOriginal = false, unfinishedRoute = null, manualRoute = null, key = '/a';
+      let switching = null, manualRunning = true, showingOriginal = false, unfinishedRoute = null, manualRoute = null, key = '/a';
       const { unitMap } = env, AUTO = { NAV_CLICK_MS: 2000 }, history = { length: 1 }, noop = () => {};
       const stopAuto = noop, hideProgressBar = noop, settlePageButton = noop, stopSessionKeepalive = noop, renderPageButton = noop;
       const fadeOut = noop, pageUi = noop, pageButtonPending = null, retintTranslated = noop;
@@ -1086,7 +1114,7 @@ test('취소한 번역: 번역을 다시 볼 때 남은 글이 있으면 이어�
       const showOriginal = () => { showingOriginal = true; }, showTranslation = () => { showingOriginal = false; };
       const resumeAuto = () => env.did.push('auto'), startManual = () => env.did.push('start'), startAuto = () => env.did.push('arm');
       const extractUnits = () => { env.left.forEach((id) => unitMap.set(id, 1)); return env.left.map((id) => ({ id })); };
-      ${['endManual', 'isRouteChange', 'countLeftover', 'continueManual', 'onContinueTap', 'toggleView'].map(extract).join('\n')}
+      ${['endManual', 'isRouteChange', 'countLeftover', 'continueManual', 'onContinueTap', 'switchView', 'afterSwitch', 'toggleView'].map(extract).join('\n')}
       return { endManual: (...a) => { endManual(...a); key = ${JSON.stringify(route)}; if (key !== '/a') history.length++; }, toggleView, onContinueTap };`)(env);
     endManual(false, unfinished);
     if (tapped) {
