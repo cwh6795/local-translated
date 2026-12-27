@@ -379,14 +379,28 @@ svg {
   cursor: pointer;
 }
 
+/* 그냥 두면 iOS가 타원으로 그린다 */
 .row input[type="color"] {
+  -webkit-appearance: none;
+  appearance: none;
   flex-shrink: 0;
-  width: 44px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   background: none;
   border: 0;
+  border-radius: 8px;
+  overflow: hidden;
   cursor: pointer;
+}
+
+.row input[type="color"]::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.row input[type="color"]::-webkit-color-swatch {
+  border: 0;
+  border-radius: 8px;
 }
 
 #highlightSample {
