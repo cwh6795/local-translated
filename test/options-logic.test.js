@@ -457,6 +457,19 @@ test('planImport: 같은 주소는 바꾸고 없으면 추가, 빈 값으로 덮
   assert.strictEqual(again.rows.map((x) => x.kind).join(), 'same,same', '두 번 가져와도 늘지 않음');
 });
 
+test('planImport: 고르지 않은 서버는 추가도 변경도 하지 않고, 짝은 그대로다', () => {
+  const f = transfer();
+  const mine = [{ id: 'a', name: 'A', serverUrl: 'http://h:1', apiToken: '', model: 'old' }];
+  const incoming = [
+    { name: 'A', serverUrl: 'http://h:1', apiToken: '', model: 'new' },
+    { name: 'B', serverUrl: 'http://h:1', apiToken: '', model: 'b' },
+    { name: 'C', serverUrl: 'http://c:1', apiToken: '', model: 'c' },
+  ];
+  const { servers, rows } = f.planImport(mine, incoming, (i) => `n${i}`, (i) => i === 1);
+  assert.strictEqual(rows.map((x) => x.kind).join(), 'update,add,add', '화면에 보여준 것과 같음');
+  assert.strictEqual(servers.map((x) => `${x.name}:${x.model}`).join(), 'A:old,B:b');
+});
+
 test('planImport: 한 주소에 모델이 다른 서버 둘이면 이름으로 짝짓는다', () => {
   const f = transfer();
   const mine = [

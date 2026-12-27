@@ -431,7 +431,6 @@ function renderServers() {
   const name = document.getElementById('serverName');
   if (name !== document.activeElement) name.value = active.name || '';
   document.getElementById('exportCount').textContent = `등록한 서버 ${list.length}개`;
-  document.getElementById('exportTokenRow').hidden = !list.some((x) => x.apiToken);
 }
 
 function appendOption(select, value, label) {
@@ -543,8 +542,9 @@ function isLoopbackUrl(url) {
 }
 
 // 주소가 같으면 바꾸고 없으면 추가한다. 비어 있는 값(빠진 토큰 등)으로는 덮지 않는다.
-// 한 주소에 모델만 다른 서버를 여럿 등록할 수 있어, 이름까지 같은 것을 먼저 짝짓는다
-function planImport(existing, incoming, makeId) {
+// 한 주소에 모델만 다른 서버를 여럿 등록할 수 있어, 이름까지 같은 것을 먼저 짝짓는다.
+// 고르지 않은 것도 짝은 지어 둔다 — 빼고 짝지으면 화면에 보여준 것과 결과가 달라진다
+function planImport(existing, incoming, makeId, isPicked = () => true) {
   const servers = existing.map((x) => ({ ...x }));
   const taken = new Set();
   const match = incoming.map(() => null);
@@ -560,11 +560,11 @@ function planImport(existing, incoming, makeId) {
 
   const rows = incoming.map((x, i) => {
     if (!match[i]) {
-      servers.push({ id: makeId(i), ...x });
+      if (isPicked(i)) servers.push({ id: makeId(i), ...x });
       return { kind: 'add', changed: [] };
     }
     const changed = ['name', 'model', 'apiToken'].filter((key) => x[key] && x[key] !== match[i][key]);
-    for (const key of changed) match[i][key] = x[key];
+    if (isPicked(i)) for (const key of changed) match[i][key] = x[key];
     return { kind: changed.length > 0 ? 'update' : 'same', changed };
   });
   return { servers, rows };
@@ -578,22 +578,14 @@ function importPatch(s, servers) {
 
 function importKindText(row) {
   if (row.kind === 'add') return '새로 추가';
-  if (row.kind === 'same') return '그대로';
+  if (row.kind === 'same') return '이미 있음';
   const names = { name: '이름', model: '모델', apiToken: '토큰' };
   return `${row.changed.map((key) => names[key]).join('·')} 바뀜`;
 }
 
 function setupServerTransfer() {
   const $id = (id) => document.getElementById(id);
-  const exported = () => exportServersText(serverList(current), $id('exportToken').checked);
-
-  $id('exportCopy').addEventListener('click', () => {
-    navigator.clipboard.writeText(exported()).then(
-      () => showToast('복사했습니다. 다른 기기에서 붙여넣으세요 ✓'),
-      () => showToast('복사하지 못했습니다', true),
-    );
-  });
-  $id('exportFile').addEventListener('click', () => saveTextFile('local-translate-servers.json', exported()));
+  $id('exportPick').addEventListener('click', openExportDialog);
 
   const receive = (text) => {
     const result = parseServersText(text);
@@ -637,13 +629,15 @@ function setupServerTransfer() {
     receive(text);
   });
 
-  const dialog = $id('importDialog');
-  dialog.addEventListener('close', () => dialog.classList.remove('closing'));
-  dialog.addEventListener('cancel', (e) => { e.preventDefault(); closeDialog(dialog); });
-  $id('importCancel').addEventListener('click', () => closeDialog(dialog));
-  // 주소를 고치다 바로 누르면 iOS가 키보드를 내리며 창을 옮겨 누른 것이 사라진다 → 포커스를 그대로 둔다
-  dialog.querySelector('.import-actions').addEventListener('mousedown', (e) => e.preventDefault());
-  window.addEventListener('hashchange', () => closeDialog(dialog));
+  for (const dialog of document.querySelectorAll('.transfer-dialog')) {
+    const close = () => closeDialog(dialog);
+    dialog.addEventListener('close', () => dialog.classList.remove('closing'));
+    dialog.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+    dialog.querySelector('.cancel').addEventListener('click', close);
+    // 주소를 고치다 바로 누르면 iOS가 키보드를 내리며 창을 옮겨 누른 것이 사라진다 → 포커스를 그대로 둔다
+    dialog.querySelector('.transfer-actions').addEventListener('mousedown', (e) => e.preventDefault());
+    window.addEventListener('hashchange', close);
+  }
 }
 
 // 터치 기기는 공유 창(파일에 저장·AirDrop), 나머지는 내려받기
@@ -662,86 +656,190 @@ function saveTextFile(name, text) {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
+function makeEl(tag, className, text) {
+  const el = document.createElement(tag);
+  el.className = className;
+  el.textContent = text || '';
+  return el;
+}
+
+// 서버 한 줄. onPick이 없으면 고를 수 없는 줄이다. 처음에는 고른 상태
+function transferRow(server, kindText, onPick) {
+  const li = document.createElement('li');
+  const row = makeEl(onPick ? 'label' : 'div', 'transfer-row');
+  const name = makeEl('span', 'name', server.name || formatServerHost(server.serverUrl));
+  if (server.name) name.append(makeEl('span', 'desc', formatServerHost(server.serverUrl)));
+  const kind = makeEl('span', 'transfer-kind', kindText);
+  const pick = makeEl('input', 'pick');
+  if (onPick) {
+    pick.type = 'checkbox';
+    pick.checked = true;
+    pick.addEventListener('change', () => {
+      li.classList.toggle('off', !pick.checked);
+      onPick();
+    });
+    row.append(pick);
+    onQuickTap(row, () => pick.click());
+  }
+  row.append(name, kind);
+  li.append(row);
+  return { li, pick, name, kind };
+}
+
+// 여러 줄을 빨리 이어 누르면 iOS가 두 번 톡 치기로 보고 마지막 것만 click으로 보낸다
+// (touch-action으로는 안 막힘) → 터치는 직접 처리한다. 밀어서 스크롤한 것은 누른 것이 아니다
+function onQuickTap(el, onTap) {
+  let start = null;
+  el.addEventListener('touchstart', (e) => {
+    start = e.touches.length === 1 ? e.touches[0] : null;
+  }, { passive: true });
+  el.addEventListener('touchend', (e) => {
+    const end = e.changedTouches[0];
+    if (!start || !e.cancelable || Math.hypot(end.clientX - start.clientX, end.clientY - start.clientY) > 10) return;
+    e.preventDefault();
+    onTap();
+  });
+}
+
+function openExportDialog() {
+  const $id = (id) => document.getElementById(id);
+  const servers = serverList(current);
+  const rows = servers.map((server) => transferRow(server, '', () => render()));
+  const picked = () => servers.filter((_, i) => rows[i].pick.checked);
+  const render = () => {
+    const list = picked();
+    // 숨기면 창이 줄어 줄이 밀리고 이어서 누른 것이 엉뚱한 서버에 닿는다 → 흐리게만 한다
+    const hasToken = list.some((x) => x.apiToken);
+    $id('exportToken').disabled = !hasToken;
+    $id('exportTokenRow').classList.toggle('off', !hasToken);
+    $id('exportFile').disabled = list.length === 0;
+    $id('exportCopy').disabled = list.length === 0;
+    $id('exportCopy').textContent = list.length > 0 ? `${list.length}개 복사` : '복사';
+  };
+  $id('exportList').replaceChildren(...rows.map((x) => x.li));
+  $id('exportToken').checked = false;
+  $id('exportTokenRow').hidden = !servers.some((x) => x.apiToken);
+  render();
+
+  const dialog = $id('exportDialog');
+  const text = () => exportServersText(picked(), $id('exportToken').checked);
+  $id('exportCopy').onclick = () => {
+    navigator.clipboard.writeText(text()).then(
+      () => showToast('복사했습니다. 다른 기기에서 붙여넣으세요 ✓'),
+      () => showToast('복사하지 못했습니다', true),
+    );
+    closeDialog(dialog);
+  };
+  $id('exportFile').onclick = () => {
+    saveTextFile('local-translate-servers.json', text());
+    closeDialog(dialog);
+  };
+  dialog.showModal();
+  dialog.focus();
+}
+
 function openImportDialog(incoming) {
-  const dialog = document.getElementById('importDialog');
-  const list = document.getElementById('importList');
+  const $id = (id) => document.getElementById(id);
   const stamp = Date.now().toString(36);
   const makeId = (i) => `s${stamp}-${i}`;
-  document.getElementById('importTitle').textContent = `서버 ${incoming.length}개를 찾았습니다`;
-
-  const make = (tag, className, text) => {
-    const el = document.createElement(tag);
-    el.className = className;
-    el.textContent = text || '';
-    return el;
-  };
-  const first = planImport(serverList(current), incoming, makeId).rows;
-  const kinds = [];
+  const plan = () => planImport(serverList(current), incoming, makeId).rows;
+  const first = plan();
+  const isSame = (i) => first[i].kind === 'same';
   const hints = [];
-  list.replaceChildren(...incoming.map((server, i) => {
-    const li = document.createElement('li');
-    const head = make('div', 'import-head');
-    kinds[i] = make('span', 'import-kind');
-    head.append(make('div', 'name', server.name || formatServerHost(server.serverUrl)), kinds[i]);
-    li.append(head);
-    if (!isLoopbackUrl(server.serverUrl) || first[i].kind === 'same') {
-      if (server.name) li.append(make('p', 'desc', formatServerHost(server.serverUrl)));
-      return li;
+  const rows = incoming.map((server, i) => {
+    const row = transferRow(server, importKindText(first[i]), isSame(i) ? null : () => render());
+    if (!isSame(i) && isLoopbackUrl(server.serverUrl)) {
+      hints[i] = addAddressFix(row, server, () => render());
     }
-    const input = make('input', 'import-list-address');
-    Object.assign(input, { type: 'text', inputMode: 'url', value: server.serverUrl, spellcheck: false, autocapitalize: 'off' });
-    input.setAttribute('aria-label', '서버 주소');
-    hints[i] = make('p', 'desc');
-    input.addEventListener('input', () => {
-      server.serverUrl = normalizeServerUrl(input.value);
-      render();
-    });
-    li.append(input, hints[i]);
-    return li;
-  }));
+    return row;
+  });
+  const isPicked = (i) => rows[i].pick.checked;
 
-  const apply = document.getElementById('importApply');
+  const items = (same) => rows.filter((_, i) => isSame(i) === same).map((x) => x.li);
+  const allSame = items(false).length === 0;
+  $id('importList').replaceChildren(...items(false));
+  $id('importList').hidden = allSame;
+  $id('importSame').replaceChildren(...items(true));
+  $id('importSame').hidden = items(true).length === 0;
+  $id('importTitle').textContent = allSame ? '모두 이미 있는 서버입니다' : '가져올 서버';
+  $id('importCancel').textContent = allSame ? '닫기' : '취소';
+
+  const apply = $id('importApply');
+  apply.hidden = allSame;
   const render = () => {
-    const rows = planImport(serverList(current), incoming, makeId).rows;
+    const now = plan();
+    let count = 0;
     let valid = true;
     incoming.forEach((server, i) => {
+      if (isSame(i)) return;
       const ok = isServerUrl(server.serverUrl);
+      rows[i].kind.textContent = ok ? importKindText(now[i]) : '';
+      if (hints[i]) {
+        hints[i].classList.toggle('bad', !ok);
+        hints[i].textContent = ok ? '다른 기기의 서버라면 그 기기의 주소로 바꾸세요.' : '주소를 확인해 주세요.';
+        // 고치는 동안 창 높이가 출렁이지 않게 자리는 남겨 둔다
+        hints[i].style.visibility = ok && !isLoopbackUrl(server.serverUrl) ? 'hidden' : '';
+      }
+      if (!isPicked(i)) return;
       valid = valid && ok;
-      kinds[i].textContent = ok ? importKindText(rows[i]) : '';
-      kinds[i].classList.toggle('add', rows[i].kind === 'add');
-      if (!hints[i]) return;
-      hints[i].classList.toggle('bad', !ok);
-      hints[i].textContent = ok
-        ? '이 주소는 이 기기 자신을 뜻합니다. 다른 기기의 서버라면 그 기기의 주소로 바꾸세요.'
-        : '주소를 확인해 주세요.';
-      // 고치는 동안 창 높이가 출렁이지 않게 자리는 남겨 둔다
-      hints[i].style.visibility = ok && !isLoopbackUrl(server.serverUrl) ? 'hidden' : '';
+      if (now[i].kind !== 'same') count++;
     });
-    apply.disabled = !valid;
+    apply.disabled = !valid || count === 0;
+    apply.textContent = count > 0 ? `${count}개 가져오기` : '가져오기';
   };
   render();
 
   apply.onclick = () => {
-    let rows = [];
+    let done = [];
     writeSettings((s) => {
-      const plan = planImport(serverList(s), incoming, makeId);
-      rows = plan.rows;
-      return importPatch(s, plan.servers);
+      const result = planImport(serverList(s), incoming, makeId, isPicked);
+      done = result.rows.filter((_, i) => isPicked(i));
+      return importPatch(s, result.servers);
     }, (err) => {
       if (err) {
         showSaved(err);
         return;
       }
-      const count = (kind) => rows.filter((x) => x.kind === kind).length;
+      const count = (kind) => done.filter((x) => x.kind === kind).length;
       const parts = [];
       if (count('add')) parts.push(`${count('add')}개 추가`);
       if (count('update')) parts.push(`${count('update')}개 변경`);
       showToast(parts.length > 0 ? `서버 ${parts.join(', ')} ✓` : '이미 모두 있는 서버입니다');
     });
-    closeDialog(dialog);
+    closeDialog($id('importDialog'));
   };
-  dialog.showModal();
-  dialog.focus();
+  $id('importDialog').showModal();
+  $id('importDialog').focus();
+}
+
+// localhost는 기기마다 뜻이 다르다 → 알리고, 원하면 그 자리에서 고친다. 입력칸 아래의 안내를 돌려준다
+function addAddressFix(row, server, onChange) {
+  const box = makeEl('div', 'transfer-fix');
+  const warn = makeEl('p', 'desc', '이 기기에서는 연결되지 않을 수 있습니다 · ');
+  const open = makeEl('button', '', '주소 고치기');
+  open.type = 'button';
+  warn.append(open);
+  const input = makeEl('input', 'transfer-address');
+  Object.assign(input, { type: 'text', inputMode: 'url', value: server.serverUrl, spellcheck: false, autocapitalize: 'off', hidden: true });
+  input.setAttribute('aria-label', '서버 주소');
+  const hint = makeEl('p', 'desc');
+  hint.hidden = true;
+  open.addEventListener('click', () => {
+    warn.hidden = true;
+    input.hidden = false;
+    hint.hidden = false;
+    const address = row.name.querySelector('.desc');
+    if (address) address.hidden = true; // 입력칸과 같은 내용
+    if (!row.pick.checked) row.pick.click(); // 고치려는 서버면 가져오려는 것이다
+    input.focus();
+  });
+  input.addEventListener('input', () => {
+    server.serverUrl = normalizeServerUrl(input.value);
+    onChange();
+  });
+  box.append(warn, input, hint);
+  row.li.append(box);
+  return hint;
 }
 
 // ── 모델 목록 / 연결 테스트 ─────────────────────────────

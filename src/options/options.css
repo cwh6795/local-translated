@@ -297,8 +297,8 @@ svg {
   font-size: 0.9em;
 }
 
-/* 서버 가져오기 확인 창 — 넓은 화면에서는 가운데 */
-.import-dialog {
+/* 서버를 골라 내보내고 가져오는 창 — 넓은 화면에서는 가운데 */
+.transfer-dialog {
   width: 400px;
   max-width: calc(100% - 20px);
   max-height: calc(100dvh - 40px);
@@ -308,39 +308,86 @@ svg {
   overflow-y: auto;
 }
 
-.import-dialog::backdrop {
+.transfer-dialog::backdrop {
   background: rgba(0, 0, 0, 0.3);
 }
 
-.import-dialog header {
+.transfer-dialog header {
   display: flex;
   align-items: center;
   justify-content: center;
   height: 52px;
 }
 
-.import-dialog h2 {
+.transfer-dialog h2 {
   font-size: 16px;
   font-weight: 600;
 }
 
-.import-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.transfer-dialog .group + .group {
+  margin-top: 14px;
 }
 
-.import-kind {
+.transfer-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+label.transfer-row {
+  cursor: pointer;
+}
+
+div > .transfer-row {
+  padding: 10px 0;
+}
+
+.transfer-row .desc {
+  display: block;
+}
+
+.transfer-kind {
   flex-shrink: 0;
   font-size: 13px;
   color: var(--dim);
 }
 
-.import-kind.add {
-  color: var(--accent);
+.pick {
+  -webkit-appearance: none;
+  appearance: none;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border: 1.5px solid var(--track);
+  border-radius: 50%;
+  cursor: pointer;
 }
 
-.import-list-address {
+.pick:checked {
+  border: 0;
+  background: var(--action) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 12.5l3.4 3.4L17 9'/%3E%3C/svg%3E") center / 24px;
+}
+
+.transfer-dialog .off .switch,
+.transfer-dialog .off .name,
+.transfer-dialog .off .transfer-kind,
+.transfer-dialog .off .transfer-fix {
+  opacity: 0.45;
+}
+
+/* 이름과 같은 자리에서 시작한다 (동그라미 24 + 간격 12) */
+.transfer-fix {
+  padding-left: 36px;
+}
+
+.transfer-fix button {
+  padding: 6px 0;
+  color: var(--accent);
+  background: none;
+  border: 0;
+}
+
+.transfer-address {
   display: block;
   width: 100%;
   height: 36px;
@@ -352,11 +399,11 @@ svg {
   border-radius: 8px;
 }
 
-.import-dialog .desc.bad {
+.transfer-dialog .desc.bad {
   color: var(--bad);
 }
 
-.import-actions {
+.transfer-actions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
@@ -877,14 +924,19 @@ svg {
     padding: 0 16px;
   }
 
-  .import-dialog {
+  .transfer-dialog {
     max-width: none;
   }
 
-  .import-actions .btn-minor {
+  .transfer-actions .btn-minor {
     flex: 1;
+    padding: 0 6px;
     min-height: 46px;
     font-size: 16px;
+  }
+
+  .transfer-actions .primary {
+    flex: 1.5;
   }
 
   .info-dialog li {
