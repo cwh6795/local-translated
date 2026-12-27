@@ -856,7 +856,7 @@ function extractFallbackNodes(unitId) {
       if (!text) return;
       const id = `trans_${translationId}_${Math.random().toString(36).slice(2, 8)}`;
       segs.push({ id, text });
-      originalMap.set(id, { node, originalText: text, originalFull: node.textContent });
+      originalMap.set(id, { node, unit, originalText: text, originalFull: node.textContent });
       return;
     }
     if (node.nodeType !== 1) return;
@@ -1582,6 +1582,58 @@ function changeSmoothly(units, change, hold = (run) => run()) {
       heightAnimations.set(el, el.animate([frame(before[i]), frame(after[i])], { duration: SWITCH_MS, easing: 'ease' }));
     });
   });
+}
+
+// 번역을 화면에 넣을 때 — 읽던 곳을 붙잡고, 높이를 서서히 바꾸고, 우리가 바꾼 것을 사이트의 새 글로 보지 않게 한다
+function changeUnits(units, change) {
+  // 화면 위쪽 글의 길이가 바뀌어도 읽던 곳이 밀리지 않게 한다. 스크롤하는 중에 위치를 고치면 스크롤이 끊긴다
+  const above = units.some((unit) => {
+    const box = unitBox(unit);
+    return box && box.bottom <= 0;
+  });
+  const hold = above && Date.now() - lastUserScrollAt > 200 ? keepScrollPosition : (run) => run();
+  changeSmoothly(showingOriginal ? [] : units, () => withoutObserving(change), hold);
+}
+
+// 받은 번역을 화면에 넣는 유일한 길 — 모델이 준 것도, 저장해 둔 것도. items = [{ id, unit, translated, plain }]
+// injectUnit을 직접 부르면 그 길에서만 효과가 빠진다 (테스트가 막는다)
+function applyTranslations(items) {
+  let statuses = [];
+  changeUnits(items.map(({ unit }) => unit).filter(Boolean), () => {
+    statuses = items.map(({ id, unit, translated, plain }) => {
+      if (!unit) return { id, status: 'gone' };
+      // 자동 번역: 요청을 보낸 뒤 사이트가 내용을 바꿨으면 낡은 번역으로 덮지 않는다
+      if (auto && !unit.record && unit.raw !== undefined && unitRawText(unit) !== unit.raw) {
+        discardStaleUnit(id, unit);
+        return { id, status: 'gone' };
+      }
+      const status = unit.record && !plain ? replaceUnit(unit, translated) : injectUnit(unit, translated, !!plain);
+      if (status === 'ok') {
+        if (!plain) rememberTranslation(unit.text, translated);
+        // 원문을 보는 중에 도착한 자동 번역 — 적용해 두되 화면은 원문으로 유지
+        const record = unitUndoRecords[unitUndoRecords.length - 1];
+        if (showingOriginal) hideUnitRecord(record);
+        else { fadeInUnit(record); tintTranslated(record.texts); }
+      }
+      return { id, status };
+    });
+  });
+  return statuses;
+}
+
+// 서식 복구를 거친 글 (노드별 폴백)
+function applyNodeTranslations(translations) {
+  const units = new Set();
+  for (const { id } of translations) {
+    const { unit, node } = originalMap.get(id) || {};
+    if (unit && node.isConnected) units.add(unit);
+  }
+  changeUnits(Array.from(units), () => {
+    injectTranslations(translations);
+    if (showingOriginal) hideNodeTranslations();
+    else for (const { nodes } of units) if (nodes[0].parentNode) fadeInUnit({ parent: nodes[0].parentNode, insertedNodes: nodes });
+  });
+  retintTranslated();
 }
 
 function smoothBlocks(units) {
@@ -4227,6 +4279,7 @@ let autoStopRoute = null;   // 꺼질 때의 주소 — 다른 페이지로 간 
 const translationCache = new Map(); // 원문(마커 포함) → 번역. 같은 글이 다시 그려지면 LLM 없이 적용
 
 function rememberTranslation(text, translated) {
+  if (translationCache.get(text) === translated) return;
   if (translationCache.size >= AUTO.CACHE_SIZE) {
     translationCache.delete(translationCache.keys().next().value); // 가장 오래된 것
   }
@@ -4598,6 +4651,7 @@ function flushAuto() {
   if (isAutoPaused(document.hidden, now - auto.lastActivityAt)) return; // 돌아오면 이벤트가 다시 부른다
 
   const candidates = [];
+  const known = []; // 앞서 번역한 글이 다시 그려진 것
   let settleIn = Infinity; // 가장 먼저 잠잠해질 글까지 남은 시간
   for (const id of Array.from(auto.queue)) {
     const unit = unitMap.get(id);
@@ -4619,9 +4673,7 @@ function flushAuto() {
     const cached = translationCache.get(unit.text);
     if (cached !== undefined) {
       auto.queue.delete(id);
-      withoutObserving(() => { if (injectUnit(unit, cached, false) === 'ok') tintTranslated(unit.record.texts); });
-      unitMap.delete(id);
-      if (!auto) return; // 밀린 변화를 처리하다 페이지 이동이 드러남
+      known.push({ id, unit, translated: cached });
       continue;
     }
     if (auto.churned.has(unit.spot) && (auto.spotCount.get(unit.spot) || 0) >= AUTO.MAX_PER_SPOT) {
@@ -4637,6 +4689,12 @@ function flushAuto() {
       continue;
     }
     candidates.push({ id, length: unit.text.length, distance });
+  }
+
+  if (known.length > 0) {
+    applyTranslations(known);
+    known.forEach(({ id }) => unitMap.delete(id));
+    if (!auto) return; // 밀린 변화를 처리하다 페이지 이동이 드러남
   }
 
   const ids = pickAutoBatch(candidates, AUTO.MAX_UNITS, AUTO.MAX_CHARS);
@@ -4838,31 +4896,8 @@ function setupMessageHandler() {
         return false;
 
       case 'inject-units': {
-        // 화면 위쪽 글의 길이가 바뀌어도 읽던 곳이 밀리지 않게 한다. 스크롤하는 중에 위치를 고치면 스크롤이 끊긴다
-        const above = message.results.some(({ id }) => {
-          const box = unitMap.has(id) && unitBox(unitMap.get(id));
-          return box && box.bottom <= 0;
-        });
-        const hold = above && Date.now() - lastUserScrollAt > 200 ? keepScrollPosition : (change) => change();
-        let statuses;
-        changeSmoothly(showingOriginal ? [] : message.results.map(({ id }) => unitMap.get(id)).filter(Boolean), () => { statuses = withoutObserving(() => message.results.map(({ id, translated, plain }) => {
-          const unit = unitMap.get(id);
-          if (!unit) return { id, status: 'gone' };
-          // 자동 번역: 요청을 보낸 뒤 사이트가 내용을 바꿨으면 낡은 번역으로 덮지 않는다
-          if (auto && !unit.record && unit.raw !== undefined && unitRawText(unit) !== unit.raw) {
-            discardStaleUnit(id, unit);
-            return { id, status: 'gone' };
-          }
-          const status = unit.record && !plain ? replaceUnit(unit, translated) : injectUnit(unit, translated, !!plain);
-          if (status === 'ok' && !plain) rememberTranslation(unit.text, translated);
-          // 원문을 보는 중에 도착한 자동 번역 — 적용해 두되 화면은 원문으로 유지
-          if (status === 'ok') {
-            const record = unitUndoRecords[unitUndoRecords.length - 1];
-            if (showingOriginal) hideUnitRecord(record);
-            else { fadeInUnit(record); tintTranslated(record.texts); }
-          }
-          return { id, status };
-        })); }, hold);
+        const items = message.results.map(({ id, translated, plain }) => ({ id, unit: unitMap.get(id), translated, plain }));
+        const statuses = applyTranslations(items);
         if (auto && auto.inFlight) {
           message.results.forEach(({ id }) => auto.inFlight.done.add(id));
           if (progressState.visible) renderAutoProgress();
@@ -4893,12 +4928,7 @@ function setupMessageHandler() {
       case 'inject-translations':
         // background가 번역 결과를 보냄 → DOM에 주입
         console.log(`[LM Translate] inject-translations: ${message.translations.length} translations`);
-        withoutObserving(() => {
-          injectTranslations(message.translations);
-          if (showingOriginal) hideNodeTranslations();
-        });
-        retintTranslated();
-        hideProgressBar();
+        applyNodeTranslations(message.translations);
         sendResponse({ ok: true });
         return false;
 

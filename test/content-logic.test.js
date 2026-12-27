@@ -856,21 +856,41 @@ test('자동 번역: 숨어 있던 글이 보이면 다시 훑는다', () => {
   assert.ok(env.auto.hidden.size === 1 && env.auto.hidden.has(still));
 });
 
-test('자동 번역: 사이트가 다시 그린 글을 캐시로 번역할 때도 배경을 칠한다', () => {
-  const run = (status) => {
-    const tinted = [], unit = { text: 'Hello', raw: 'Hello', spot: {}, nodes: [{ isConnected: true }] };
-    const { flushAuto } = load(['flushAuto'], {
-      auto: { queue: new Set(['u']), touchedAt: new Map(), pendingSince: new Map(), lastActivityAt: 0 },
-      AUTO: { SETTLE_MS: 0, SETTLE_MAX_MS: 0 }, unitMap: new Map([['u', unit]]), showingOriginal: false, manualRunning: false,
-      document: {}, isAutoPaused: () => false, unitRawText: () => 'Hello', lastTouchedAt: () => 0,
-      translationCache: new Map([['Hello', '안녕']]), withoutObserving: (fn) => fn(), pickAutoBatch: () => [],
-      injectUnit: (u) => { if (status === 'ok') u.record = { texts: ['안녕'] }; return status; }, tintTranslated: (texts) => tinted.push(...texts),
+test('번역을 화면에 넣는 길은 applyTranslations 하나다 (한 곳에서만 효과가 빠지지 않게)', () => {
+  const rest = ['applyTranslations', 'finishParagraph', 'replaceUnit', 'injectUnit', 'applyNodeTranslations', 'injectTranslations'].reduce((s, name) => s.replace(extract(name), ''), src).replace(/^\s*\/\/.*$/gm, '');
+  assert.ok(!/\b(injectUnit|replaceUnit|injectTranslations)\(/.test(rest));
+});
+
+test('번역을 화면에 넣기: 위쪽 글이 바뀔 때만 읽던 곳을 붙잡고, 효과와 배경을 함께 넣는다', () => {
+  const run = ({ bottom = 100, scrolledAt = 0, showingOriginal = false, status = 'ok' } = {}) => {
+    const did = [], unitUndoRecords = [], units = [];
+    const { applyTranslations } = load(['applyTranslations', 'changeUnits'], {
+      auto: null, showingOriginal, unitUndoRecords, lastUserScrollAt: scrolledAt, unitBox: () => ({ bottom }), withoutObserving: (fn) => fn(),
+      keepScrollPosition: (fn) => { did.push('hold'); fn(); }, changeSmoothly: (list, fn, hold) => { units.push(...list); hold(fn); },
+      injectUnit: () => { if (status === 'ok') unitUndoRecords.push({ texts: [] }); return status; }, replaceUnit: () => 'replaced',
+      rememberTranslation: () => did.push('remember'), hideUnitRecord: () => did.push('hide'), fadeInUnit: () => did.push('fade'), tintTranslated: () => did.push('tint'),
     });
-    flushAuto();
-    return tinted.join();
+    const result = applyTranslations([{ id: 'a', unit: { text: 'x' }, translated: '가' }, { id: 'b', translated: '나' }]);
+    return `${did.join()}|${result.map((r) => r.status).join()}|${units.length}`;
   };
-  assert.strictEqual(run('ok'), '안녕');
-  assert.strictEqual(run('gone'), '');
+  assert.strictEqual(run(), 'remember,fade,tint|ok,gone|1');
+  assert.strictEqual(run({ bottom: -5 }), 'hold,remember,fade,tint|ok,gone|1');
+  assert.strictEqual(run({ bottom: -5, scrolledAt: Date.now() }), 'remember,fade,tint|ok,gone|1', '스크롤하는 중');
+  assert.strictEqual(run({ showingOriginal: true }), 'remember,hide|ok,gone|0');
+  assert.strictEqual(run({ status: 'invalid' }), '|invalid,gone|1');
+});
+
+test('자동 번역: 사이트가 다시 그린 글은 모델 없이 같은 길로 넣는다', () => {
+  const applied = [], unitMap = new Map([['u', { text: 'Hello', raw: 'Hello', spot: {}, nodes: [{ isConnected: true }] }]]);
+  const { flushAuto } = load(['flushAuto'], {
+    auto: { queue: new Set(['u']), touchedAt: new Map(), pendingSince: new Map(), lastActivityAt: 0 },
+    AUTO: { SETTLE_MS: 0, SETTLE_MAX_MS: 0 }, unitMap, showingOriginal: false, manualRunning: false,
+    document: {}, isAutoPaused: () => false, unitRawText: () => 'Hello', lastTouchedAt: () => 0,
+    translationCache: new Map([['Hello', '안녕']]), pickAutoBatch: () => [], applyTranslations: (items) => applied.push(...items),
+  });
+  flushAuto();
+  assert.strictEqual(applied.map((i) => i.translated).join(), '안녕');
+  assert.strictEqual(unitMap.size, 0);
 });
 
 test('자동 번역: 원문을 보는 동안은 쉰다', () => {
