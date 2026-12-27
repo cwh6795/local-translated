@@ -31,30 +31,7 @@ const INLINE_TAGS = new Set([
 
 // ── 상태 ─────────────────────────────────────────────────
 
-// content script가 실제로 소비하는 설정은 maxSegmentChars(getMaxSegmentChars),
-// highlightTranslated(tintTranslated), switchEffect(playSwitch), smoothHeight(changeSmoothly), progressStyle(ensureProgressIndicator), autoTranslate(startAuto), shortcut*(onShortcutKey),
-// pageButton(renderPageButton)뿐. 나머지 키는 storage에서 그대로 들어와 보관만 됨
-let settings = {
-  serverUrl: 'http://localhost:1234',
-  model: 'qwen3:8b',
-  sourceLang: 'auto',
-  highlightTranslated: false,
-  highlightColor: '#7f77dd',
-  highlightStrength: 'light',
-  switchEffect: 'wave',
-  smoothHeight: true,
-  progressStyle: 'bar',
-  autoTranslate: true,
-  shortcutTranslate: 'Alt+KeyA',
-  shortcutToggle: 'Alt+KeyZ',
-  shortcutChat: 'Alt+KeyX',
-  pageButton: 'auto',
-  selectionTranslate: true,
-  chatButton: true,
-  chatPresets: ['세 줄로 요약해줘', '쉽게 설명해줘', '핵심 용어를 설명해줘'],
-  imageButton: true,
-  imagePresets: ['이 사진 설명해줘', '사진 속 글자 번역해줘', '이 도표 해석해줘'],
-};
+let settings = { ...DEFAULT_SETTINGS };
 
 let originalMap = new Map();  // id → { node, originalText }
 
@@ -175,7 +152,7 @@ function showAdded(count) {
 function loadSettings() {
   return new Promise((resolve) => {
     chrome.storage.local.get(['settings', 'chatEffort', 'chatSize'], (data) => {
-      settings = normalizeSettings({ ...settings, ...(data.settings || {}) });
+      settings = settingsFrom(data.settings);
       chatEffort = data.chatEffort || '';
       chatSize = data.chatSize || {};
       resolve();
@@ -201,7 +178,7 @@ function setupSettingsSync() {
     const wasAuto = settings.autoTranslate === true;
     const idleSec = settings.pageButtonIdleSec;
     const tintBefore = tintKey();
-    settings = normalizeSettings({ ...settings, ...(changes.settings.newValue || {}) });
+    settings = settingsFrom(changes.settings.newValue);
     renderProgress();
     renderPageButton();
     if (tintKey() !== tintBefore) retintTranslated();
@@ -213,18 +190,6 @@ function setupSettingsSync() {
     if (settings.autoTranslate !== true) stopAuto('setting');
     else if (!wasAuto && !manualRunning && hasTranslation()) startAuto(); // 이미 번역해 둔 페이지에서 켰다
   });
-}
-
-// 옛 키 승계 전용 순수 함수 — lmStudioUrl → serverUrl (2026-07-26 백엔드 중립 리네임).
-// background.js/popup.js/options.js에 같은 형태로 중복 존재 (모듈 시스템 없음)
-function normalizeSettings(raw) {
-  const s = { ...(raw || {}) };
-  if (s.serverUrl === undefined && typeof s.lmStudioUrl === 'string') {
-    s.serverUrl = s.lmStudioUrl;
-  }
-  delete s.lmStudioUrl;
-  if (s.progressStyle === 'circle') s.progressStyle = 'bar'; // 없앤 도넛 표시
-  return s;
 }
 
 // ── 블록 단위 추출: 분류/묶음 (순수 로직 — 판정 주입 가능) ──
@@ -558,11 +523,6 @@ function validateAgainstMarkers(tree, markers) {
   return ok && seen.every((n) => n === 1);
 }
 
-// 마커 토큰만 제거한 평문 — nodeFallback OFF 시 서식 포기 주입용
-function stripMarkers(text) {
-  return text.replace(/<\/?[a-z][a-z-]*[0-9]+\/?>/g, '');
-}
-
 // ── 블록 단위 주입 / Undo ────────────────────────────────
 
 // 검증 통과한 마커 트리를 실제 노드 나열로 재조립.
@@ -887,30 +847,6 @@ function shouldSkipUnit(text) {
   return patterns.some((re) => re.test(text));
 }
 
-function countUnicodeRange(text, start, end) {
-  let count = 0;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code >= start && code <= end) count++;
-  }
-  return count;
-}
-
-function countAllLetters(text) {
-  // ASCII + Latin-1 + Cyrillic + CJK + Hangul → countUnicodeRange로 정확히 계산
-  // regex에서 CJK/Hangul 범위를 쓰면 Safari가 Invalid regular expression를 뱉음
-  const ascii = (text.match(/[a-zA-Z]/g) || []).length;
-  const ko = countUnicodeRange(text, 0xAC00, 0xD7A3) +
-             countUnicodeRange(text, 0x1100, 0x11FF) +  // 초성/중성/종성
-             countUnicodeRange(text, 0x3130, 0x318F);  // 호환 자모
-  const ja = countUnicodeRange(text, 0x3040, 0x309F) +  // 히라가나
-             countUnicodeRange(text, 0x30A0, 0x30FF);  // 가타가나
-  const zh = countUnicodeRange(text, 0x4E00, 0x9FFF) +
-             countUnicodeRange(text, 0x3400, 0x4DBF);  // 확장 A
-  const ru = countUnicodeRange(text, 0x0400, 0x04FF);  // 시릴리크
-  return ascii + ko + ja + zh + ru;
-}
-
 // ── DOM 탐색 / 텍스트 추출 ───────────────────────────────
 
 function splitLongText(text, maxLen) {
@@ -1026,14 +962,6 @@ function tintTranslated(nodes) {
     // 살아 있는 Range는 수천 개가 쌓이면 페이지가 바뀔 때마다 느려진다
     CSS.highlights.get(name).add(new StaticRange({ startContainer: node, startOffset: 0, endContainer: node, endOffset: node.length }));
   }
-}
-
-// options.js에 같은 함수가 중복 존재 (모듈 시스템 없음)
-function highlightTint(color, strength, dark) {
-  const [, hex] = /^#([0-9a-f]{6})$/i.exec(color) || ['', '7f77dd'];
-  const [r, g, b] = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16));
-  const alpha = { medium: [0.2, 0.28], strong: [0.35, 0.45] }[strength] || [0.1, 0.16];
-  return `rgba(${r}, ${g}, ${b}, ${alpha[dark ? 1 : 0]})`;
 }
 
 function tintKey() {
@@ -1553,12 +1481,6 @@ function keepScrollPosition(change) {
 
 // ── 단축키 ───────────────────────────────────────────────
 // 설정값은 'Alt+KeyA' 꼴. 글자가 아니라 키 위치(event.code)라 한글 입력 상태에서도 같다.
-// options.js에 같은 함수가 중복 존재 (모듈 시스템 없음)
-function shortcutFromEvent(e) {
-  return (e.ctrlKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '')
-    + (e.shiftKey ? 'Shift+' : '') + (e.metaKey ? 'Meta+' : '') + e.code;
-}
-
 function isTypingTarget(el) {
   if (!el || !el.tagName) return false;
   return !!el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/i.test(el.tagName);
@@ -1724,7 +1646,7 @@ function renderPageButton() {
     if (el.dataset.icon === icon && el.classList.contains('lm-busy') !== busy) twistPageButton(el, busy ? 1 : -1);
     el.dataset.icon = icon;
     el.setAttribute('aria-label', label);
-    el.title = shortcut ? `${label} (${shortcutText(shortcut)})` : label;
+    el.title = shortcut ? `${label} (${formatShortcut(shortcut)})` : label;
     el.classList.toggle('lm-busy', busy);
     el.classList.toggle('lm-hidden', pageButtonHidden || chatOpen); // 질문 창 위에 겹치지 않게
   });
@@ -3396,12 +3318,6 @@ function growChatInput() {
   el.style.height = `${Math.min(el.scrollHeight + 2, 120)}px`;
 }
 
-// 'Alt+KeyX' → '⌥X' (options.js#formatShortcut과 같은 표기)
-function shortcutText(value) {
-  const symbols = { Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Meta: '⌘' };
-  return value.split('+').map((part) => symbols[part] || part.replace(/^(Key|Digit)/, '')).join('');
-}
-
 function svgIcon(d) {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
@@ -3631,7 +3547,7 @@ function renderChatLauncher() {
     if (!chatUi.host.isConnected) document.body.appendChild(chatUi.host);
     const name = label === '질문' ? '이 페이지에 질문하기' : label;
     chatUi.launcher.setAttribute('aria-label', name);
-    chatUi.launcher.title = settings.shortcutChat ? `${name} (${shortcutText(settings.shortcutChat)})` : name;
+    chatUi.launcher.title = settings.shortcutChat ? `${name} (${formatShortcut(settings.shortcutChat)})` : name;
     chatUi.launcher.hidden = chatOpen || !label;
     chatUi.launcher.classList.toggle('thinking', label === '생각 중…');
     chatUi.launcher.classList.toggle('writing', label === '답변 중…');

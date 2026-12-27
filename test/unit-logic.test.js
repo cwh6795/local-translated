@@ -10,20 +10,20 @@
 
 // ── 런타임 셔틀 (node / osascript JXA 겸용) ──────────────
 
-let readContentJs, exitWith;
+let readFile, exitWith;
 if (typeof require === 'function') {
   const fs = require('fs');
   const path = require('path');
-  readContentJs = () => fs.readFileSync(path.join(__dirname, '..', 'src', 'content.js'), 'utf8');
+  readFile = (rel) => fs.readFileSync(path.join(__dirname, '..', 'src', rel), 'utf8');
   exitWith = (code) => process.exit(code);
 } else {
   // osascript -l JavaScript — repo 루트에서 실행해야 content.js를 찾음
   ObjC.import('Foundation');
-  readContentJs = () => {
+  readFile = (rel) => {
     const cwd = $.NSFileManager.defaultManager.currentDirectoryPath.js;
     const s = $.NSString.stringWithContentsOfFileEncodingError(
-      cwd + '/src/content.js', $.NSUTF8StringEncoding, null);
-    if (!s || !s.js) throw new Error('content.js를 읽을 수 없음 — repo 루트에서 실행했는지 확인');
+      cwd + '/src/' + rel, $.NSUTF8StringEncoding, null);
+    if (!s || !s.js) throw new Error(rel + '을(를) 읽을 수 없음 — repo 루트에서 실행했는지 확인');
     return s.js;
   };
   exitWith = (code) => { if (code) throw new Error('TESTS FAILED'); };
@@ -39,7 +39,7 @@ const assert = {
   },
 };
 
-const src = readContentJs();
+const src = readFile('popup/shared.js') + '\n' + readFile('content.js');
 
 // ── 함수 추출 유틸 ───────────────────────────────────────
 

@@ -71,9 +71,12 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 | `background.js` | 번역 오케스트레이션 전체: 메시지 리스너, LLM 서버 API 호출, 번역 파싱, 언어 감지, 취소 처리 |
 | `popup/popup.html`, `popup.js`, `popup.css` | 실행 표면. 위에서부터 연결 상태와 `설정`, 번역(또는 취소)·질문하기, 번역이 남아 있으면 `원문 보기`·`새로 번역`, 진행률·알림, 설정 묶음 둘(서버·모델·Reasoning / 원본 언어·번역 모드). 색은 `popup.css`의 `:root` 변수에만 두고 기기의 밝은·어두운 화면을 따른다 |
 | `options/options.html`, `options.js`, `options.css` | 설정 전용 페이지. 5섹션(번역/서버/번역 품질/성능/표시), 서버 여러 개 등록·모델 목록 조회·기본값 복원, Save 버튼 없이 즉시 저장. 넓은 화면은 왼쪽 메뉴, 좁은 화면(≤680px)은 **메뉴 목록에서 안으로 들어가는 방식**이다(아래 참고). 색은 `popup.css`와 같은 값이고 테스트가 비교한다 |
-| `popup/server-models.js` | 팝업과 설정이 함께 쓰는 연결 확인·모델 목록(`fetchModels`)과 실패 안내. `src/` 바로 아래에 두면 Xcode 프로젝트를 다시 만들기 전까지 번들에서 빠진다 |
-| `content.js`, `content.css` | 블록 단위 추출/직렬화/절단·마커 주입·원문 ↔ 번역 전환(주 경로) + 텍스트 노드 추출(TreeWalker, 폴백 경로), 페이지 진행률 표시기(하단 막대, `progressStyle`로 숨김) |
+| `popup/shared.js` | **네 곳(content·background·팝업·설정)이 모두 쓰는 것**: `DEFAULT_SETTINGS`, `settingsFrom`, `buildApiHeaders`, 단축키 표기, 배경색, 글자 세기, `stripMarkers`. 각자 자기 스크립트보다 먼저 읽는다 |
+| `popup/settings-pages.js` | 팝업과 설정만 함께 쓰는 것: `writeSettings`, 등록 서버 목록, 연결 확인(`fetchModels`)과 실패 안내 |
+| `content.js`, `content.css` | 블록 단위 추출/직렬화/절단·마커 주입·원문 ↔ 번역 전환(주 경로) + 노드별 폴백 경로, 페이지 진행률 표시기(하단 막대, `progressStyle`로 숨김) |
 | `test-page.html` | 수동 테스트용 로컬 픽스처 페이지 |
+
+**같은 함수를 화면마다 다시 만들지 말 것.** 두 곳 이상에서 쓰면 위의 두 파일에 둔다. 모듈 시스템 없이 차례로 읽는 방식이라 한 화면의 파일들은 이름 공간이 하나다 — 같은 이름의 함수가 둘이면 뒤의 것이 조용히 이기고, `const`가 둘이면 스크립트가 통째로 멈춘다. 테스트가 둘 다 막는다. 두 파일이 `popup/` 안에 있는 이유는 `src/` 바로 아래의 새 파일이 Xcode 프로젝트를 다시 만들기 전까지 번들에서 빠지기 때문이다.
 
 ## 메시지 프로토콜
 
@@ -201,7 +204,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 - 글자(`event.key`)가 아니라 **키 위치(`event.code`)** 로 비교 — 한글 입력 상태와 `⌥` 특수문자에 영향받지 않음
 - 입력창·편집 영역에서는 무시(`⌥`+글자가 특수문자 입력이라서), 페이지가 만든 가짜 키 입력(`isTrusted: false`)도 무시
-- `shortcutFromEvent`는 content/options에 중복 존재 — 어긋나면 저장한 키가 안 눌린다
+- 저장할 때와 누를 때 같은 `shortcutFromEvent`(`popup/shared.js`)를 쓴다
 
 ### 페이지 버튼 (`pageButton`)
 
@@ -396,7 +399,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 ```js
 {
-  serverUrl: 'http://localhost:1234',   // 옛 키 lmStudioUrl은 normalizeSettings()가 승계
+  serverUrl: 'http://localhost:1234',   // 옛 키 lmStudioUrl은 settingsFrom()이 승계
   apiToken: '',              // 비면 Authorization 헤더 자체를 안 보냄 (buildApiHeaders, 아래 참고)
   model: 'qwen3:8b',
   sourceLang: 'auto',        // 'auto'|'en'|'ja'|'zh'|'de'|'fr'|'es'
@@ -445,7 +448,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - **LM Studio는 이 필드를 안정적으로 지원 안 함** (공식 문서 미기재, gpt-oss 한정 지원도 API 값이 무시되고 UI 설정값이 우선되는 미해결 버그 있음 — `lmstudio-bug-tracker#988`). 지금 당장은 켜도 눈에 띄는 효과가 없을 수 있음. vLLM/Ollama로 백엔드를 바꾸면 그때부터 제대로 작동하는 "미래 배선"으로 넣어둔 것.
 - **평소 쓰는 모델은 Qwen4-35B(llama.cpp)이고 실행 설정·샘플링 권장값·측정은 `docs/qwen4-local.md`에 있다.** 한국어에 중국어·영어를 섞던 문제(2026-12-24, LoRA 없이 `none`에서 질문하기 6/6·페이지 번역 4/6)는 한국어 보정 LoRA로 크게 줄었다(한자 0, 다른 조각은 번역 줄의 2~3%에 남음). 샘플링 값을 바꿔도 나아지지 않았다. 확장에 한자 감지·재번역은 넣지 않기로 했다. `none`은 llama.cpp에서 실제로 생각을 끈다
 - Gemma 4는 아예 다른 메커니즘(`<|think|>` 토큰을 system 프롬프트 맨 앞에 직접 삽입 — JSON 파라미터 아님)이라 `reasoning_effort`로 커버 안 됨. 아직 미구현.
-- **`apiToken`은 `Authorization: Bearer <토큰>` 고정** (2026-07-26 추가). 헤더 조립은 `buildApiHeaders(settings)` 한 곳 — `background.js`(번역·필터·브리프 3개 fetch)와 `popup.js`·`options.js`(연결 확인 `GET /v1/models`)에 같은 형태로 중복 존재(모듈 시스템 없음). **토큰이 비면 헤더 키 자체를 안 붙인다** — 빈 Bearer가 나가면 토큰을 안 쓰는 로컬 서버가 401로 거절할 수 있어서. 기본값 `''`이므로 기존 로컬 사용은 요청 바이트까지 완전히 동일. 연결 확인에도 반드시 같은 헤더를 실을 것(빠지면 인증 서버가 멀쩡한데 팝업에 "연결 실패"로 뜸). 헤더 이름을 설정으로 빼는 안(`x-api-key` 등)은 설정 개수·"Bearer를 내가 써야 하나" 혼란 때문에 채택 안 함 — OpenAI 호환 엔드포인트(vLLM `--api-key`, Ollama, LiteLLM, OpenRouter)는 전부 Bearer라 실익이 없었음. **토큰은 `chrome.storage.local`에 평문 저장**된다(확장에 별도 보안 저장소가 없음). 옵션 UI는 `type="password"` + '표시' 토글이고, 그 토글은 화면 표시 전용이라 `FIELDS`에 없고 저장도 안 됨. 요청 로그(`console.log(JSON.stringify(body))`)는 body만 찍으므로 헤더는 안 새지만, **로그에 헤더를 추가하면 토큰이 콘솔에 남는다**
+- **`apiToken`은 `Authorization: Bearer <토큰>` 고정** (2026-07-26 추가). 헤더 조립은 `buildApiHeaders(settings)`(`popup/shared.js`) 한 곳이다. **토큰이 비면 헤더 키 자체를 안 붙인다** — 빈 Bearer가 나가면 토큰을 안 쓰는 로컬 서버가 401로 거절할 수 있어서. 기본값 `''`이므로 기존 로컬 사용은 요청 바이트까지 완전히 동일. 연결 확인에도 반드시 같은 헤더를 실을 것(빠지면 인증 서버가 멀쩡한데 팝업에 "연결 실패"로 뜸). 헤더 이름을 설정으로 빼는 안(`x-api-key` 등)은 설정 개수·"Bearer를 내가 써야 하나" 혼란 때문에 채택 안 함 — OpenAI 호환 엔드포인트(vLLM `--api-key`, Ollama, LiteLLM, OpenRouter)는 전부 Bearer라 실익이 없었음. **토큰은 `chrome.storage.local`에 평문 저장**된다(확장에 별도 보안 저장소가 없음). 옵션 UI는 `type="password"` + '표시' 토글이고, 그 토글은 화면 표시 전용이라 `FIELDS`에 없고 저장도 안 됨. 요청 로그(`console.log(JSON.stringify(body))`)는 body만 찍으므로 헤더는 안 새지만, **로그에 헤더를 추가하면 토큰이 콘솔에 남는다**
 
 ### 등록 서버 목록 (`servers`)
 
@@ -454,7 +457,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - 옵션에서 주소·토큰·모델을 고치면 최상위와 목록의 해당 서버에 **함께** 써야 한다(`updateServerPatch`). 한쪽만 쓰면 전환했다 돌아올 때 편집이 사라진다
 - 목록이 비어 있으면(도입 이전 설정) `serverList()`가 최상위 값을 1번 서버로 취급 — 별도 마이그레이션 없음
 - 목록 갱신은 반드시 `writeSettings((s) => patch)` **함수형**으로 — 배열을 낡은 스냅샷으로 통째로 덮는 사고 방지
-- 모델 목록·연결 테스트는 `GET /v1/models` 하나(`popup/server-models.js#fetchModels`, 팝업과 공용). 목록을 못 읽거나 '직접 입력'이면 텍스트 입력으로 폴백. 빠른 서버 전환 시 앞 서버의 늦은 응답은 시퀀스 번호로 버린다(popup의 `checkConnection`도 동일)
+- 모델 목록·연결 테스트는 `GET /v1/models` 하나(`popup/settings-pages.js#fetchModels`, 팝업과 공용). 목록을 못 읽거나 '직접 입력'이면 텍스트 입력으로 폴백. 빠른 서버 전환 시 앞 서버의 늦은 응답은 시퀀스 번호로 버린다(popup의 `checkConnection`도 동일)
 - popup의 모델 선택도 `updateServerPatch`로 저장한다. 연결 확인(`checkConnection`)이 받은 목록을 쓰고, 목록을 모르면 저장된 모델만 보여주고 잠근다
 - '기본값으로 복원'은 접속 정보(`RESET_KEEP`)를 건드리지 않는다
 
@@ -478,10 +481,10 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 설정 편집 표면이 popup 하나였을 땐 "열 때 로드한 스냅샷을 통째로 저장"이 안전했지만, options 페이지가 두 번째 writer가 되면서 깨졌다. 지금 지켜야 하는 것:
 
-1. **쓰기는 반드시 `writeSettings(patch)`** (popup·options 각각에 같은 형태로 존재) — `get` → 병합 → `set`. 전체 객체를 통째로 쓰면 그 사이 다른 페이지가 저장한 변경이 소실된다. 같은 페이지 내 연속 저장은 `settingsWriteChain` promise 체인으로 직렬화(`updateTranslationState()`와 같은 패턴)
-2. **읽기는 반드시 `normalizeSettings()`를 거침** — 옛 `lmStudioUrl` → `serverUrl` 승계 지점. popup/options/background/content **네 곳 모두**에 같은 형태로 중복 존재(모듈 시스템 없음). 하나라도 빠지면 그 컨텍스트만 기본 주소로 되돌아간다. `serverUrl`이 이미 있으면 옛 키는 무시하고, 결과에서 옛 키를 지우므로 첫 저장 때 storage에서 자연 소멸
+1. **쓰기는 반드시 `writeSettings(patch)`**(`popup/settings-pages.js`) — `get` → 병합 → `set`. 전체 객체를 통째로 쓰면 그 사이 다른 페이지가 저장한 변경이 소실된다. 같은 페이지 내 연속 저장은 `settingsWriteChain` promise 체인으로 직렬화(`updateTranslationState()`와 같은 패턴)
+2. **읽기는 반드시 `settingsFrom(stored)`를 거침**(`popup/shared.js`) — 없는 값은 기본값, 옛 값(`lmStudioUrl`, 도넛 표시)은 지금 형태로. 옛 값을 먼저 고친 뒤 기본값과 합친다. 2026-12-27까지는 순서가 반대라 옛 주소를 물려받지 못했다
 3. **background는 세션 시작마다 `await loadSettings()`** (`handleStartTranslate` 진입) — popup이 `start-translate`에 싣는 건 `{sourceLang, translationMode}`뿐이라, options에서 바뀐 서버·튜닝 설정은 이 재로드로만 신선해진다. **기동 시 1회 로드에만 의존하던 옛 구조는 popup이 매번 전체 설정을 보내서 가려져 있던 버그** — 팝업에서 항목을 뺀 지금은 재로드가 유일한 신선도 보장 수단이다
-4. **`DEFAULT_SETTINGS`는 popup/options/background 3곳에 중복** — 키·값이 정확히 일치해야 하고, 이건 `test/options-logic.test.js`가 파일에서 리터럴을 뽑아 비교해 강제한다(content.js는 `maxSegmentChars`만 소비하는 부분 기본값이라 비교 대상 아님). 통합한다면 `DEFAULT_SETTINGS` + `normalizeSettings` + `writeSettings` 셋을 한 모듈로
+4. **기본값은 `popup/shared.js`의 `DEFAULT_SETTINGS` 하나**다. 저장한 뒤 화면마다 할 일은 각자의 `onSettingsWritten`에 둔다
 
 화면 동기화는 위와 **별개 축**이다. `chrome.storage.onChanged`로 popup·options가 서로의 변경을 폼에 반영한다 — `sourceLang`/`translationMode`가 양쪽에 노출되므로 없으면 두 화면에 다른 값이 동시에 보인다. options는 편집 중(`document.activeElement`) 입력을 갱신에서 제외해 커서가 튀지 않게 하고, popup은 `serverUrl`이 바뀌면 `checkConnection()`을 다시 돌린다(상태 표시줄이 옛 서버 기준으로 남지 않도록). Safari에서 이 이벤트가 안 와도 저장값·번역 동작은 1~3이 독립적으로 보장한다 — **화면 동기화에 정합성을 의존하지 말 것**.
 
@@ -515,7 +518,7 @@ translationState = {
 
 ## Safari 특유의 이슈 (재발 방지용 기록)
 
-- **정규식 문자 클래스에 CJK/한글 유니코드 범위를 넣으면 Safari가 `Invalid regular expression`을 던짐.** `countUnicodeRange()`처럼 `charCodeAt` 순회로 직접 범위 비교하는 방식으로 우회함 (`background.js`, `content.js` 둘 다 동일 로직 중복 존재 — 리팩터링 시 공유 모듈로 뺄 수 있으면 좋음)
+- **정규식 문자 클래스에 CJK/한글 유니코드 범위를 넣으면 Safari가 `Invalid regular expression`을 던짐.** `countUnicodeRange()`처럼 `charCodeAt` 순회로 직접 범위 비교하는 방식으로 우회함 (`popup/shared.js`)
 - **background script는 감싸는 HTML 문서 없이 로드하면 charset이 Latin-1로 기본 설정됨** (위 "왜 background.html로 감쌌는가" 참고)
 - `AbortSignal.any()`는 비교적 최근 API — 구버전 Safari 대응 폴백이 `combineSignals()`에 들어있음 (검증 안 됨, 실제 구버전에서 테스트 필요)
 - **iOS Safari는 포커스된 입력의 글자가 16px 미만이면 화면을 확대한다**(그리고 되돌리지 않는다). `popup.css`(`pointer: coarse`)·`options.css`(폭 조건도 포함) 끝의 `@media` 블록이 폼 컨트롤만 16px로 올려 확대 조건 자체를 없앤다 — `user-scalable=no`로 줌을 막는 방향은 안 씀(핀치 줌은 살려둔다). **폼 컨트롤을 추가하면 이 블록에도 넣을 것**
@@ -527,7 +530,7 @@ translationState = {
 
 ## 알려진 이슈 / 미해결
 
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 58개, `test/content-logic.test.js` 90개, `test/background-logic.test.js` 149개, `test/options-logic.test.js` 49개, 총 346개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 58개, `test/content-logic.test.js` 90개, `test/background-logic.test.js` 149개, `test/options-logic.test.js` 48개, 총 345개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)과 함께 쓰는 코드의 읽는 순서·이름 겹침을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**

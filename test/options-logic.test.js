@@ -42,11 +42,12 @@ const assert = {
   },
 };
 
-const optionsSrc = readFile('options/options.js');
-const popupSrc = readFile('popup/popup.js');
-const backgroundSrc = readFile('background.js');
-const contentSrc = readFile('content.js');
-const modelsSrc = readFile('popup/server-models.js');
+const sharedSrc = readFile('popup/shared.js');
+const pagesSrc = readFile('popup/settings-pages.js');
+// 각 화면이 실제로 함께 읽는 것
+const optionsSrc = [sharedSrc, pagesSrc, readFile('options/options.js')].join('\n');
+const popupSrc = [sharedSrc, pagesSrc, readFile('popup/popup.js')].join('\n');
+const DEFAULT_SETTINGS = new Function(sharedSrc + '\nreturn DEFAULT_SETTINGS;')();
 
 function extractFrom(src, name) {
   const m = src.match(new RegExp('function ' + name + '\\([\\s\\S]*?\\n\\}'));
@@ -64,74 +65,105 @@ function loadFrom(src, names, injected = {}) {
   return new Function(...keys, body)(...keys.map((k) => injected[k]));
 }
 
-// DEFAULT_SETTINGS 객체 리터럴을 그대로 평가 — 파일 간 키·값 일치 비교용
-function extractDefaults(src) {
-  const m = src.match(/const DEFAULT_SETTINGS = \{[\s\S]*?\n\};/);
-  assert.ok(m, 'DEFAULT_SETTINGS 리터럴을 찾을 수 없음');
-  return new Function(m[0] + '\nreturn DEFAULT_SETTINGS;')();
-}
-
 // ── 테스트 ───────────────────────────────────────────────
 
 const tests = [];
 function test(name, fn) { tests.push({ name, fn }); }
 
-// ── DEFAULT_SETTINGS 일치 (모듈 시스템이 없어 3곳에 중복 존재) ──
+// ── 함께 읽는 파일 ───────────────────────────────────────
 
-test('DEFAULT_SETTINGS: popup/options/background 3곳의 키·값이 정확히 일치', () => {
-  const o = extractDefaults(optionsSrc);
-  const p = extractDefaults(popupSrc);
-  const b = extractDefaults(backgroundSrc);
-  const keys = Object.keys(o).sort();
-  assert.strictEqual(Object.keys(p).sort().join(','), keys.join(','), 'popup의 키 집합 불일치');
-  assert.strictEqual(Object.keys(b).sort().join(','), keys.join(','), 'background의 키 집합 불일치');
-  for (const k of keys) {
-    assert.strictEqual(String(p[k]), String(o[k]), `popup.${k} 기본값 불일치`);
-    assert.strictEqual(String(b[k]), String(o[k]), `background.${k} 기본값 불일치`);
+// 화면마다 읽는 순서. 같은 이름의 함수가 둘이면 뒤의 것이 조용히 이기고, const가 둘이면 스크립트가 통째로 멈춘다
+const LOADED = {
+  content: JSON.parse(readFile('manifest.json')).content_scripts[0].js,
+  background: scriptsOf('background.html', ''),
+  popup: scriptsOf('popup/popup.html', 'popup/'),
+  options: scriptsOf('options/options.html', 'options/'),
+};
+
+function scriptsOf(html, dir) {
+  return (readFile(html).match(/<script[^>]* src="[^"]+"/g) || [])
+    .map((tag) => (dir + tag.match(/src="([^"]+)"/)[1]).replace(/[^/]+\/\.\.\//, ''));
+}
+
+function topNames(rel) {
+  return Array.from(readFile(rel).matchAll(/^(?:async )?(?:function|const|let|class) (\w+)/gm), (m) => m[1]);
+}
+
+test('함께 쓰는 코드를 모든 화면이 자기 스크립트보다 먼저 읽는다', () => {
+  assert.strictEqual(LOADED.content.join(), 'popup/shared.js,content.js');
+  assert.strictEqual(LOADED.background.join(), 'popup/shared.js,background.js');
+  assert.strictEqual(LOADED.popup.join(), 'popup/shared.js,popup/settings-pages.js,popup/popup.js');
+  assert.strictEqual(LOADED.options.join(), 'popup/shared.js,popup/settings-pages.js,options/options.js');
+  assert.ok(!/<script(?![^>]*charset="utf-8")/.test(readFile('background.html')), 'charset이 없으면 한글이 깨진다');
+});
+
+test('한 화면에서 같은 이름을 두 번 만들지 않는다', () => {
+  for (const [page, files] of Object.entries(LOADED)) {
+    const seen = new Set();
+    for (const name of files.flatMap(topNames)) {
+      assert.ok(!seen.has(name), `${page}: ${name}이(가) 두 번 있다`);
+      seen.add(name);
+    }
   }
 });
 
-test('DEFAULT_SETTINGS: 은퇴한 키(batchSize)·옛 키(lmStudioUrl)가 부활하지 않음', () => {
-  const o = extractDefaults(optionsSrc);
-  assert.ok(!('batchSize' in o), 'batchSize는 블록 단위 개편으로 은퇴함');
-  assert.ok(!('lmStudioUrl' in o), 'lmStudioUrl은 serverUrl로 리네임됨');
-  assert.strictEqual(o.serverUrl, 'http://localhost:1234');
+// 화면마다 하는 일이 정말 다른 것만. 여기에 더하기 전에 shared.js나 settings-pages.js에 둘 수 없는지 볼 것
+const DIFFERENT_ON_PURPOSE = ['init', 'loadSettings', 'applySettingsToForm', 'onSettingsWritten', 'setupStorageSync'];
+
+test('같은 함수를 화면마다 따로 만들지 않는다', () => {
+  const owner = {};
+  for (const rel of new Set(Object.values(LOADED).flat())) {
+    for (const [, name] of readFile(rel).matchAll(/^(?:async )?function (\w+)/gm)) {
+      if (DIFFERENT_ON_PURPOSE.includes(name)) continue;
+      assert.ok(!owner[name], `${name}: ${owner[name]}와 ${rel}에 모두 있다`);
+      owner[name] = rel;
+    }
+  }
 });
 
-// ── normalizeSettings (4개 파일에 같은 형태로 중복) ──────
+test('설정 기본값: 없앤 키가 되살아나지 않는다', () => {
+  assert.ok(!('batchSize' in DEFAULT_SETTINGS) && !('lmStudioUrl' in DEFAULT_SETTINGS));
+});
 
-test('normalizeSettings: 4개 파일 모두에 존재하고 동일하게 동작', () => {
-  for (const [label, src] of [['options', optionsSrc], ['popup', popupSrc],
-                              ['background', backgroundSrc], ['content', contentSrc]]) {
-    const { normalizeSettings } = loadFrom(src, ['normalizeSettings']);
-    const s = normalizeSettings({ lmStudioUrl: 'http://old:1', model: 'm' });
-    assert.strictEqual(s.serverUrl, 'http://old:1', `${label}: 옛 값 승계 실패`);
-    assert.ok(!('lmStudioUrl' in s), `${label}: 옛 키가 남음`);
-    assert.strictEqual(normalizeSettings({ serverUrl: 'http://new:2', lmStudioUrl: 'http://old:1' }).serverUrl,
-      'http://new:2', `${label}: 새 키 우선 규칙 불일치`);
-    assert.strictEqual(normalizeSettings({ progressStyle: 'circle' }).progressStyle, 'bar', `${label}: 없앤 도넛 표시`);
-    assert.strictEqual(normalizeSettings({ progressStyle: 'none' }).progressStyle, 'none', `${label}: 끈 것은 그대로`);
+test('설정 읽기: 없는 값은 기본값, 옛 값은 지금 형태로', () => {
+  const { settingsFrom } = loadFrom(sharedSrc, ['settingsFrom', 'normalizeSettings'], { DEFAULT_SETTINGS });
+  assert.strictEqual(settingsFrom(undefined).model, DEFAULT_SETTINGS.model);
+  assert.strictEqual(settingsFrom({ lmStudioUrl: 'http://old:1' }).serverUrl, 'http://old:1', '기본값이 옛 주소를 덮으면 안 됨');
+  assert.strictEqual(settingsFrom({ serverUrl: 'http://new:2', lmStudioUrl: 'http://old:1' }).serverUrl, 'http://new:2');
+  assert.strictEqual(settingsFrom({ progressStyle: 'circle' }).progressStyle, 'bar');
+  assert.strictEqual(settingsFrom({ progressStyle: 'none' }).progressStyle, 'none');
+  for (const files of Object.values(LOADED)) {
+    const src = readFile(files[files.length - 1]);
+    assert.ok(src.includes('settingsFrom(') && !src.includes('normalizeSettings('), `${files}: settingsFrom으로 읽는다`);
   }
 });
 
 // ── 부분 갱신 규약 (stale write 방지) ────────────────────
 
-test('부분 갱신: popup·options 모두 전체 객체 덮어쓰기를 하지 않음', () => {
-  for (const [label, src] of [['options', optionsSrc], ['popup', popupSrc]]) {
-    assert.ok(!/storage\.local\.set\(\{ settings \}\)/.test(src),
-      `${label}: 스냅샷 통째 저장이 남아있음 — 다른 페이지의 변경을 덮어씀`);
-    assert.ok(src.includes('function writeSettings(patch, done)'),
-      `${label}: writeSettings(patch) 부분 갱신 헬퍼가 있어야 함`);
-  }
-});
-
-test('부분 갱신: writeSettings가 읽은 값 위에 patch를 얹고 직렬화함', () => {
-  for (const [label, src] of [['options', optionsSrc], ['popup', popupSrc]]) {
-    const fn = extractFrom(src, 'writeSettings');
-    assert.ok(fn.includes("chrome.storage.local.get('settings'"), `${label}: 저장 전 현재 값을 읽어야 함`);
-    assert.ok(fn.includes('...(data.settings || {}), ...patch'), `${label}: patch가 마지막에 얹혀야 함`);
-    assert.ok(fn.includes('settingsWriteChain = settingsWriteChain.then'),
-      `${label}: 연속 저장의 RMW 유실 방지를 위해 promise 체인으로 직렬화`);
+test('부분 갱신: 저장할 때마다 최신 값을 읽고 바꾼 것만 얹는다', () => {
+  let stored = { model: 'm', servers: [1] }, error = null;
+  const written = [], waiting = [];
+  const chrome = { runtime: { get lastError() { return error; } }, storage: { local: {
+    get: (key, cb) => cb({ settings: stored }),
+    set: (value, cb) => { if (!error) stored = value.settings; cb(); },
+  } } };
+  // 동기로 도는 Promise — 이 테스트 실행기는 비동기를 기다리지 못한다
+  class Now { constructor(run) { run(() => {}); } then(f) { f(); return this; } static resolve() { return new Now(() => {}); } }
+  const { writeSettings } = new Function('chrome', 'Promise', 'DEFAULT_SETTINGS', 'onSettingsWritten',
+    [['settingsFrom', sharedSrc], ['normalizeSettings', sharedSrc], ['writeSettings', pagesSrc]].map(([n, src]) => extractFrom(src, n)).join('\n')
+    + '\nlet settingsWriteChain = Promise.resolve();\nreturn { writeSettings };')(chrome, Now, DEFAULT_SETTINGS, (merged, err) => written.push(!err));
+  writeSettings({ topK: 5 });
+  stored = { ...stored, servers: [1, 2] }; // 그 사이 다른 화면이 저장
+  writeSettings((s) => ({ servers: [...s.servers, 3] }), (err) => waiting.push(err));
+  assert.strictEqual([stored.topK, stored.model, stored.servers.join()].join('|'), '5|m|1,2,3');
+  error = { message: 'full' };
+  writeSettings({ topK: 9 }, (err) => waiting.push(err));
+  assert.strictEqual(stored.topK, 5);
+  assert.strictEqual(written.join(), 'true,true,false');
+  assert.strictEqual(waiting[1], error, '실패를 알려야 한다');
+  assert.ok(extractFrom(pagesSrc, 'writeSettings').includes('settingsWriteChain = settingsWriteChain.then'), '이어서 저장하면 차례로');
+  for (const src of [readFile('popup/popup.js'), readFile('options/options.js')]) {
+    assert.ok(!/storage\.local\.set\(\{ settings/.test(src), '따로 저장하면 다른 화면의 변경을 덮는다');
   }
 });
 
@@ -173,29 +205,18 @@ test('동기화: 양쪽 다 storage.onChanged를 듣고, options는 편집 중 �
     '자기 변경이 되돌아와 편집 중 입력의 커서를 리셋하면 안 됨');
 });
 
-test('buildApiHeaders: background·popup·options 세 곳이 동일하게 동작', () => {
-  for (const [label, src] of [['background.js', backgroundSrc], ['popup.js', popupSrc],
-                              ['options.js', optionsSrc]]) {
-    const { buildApiHeaders } = loadFrom(src, ['buildApiHeaders']);
-    assert.strictEqual(buildApiHeaders({ apiToken: 'tok' })['Authorization'], 'Bearer tok', label);
-    assert.ok(!('Authorization' in buildApiHeaders({ apiToken: '' })), label + ': 빈 토큰이면 헤더 없음');
-  }
-});
-
 test('연결 확인: 팝업과 설정이 같은 코드를 쓰고 인증 헤더를 실어 보냄', () => {
-  assert.ok(extractFrom(modelsSrc, 'fetchModels').includes('buildApiHeaders(settings)'),
+  assert.ok(extractFrom(pagesSrc, 'fetchModels').includes('buildApiHeaders(settings)'),
     '토큰이 필요한 서버에서 /v1/models가 401이면 멀쩡한 서버가 연결 실패로 보임');
   assert.ok(extractFrom(popupSrc, 'checkConnection').includes('fetchModels(settings)'));
   assert.ok(extractFrom(optionsSrc, 'refreshModels').includes('fetchModels(current)'));
-  for (const [name, src] of [['popup', popupSrc], ['options', optionsSrc]]) {
-    assert.ok(!/\bfetch\(/.test(src), `${name}: 따로 물어보면 같은 문제를 다르게 알려준다`);
-    const html = readFile(`${name}/${name}.html`);
-    assert.ok(html.indexOf('server-models.js') > 0 && html.indexOf('server-models.js') < html.indexOf(`"${name}.js"`));
+  for (const name of ['popup', 'options']) {
+    assert.ok(!/\bfetch\(/.test(readFile(`${name}/${name}.js`)), `${name}: 따로 물어보면 같은 문제를 다르게 알려준다`);
   }
 });
 
 test('연결 실패: 토큰 문제와 닿지 않는 것을 구분해 알려준다', () => {
-  const { describeHttpError, describeFetchError } = loadFrom(modelsSrc, ['describeHttpError', 'describeFetchError']);
+  const { describeHttpError, describeFetchError } = loadFrom(pagesSrc, ['describeHttpError', 'describeFetchError']);
   assert.ok(describeHttpError(401).short.includes('토큰') && describeHttpError(403).failure.includes('토큰'));
   assert.ok(describeHttpError(404).short.includes('주소') && describeHttpError(500).short.includes('500'));
   assert.ok(describeFetchError({ name: 'AbortError' }).short.includes('10초') && describeFetchError({ name: 'TypeError' }).short.includes('닿지 않음'));
@@ -220,7 +241,6 @@ test('연결 확인은 설정 로드 후에 실행 (기본 URL로 엉뚱한 서�
 // ── 폼 값 정규화 (팝업의 기존 규칙 유지) ─────────────────
 
 test('readFieldValue: 숫자 필드는 parseInt || 기본, 동시 요청 수만 하한 1', () => {
-  const DEFAULT_SETTINGS = extractDefaults(optionsSrc);
   const { readFieldValue } = loadFrom(optionsSrc, ['readFieldValue', 'readOptionalNumber'], { DEFAULT_SETTINGS });
   const int = (field, value) => readFieldValue(field, { value });
   assert.strictEqual(int({ id: 'maxTokens', kind: 'int' }, '2048'), 2048);
@@ -238,7 +258,6 @@ test('readFieldValue: 숫자 필드는 parseInt || 기본, 동시 요청 수만 
 });
 
 test('readFieldValue: 텍스트 필드는 trim, 비면 기본값', () => {
-  const DEFAULT_SETTINGS = extractDefaults(optionsSrc);
   const { readFieldValue } = loadFrom(optionsSrc, ['readFieldValue'], { DEFAULT_SETTINGS });
   assert.strictEqual(readFieldValue({ id: 'serverUrl', kind: 'text' }, { value: '  http://a:1  ' }), 'http://a:1');
   assert.strictEqual(readFieldValue({ id: 'serverUrl', kind: 'text' }, { value: '   ' }),
@@ -247,7 +266,6 @@ test('readFieldValue: 텍스트 필드는 trim, 비면 기본값', () => {
 });
 
 test('readFieldValue: 체크박스는 checked 그대로', () => {
-  const DEFAULT_SETTINGS = extractDefaults(optionsSrc);
   const { readFieldValue } = loadFrom(optionsSrc, ['readFieldValue'], { DEFAULT_SETTINGS });
   assert.strictEqual(readFieldValue({ id: 'filterEnabled', kind: 'bool' }, { checked: false }), false);
   assert.strictEqual(readFieldValue({ id: 'filterEnabled', kind: 'bool' }, { checked: true }), true);
@@ -259,7 +277,7 @@ test('폼 필드 정의가 DEFAULT_SETTINGS의 설정 키를 빠짐없이 덮음
   const FIELDS = new Function(m[0] + '\nreturn FIELDS;')();
   const fieldIds = FIELDS.map((f) => f.id).sort();
   // 서버 목록은 단일 입력이 아니라 전용 UI(serverSelect 등)로 편집한다
-  const keys = Object.keys(extractDefaults(optionsSrc))
+  const keys = Object.keys(DEFAULT_SETTINGS)
     .filter((k) => k !== 'servers' && k !== 'activeServerId').sort();
   assert.strictEqual(fieldIds.join(','), keys.join(','),
     '설정 키와 폼 필드가 1:1이어야 함 — 어긋나면 편집 불가능한 설정이 생김');
@@ -297,7 +315,6 @@ test('isHome: 섹션 주소가 아니면 메뉴 목록', () => {
 });
 
 test('0이 자동인 숫자 칸은 비워 보여주고, 비우면 0으로 저장한다', () => {
-  const DEFAULT_SETTINGS = extractDefaults(optionsSrc);
   const { readFieldValue, writeFieldValue } = loadFrom(optionsSrc, ['readFieldValue', 'writeFieldValue'], { DEFAULT_SETTINGS });
   const field = { id: 'maxTokens', kind: 'int', auto: true };
   const el = { value: 'x' };
@@ -327,9 +344,8 @@ test('팝업의 설정 버튼은 tabs.create + getURL로 연다 (openOptionsPage
     'openOptionsPage 호출부가 남아있으면 안 됨 (주석 언급은 무관)');
 });
 
-test('배경색: 설정 화면의 견본과 페이지가 같은 색을 쓰고, 이상한 값은 기본색으로', () => {
-  const [a, b] = [optionsSrc, contentSrc].map((src) => loadFrom(src, ['highlightTint']).highlightTint);
-  for (const args of [['#ffcc00', 'strong', false], ['#7f77dd', 'light', true], ['red;}', 'x', false]]) assert.strictEqual(a(...args), b(...args));
+test('배경색: 고른 색과 진하기를 쓰고, 이상한 값은 기본색으로', () => {
+  const a = loadFrom(sharedSrc, ['highlightTint']).highlightTint;
   assert.strictEqual(a('#ffcc00', 'medium', false), 'rgba(255, 204, 0, 0.2)');
   assert.strictEqual(a('red;}', 'x', false), 'rgba(127, 119, 221, 0.1)');
 });
@@ -372,12 +388,12 @@ const URL_STUB = function (u) { // JSC에는 URL이 없다
 };
 const loadOptionsServers = () => loadFrom(optionsSrc,
   [...SERVER_FNS, 'updateServerPatch', 'addServerPatch', 'removeServerPatch'],
-  { DEFAULT_SETTINGS: extractDefaults(optionsSrc), URL: URL_STUB });
+  { DEFAULT_SETTINGS, URL: URL_STUB });
 const LEGACY = { serverUrl: 'http://a:1', apiToken: 'ta', model: 'ma', servers: [], activeServerId: '' };
 
-test('서버 목록: 도입 이전 설정은 기존 접속 정보가 1번 서버가 된다 (popup·options 동일)', () => {
-  for (const src of [optionsSrc, popupSrc]) {
-    const f = loadFrom(src, SERVER_FNS, { URL: URL_STUB });
+test('서버 목록: 도입 이전 설정은 기존 접속 정보가 1번 서버가 된다', () => {
+  {
+    const f = loadFrom(pagesSrc, SERVER_FNS, { URL: URL_STUB });
     assert.strictEqual(f.serverList(LEGACY).length, 1);
     assert.strictEqual(f.activeServer(LEGACY).serverUrl, 'http://a:1');
     assert.strictEqual(f.activeServer(LEGACY).apiToken, 'ta');
@@ -520,7 +536,7 @@ test('normalizeServerUrl: 흔한 입력을 요청 가능한 주소로', () => {
 });
 
 test('모델 목록: 이상한 응답에도 안전하고 기본 선택은 임베딩 모델을 피한다', () => {
-  const { parseModelIds } = loadFrom(modelsSrc, ['parseModelIds']);
+  const { parseModelIds } = loadFrom(pagesSrc, ['parseModelIds']);
   const { pickDefaultModel } = loadFrom(optionsSrc, ['pickDefaultModel']);
   assert.strictEqual(parseModelIds({ data: [{ id: 'a' }, null, {}, { id: 'b' }] }).join(), 'a,b');
   assert.strictEqual(parseModelIds(null).length, 0);
@@ -532,7 +548,7 @@ test('모델 목록: 이상한 응답에도 안전하고 기본 선택은 임베
 test('기본값 복원: 서버 정보는 건드리지 않고 나머지는 전부 되돌린다', () => {
   const { resetPatch } = loadFrom(optionsSrc, ['resetPatch']);
   const keep = new Function(optionsSrc.match(/const RESET_KEEP = \[[^\]]*\];/)[0] + '\nreturn RESET_KEEP;')();
-  const defaults = extractDefaults(optionsSrc);
+  const defaults = DEFAULT_SETTINGS;
   const patch = resetPatch(defaults, keep);
   for (const k of ['serverUrl', 'apiToken', 'model', 'servers', 'activeServerId']) {
     assert.ok(!(k in patch), `${k}가 초기화되면 접속 정보를 잃는다`);
@@ -592,12 +608,7 @@ test('popup Reasoning 선택: 고를 수 있는 값이 설정 페이지와 같�
   assert.strictEqual(JSON.parse(dial).map(([v]) => `value="${v}"`).join(), values('popup/popup.html'), '질문 창 다이얼도 같다');
 });
 
-test('popup 모델 선택: 저장이 options와 같다', () => {
-  assert.strictEqual(extractFrom(popupSrc, 'updateServerPatch'), extractFrom(optionsSrc, 'updateServerPatch'));
-});
-
 test('lines 필드: 한 줄에 하나씩, 빈 줄·중복은 버리고 전부 지우면 빈 목록', () => {
-  const DEFAULT_SETTINGS = extractDefaults(optionsSrc);
   const { readFieldValue, writeFieldValue } = loadFrom(optionsSrc, ['readFieldValue', 'writeFieldValue', 'readLines'], { DEFAULT_SETTINGS });
   const field = { id: 'chatPresets', kind: 'lines' };
   assert.strictEqual(readFieldValue(field, { value: ' 요약해줘 \n\n근거는?\n요약해줘\n' }).join('|'), '요약해줘|근거는?');

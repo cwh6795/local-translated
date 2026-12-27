@@ -15,20 +15,20 @@
 
 // ── 런타임 셔틀 (node / osascript JXA 겸용) ──────────────
 
-let readContentJs, exitWith;
+let readFile, exitWith;
 if (typeof require === 'function') {
   const fs = require('fs');
   const path = require('path');
-  readContentJs = () => fs.readFileSync(path.join(__dirname, '..', 'src', 'content.js'), 'utf8');
+  readFile = (rel) => fs.readFileSync(path.join(__dirname, '..', 'src', rel), 'utf8');
   exitWith = (code) => process.exit(code);
 } else {
   // osascript -l JavaScript — repo 루트에서 실행해야 content.js를 찾음
   ObjC.import('Foundation');
-  readContentJs = () => {
+  readFile = (rel) => {
     const cwd = $.NSFileManager.defaultManager.currentDirectoryPath.js;
     const s = $.NSString.stringWithContentsOfFileEncodingError(
-      cwd + '/src/content.js', $.NSUTF8StringEncoding, null);
-    if (!s || !s.js) throw new Error('content.js를 읽을 수 없음 — repo 루트에서 실행했는지 확인');
+      cwd + '/src/' + rel, $.NSUTF8StringEncoding, null);
+    if (!s || !s.js) throw new Error(rel + '을(를) 읽을 수 없음 — repo 루트에서 실행했는지 확인');
     return s.js;
   };
   exitWith = (code) => { if (code) throw new Error('TESTS FAILED'); };
@@ -44,7 +44,7 @@ const assert = {
   },
 };
 
-const src = readContentJs();
+const src = readFile('popup/shared.js') + '\n' + readFile('content.js');
 
 // ── 함수 추출 유틸 ───────────────────────────────────────
 
@@ -641,7 +641,7 @@ test('자동 번역: 번역해 둔 페이지에서 설정을 켜면 바로 시�
     const noop = () => {};
     const { setupSettingsSync } = load(['setupSettingsSync'], {
       chrome: { storage: { onChanged: { addListener: (f) => { onChanged = f; } } } },
-      chatUi: null, settings: { autoTranslate: before }, tintKey: () => '', normalizeSettings: (s) => s, manualRunning, hasTranslation: () => translated,
+      chatUi: null, settings: { autoTranslate: before }, tintKey: () => '', settingsFrom: (s) => s, manualRunning, hasTranslation: () => translated,
       renderProgress: noop, renderPageButton: noop, renderChatPresets: noop, hideImageButton: noop, renderAutoProgress: noop,
       closeSelectionTranslate: noop, startAuto: () => did.push('start'), stopAuto: () => did.push('stop'),
     });
@@ -1318,7 +1318,7 @@ test('질문 버튼: 어디서나 아이콘이고 번역 버튼과 함께 숨으
       classList: { toggle: (name, value) => { on[name] = value; } },
     };
     const ui = { launcher, panel: { hidden: true }, host: { isConnected: true, remove: () => { on.removed = true; } } };
-    const { renderChatLauncher } = load(['renderChatLauncher', 'shortcutText', 'chatLauncherLabel', 'isChatBusy'], {
+    const { renderChatLauncher } = load(['renderChatLauncher', 'formatShortcut', 'chatLauncherLabel', 'isChatBusy'], {
       settings: { chatButton, shortcutChat: 'Alt+KeyX' }, PAGE_BUTTON_ID: 'b',
       document: {}, pageUi: () => (hasPageButton ? {} : null), chatList: state ? [{ turns: [{ state, phase }] }] : [], chatOpen: false, chatUi: ui,
       pageButtonHidden: true, chatLauncherCalled: false, lastLauncherLabel: '', callChatLauncher: () => {}, showChatPanel: () => {}, withoutObserving: (fn) => fn(), buildChatUi: () => ui,

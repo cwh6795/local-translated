@@ -10,46 +10,6 @@
  * 이 페이지는 storage에 쓰기만 하고 번역 파이프라인과 직접 통신하지 않는다.
  */
 
-// popup.js / background.js의 DEFAULT_SETTINGS와 키·값이 정확히 일치해야 함
-const DEFAULT_SETTINGS = {
-  serverUrl: 'http://localhost:1234',
-  apiToken: '',
-  model: 'qwen3:8b',
-  sourceLang: 'auto',
-  translationMode: 'batch',
-  maxTokens: 0,
-  apiTimeout: 0,
-  reasoningEffort: 'none',
-  maxSegmentChars: 0,
-  nodeFallback: true,
-  filterEnabled: false,
-  contextEnabled: true,
-  maxConcurrentRequests: 1,
-  temperature: '',           // 빈 값 = 보내지 않음(서버 기본값)
-  topP: '',
-  topK: '',
-  highlightTranslated: false,
-  highlightColor: '#7f77dd',
-  highlightStrength: 'light',
-  switchEffect: 'wave',
-  smoothHeight: true,
-  progressStyle: 'bar',
-  saveTranslations: true,
-  autoTranslate: true,
-  shortcutTranslate: 'Alt+KeyA', // 번역/취소. 빈 문자열이면 끔
-  shortcutToggle: 'Alt+KeyZ',    // 원문 ↔ 번역
-  shortcutChat: 'Alt+KeyX',      // 질문하기
-  pageButton: 'auto',           // 'auto'(외국어 페이지에만) | 'on' | 'off'
-  pageButtonIdleSec: 3,         // 가만히 있으면 버튼을 숨기기까지의 초. 0 = 숨기지 않음
-  selectionTranslate: true,  // 글을 선택하면 번역 버튼을 띄운다 (content가 소비)
-  chatButton: true,          // 페이지 구석의 질문 버튼 (content가 소비)
-  chatPresets: ['세 줄로 요약해줘', '쉽게 설명해줘', '핵심 용어를 설명해줘'], // 질문 창에 미리 두는 질문 (content가 소비)
-  imageButton: true,         // 사진에 마우스를 올리면 질문 버튼 (content가 소비)
-  imagePresets: ['이 사진 설명해줘', '사진 속 글자 번역해줘', '이 도표 해석해줘'], // 사진에 미리 두는 질문 (content가 소비)
-  servers: [],               // 등록 서버 [{id, name, serverUrl, apiToken, model}] — serverList() 참고
-  activeServerId: '',
-};
-
 // 폼 필드 정의 — id는 설정 키와 동일. kind가 값 읽기/쓰기 방식을 결정
 const FIELDS = [
   { id: 'sourceLang', kind: 'select' },
@@ -143,7 +103,7 @@ function setupTokenReveal() {
 
 function loadSettings() {
   chrome.storage.local.get('settings', (data) => {
-    current = normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}) });
+    current = settingsFrom(data.settings);
     applySettingsToForm(current);
     renderSummaries();
     renderServers();
@@ -151,38 +111,8 @@ function loadSettings() {
   });
 }
 
-// 옛 키 승계 전용 순수 함수 — lmStudioUrl → serverUrl (2026-07-26 백엔드 중립 리네임).
-// background.js/popup.js/content.js에 같은 형태로 중복 존재 (모듈 시스템 없음)
-function normalizeSettings(raw) {
-  const s = { ...(raw || {}) };
-  if (s.serverUrl === undefined && typeof s.lmStudioUrl === 'string') {
-    s.serverUrl = s.lmStudioUrl;
-  }
-  delete s.lmStudioUrl;
-  if (s.progressStyle === 'circle') s.progressStyle = 'bar'; // 없앤 도넛 표시
-  return s;
-}
-
-// 부분 갱신 — 팝업도 같은 storage 키를 쓰므로 전체 객체를 통째로 덮어쓰면 안 된다
-// (읽은 뒤 patch만 얹어 저장). 같은 페이지 내 연속 저장은 promise 체인으로 직렬화
-let settingsWriteChain = Promise.resolve();
-function writeSettings(patch, done) {
-  settingsWriteChain = settingsWriteChain.then(() => new Promise((resolve) => {
-    chrome.storage.local.get('settings', (data) => {
-      // 함수 patch는 저장 직전의 최신 값으로 계산 — servers 배열을 낡은 스냅샷으로 덮지 않기 위함
-      if (typeof patch === 'function') {
-        patch = patch(normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}) }));
-      }
-      const merged = normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}), ...patch });
-      chrome.storage.local.set({ settings: merged }, () => {
-        const err = chrome.runtime.lastError;
-        if (!err) syncFromSettings(merged);
-        if (done) done(err);
-        resolve();
-      });
-    });
-  }));
-  return settingsWriteChain;
+function onSettingsWritten(merged, err) {
+  if (!err) syncFromSettings(merged);
 }
 
 // ── 폼 ↔ 설정 ───────────────────────────────────────────
@@ -245,14 +175,6 @@ function applySettingsToForm(s, skipActive) {
   renderHighlightSample();
 }
 
-// content.js에 같은 함수가 중복 존재 (모듈 시스템 없음)
-function highlightTint(color, strength, dark) {
-  const [, hex] = /^#([0-9a-f]{6})$/i.exec(color) || ['', '7f77dd'];
-  const [r, g, b] = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16));
-  const alpha = { medium: [0.2, 0.28], strong: [0.35, 0.45] }[strength] || [0.1, 0.16];
-  return `rgba(${r}, ${g}, ${b}, ${alpha[dark ? 1 : 0]})`;
-}
-
 // 고르는 동안에도 바로 보여준다
 function setupHighlightSample() {
   for (const id of ['highlightColor', 'highlightStrength']) $(`#${id}`).addEventListener('input', renderHighlightSample);
@@ -288,18 +210,6 @@ function setupFieldListeners() {
 
 // ── 단축키 입력 ─────────────────────────────────────────
 
-// content.js에 같은 함수가 중복 존재 (모듈 시스템 없음)
-function shortcutFromEvent(e) {
-  return (e.ctrlKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '')
-    + (e.shiftKey ? 'Shift+' : '') + (e.metaKey ? 'Meta+' : '') + e.code;
-}
-
-function formatShortcut(value) {
-  if (!value) return '';
-  const symbols = { Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Meta: '⌘' };
-  return value.split('+').map((part) => symbols[part] || part.replace(/^(Key|Digit)/, '')).join('');
-}
-
 // 누른 키를 어떻게 처리할지: {save} | {error} | {blur} | null(무시 — 조합키만 누른 상태, Tab 이동)
 function readShortcutKey(e, others) {
   const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
@@ -333,7 +243,7 @@ function setupShortcutFields() {
 function setupStorageSync() {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes.settings) return;
-    syncFromSettings(normalizeSettings({ ...DEFAULT_SETTINGS, ...(changes.settings.newValue || {}) }));
+    syncFromSettings(settingsFrom(changes.settings.newValue));
   });
 }
 
@@ -350,52 +260,7 @@ function syncFromSettings(next) {
   else renderModelPicker();
 }
 
-// ── 등록 서버 목록 (popup.js/options.js에 같은 형태로 중복 존재) ──
-// 실제로 쓰이는 값은 항상 최상위 serverUrl/apiToken/model이고, servers는 그 값들의 보관함이다.
-// 서버 전환 = 보관함의 값을 최상위로 복사. 덕분에 background는 목록의 존재를 몰라도 된다.
-
-// 목록이 비어 있으면(도입 이전 설정) 최상위 값을 1번 서버로 취급
-function serverList(s) {
-  if (Array.isArray(s.servers) && s.servers.length > 0) return s.servers;
-  return [{ id: 'default', name: '', serverUrl: s.serverUrl, apiToken: s.apiToken, model: s.model }];
-}
-
-function activeServer(s) {
-  const list = serverList(s);
-  return list.find((x) => x.id === s.activeServerId) || list[0];
-}
-
-function selectServerPatch(s, id) {
-  const target = serverList(s).find((x) => x.id === id);
-  if (!target) return {};
-  return {
-    activeServerId: id,
-    serverUrl: target.serverUrl,
-    apiToken: target.apiToken,
-    model: target.model,
-  };
-}
-
-function serverLabel(server) {
-  const host = formatServerHost(server.serverUrl);
-  return server.name ? `${server.name} (${host})` : host;
-}
-
-// 파싱 실패 시 원문 그대로
-function formatServerHost(url) {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
-}
-
-// 해당 서버의 값을 바꾼다. 지금 쓰는 서버라면 최상위 값에도 반영
-function updateServerPatch(s, id, changes) {
-  const servers = serverList(s).map((x) => (x.id === id ? { ...x, ...changes } : x));
-  const next = { ...s, servers, activeServerId: activeServer(s).id };
-  return { servers, ...selectServerPatch(next, next.activeServerId) };
-}
+// ── 등록 서버 목록 ────────────────────────────────────────
 
 // model을 비워두면 목록을 처음 읽었을 때 자동으로 채운다 (refreshModels)
 function addServerPatch(s, id) {
@@ -853,14 +718,6 @@ function addAddressFix(row, server, onChange) {
 }
 
 // ── 모델 목록 / 연결 테스트 ─────────────────────────────
-
-// background.js/popup.js에 같은 함수가 중복 존재 (모듈 시스템 없음)
-function buildApiHeaders(settings) {
-  const headers = { 'Content-Type': 'application/json' };
-  const token = (settings && settings.apiToken || '').trim();
-  if (token) headers['Authorization'] = `Bearer ${token}`;
-  return headers;
-}
 
 // 새 서버의 첫 모델 자동 선택 — 임베딩 모델은 번역에 못 쓰므로 뒤로
 function pickDefaultModel(ids) {

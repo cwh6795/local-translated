@@ -593,7 +593,7 @@ popup                                     options (넓은 화면)
 
 | 필드 | 기본값 | 설명 |
 |------|--------|------|
-| `serverUrl` | `http://localhost:1234` | 로컬 LLM 서버 주소 (LM Studio, vLLM, Ollama 등). 옛 키 `lmStudioUrl`은 `normalizeSettings()`가 승계 |
+| `serverUrl` | `http://localhost:1234` | 로컬 LLM 서버 주소 (LM Studio, vLLM, Ollama 등). 옛 키 `lmStudioUrl`은 `settingsFrom()`이 승계 |
 | `model` | `qwen3:8b` | 사용할 모델 이름 |
 | `sourceLang` | `auto` | `auto` 또는 `en`, `ja`, `zh`, `de`, `fr`, `es` |
 | `translationMode` | `batch` | `batch`(빠름, 배치 단위 컨텍스트) / `full`(느림, 전체 페이지 컨텍스트) |
@@ -622,7 +622,7 @@ popup                                     options (넓은 화면)
 설정 페이지 분리로 `settings` 키에 쓰는 컨텍스트가 popup·options 둘이 됐다. 지켜야 할 세 가지:
 
 1. **쓰기는 항상 부분 갱신** — `writeSettings(patch)`가 `get` → 병합 → `set`. 전체 객체를 통째로 저장하면 그 사이 다른 페이지가 저장한 변경이 소실된다. 같은 페이지 내 연속 저장은 promise 체인으로 직렬화
-2. **읽기는 항상 `normalizeSettings()`를 거침** — 옛 `lmStudioUrl` 값을 `serverUrl`로 승계하는 지점. popup/options/background/content 네 곳 모두에 같은 형태로 존재하고, 하나라도 빠지면 그 컨텍스트만 기본 주소로 되돌아간다. `serverUrl`이 이미 있으면 옛 키는 무시
+2. **읽기는 항상 `settingsFrom()`을 거침** — 옛 `lmStudioUrl` 값을 `serverUrl`로 승계하는 지점. `popup/shared.js`에 하나만 있고 네 곳이 함께 쓴다. `serverUrl`이 이미 있으면 옛 키는 무시
 3. **background는 세션 시작마다 재로드** — `handleStartTranslate()`가 `await loadSettings()`. popup이 `start-translate`에 실어 보내는 건 실행용 2개(`sourceLang`/`translationMode`)뿐이라, options에서 바뀐 서버·튜닝 설정은 이 재로드로만 신선해진다. (기동 시 1회 로드에만 의존하던 옛 구조는 팝업이 매번 전체 설정을 보내서 가려져 있던 버그였음)
 
 화면 동기화는 별개로 `chrome.storage.onChanged`가 담당한다 — `sourceLang`/`translationMode`가 양쪽에 노출되므로 한쪽 변경이 다른 쪽 폼에 반영돼야 하고, popup은 `serverUrl` 변경 시 연결 상태도 다시 확인한다. options는 편집 중(`document.activeElement`) 입력을 갱신에서 제외해 커서가 튀지 않게 한다. Safari에서 이 이벤트가 안 와도 저장값·번역 동작은 위 1~3이 독립적으로 보장한다.

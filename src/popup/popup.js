@@ -15,46 +15,6 @@
  * persistent console에서 로그를 확인할 수 있어야 함.
  */
 
-// options.js / background.js의 DEFAULT_SETTINGS와 키·값이 정확히 일치해야 함
-const DEFAULT_SETTINGS = {
-  serverUrl: 'http://localhost:1234',
-  apiToken: '',              // 비어있으면 Authorization 헤더를 안 보냄
-  model: 'qwen3:8b',
-  maxSegmentChars: 0,
-  nodeFallback: true,
-  filterEnabled: false,      // LLM-based pre-filter for non-translatable units
-  contextEnabled: true,      // document-wide context block (metadata + LLM brief)
-  maxConcurrentRequests: 1,  // 전역 동시 LLM 요청 수 (서버 병렬 설정과 맞출 것)
-  temperature: '',           // 빈 값 = 보내지 않음(서버 기본값)
-  topP: '',
-  topK: '',
-  sourceLang: 'auto',
-  translationMode: 'batch',  // 'batch' | 'full'
-  maxTokens: 0,              // 0 = auto-calculate
-  apiTimeout: 0,             // 0 = auto-calculate
-  reasoningEffort: 'none',   // 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-  highlightTranslated: false, // 번역한 글에 옅은 배경 (content script가 소비)
-  highlightColor: '#7f77dd',
-  highlightStrength: 'light', // 'light' | 'medium' | 'strong'
-  switchEffect: 'wave',      // 'fade' | 'wave' | 'none' — 원문 ↔ 번역 전환 (content script가 소비)
-  smoothHeight: true,        // 글 길이가 달라질 때 높이를 서서히 (content script가 소비)
-  progressStyle: 'bar',      // 'bar' | 'none' — 페이지 하단 진행 막대 (content script가 소비)
-  saveTranslations: true,    // 번역을 저장해 두고 같은 글에 다시 쓴다 (options에서 편집)
-  autoTranslate: true,       // 새로 나타난 글 자동 번역 (options에서 편집, content가 소비)
-  shortcutTranslate: 'Alt+KeyA', // 번역/취소. 빈 문자열이면 끔
-  shortcutToggle: 'Alt+KeyZ',    // 원문 ↔ 번역
-  shortcutChat: 'Alt+KeyX',      // 질문하기
-  pageButton: 'auto',           // 'auto'(외국어 페이지에만) | 'on' | 'off'
-  pageButtonIdleSec: 3,         // 가만히 있으면 버튼을 숨기기까지의 초. 0 = 숨기지 않음
-  selectionTranslate: true,  // 글을 선택하면 번역 버튼을 띄운다 (content가 소비)
-  chatButton: true,          // 페이지 구석의 질문 버튼 (content가 소비)
-  chatPresets: ['세 줄로 요약해줘', '쉽게 설명해줘', '핵심 용어를 설명해줘'], // 질문 창에 미리 두는 질문 (content가 소비)
-  imageButton: true,         // 사진에 마우스를 올리면 질문 버튼 (content가 소비)
-  imagePresets: ['이 사진 설명해줘', '사진 속 글자 번역해줘', '이 도표 해석해줘'], // 사진에 미리 두는 질문 (content가 소비)
-  servers: [],               // 등록 서버 [{id, name, serverUrl, apiToken, model}] — serverList() 참고
-  activeServerId: '',
-};
-
 // DOM 요소
 const $ = (sel) => document.querySelector(sel);
 
@@ -210,32 +170,10 @@ function placeDoneText() {
 
 function loadSettings() {
   chrome.storage.local.get('settings', (data) => {
-    settings = normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}) });
+    settings = settingsFrom(data.settings);
     applySettingsToForm(settings);
     checkConnection();
   });
-}
-
-// 옛 키 승계 전용 순수 함수 — lmStudioUrl → serverUrl (2026-07-26 백엔드 중립 리네임).
-// background.js/options.js/content.js에 같은 형태로 중복 존재 (모듈 시스템 없음)
-function normalizeSettings(raw) {
-  const s = { ...(raw || {}) };
-  if (s.serverUrl === undefined && typeof s.lmStudioUrl === 'string') {
-    s.serverUrl = s.lmStudioUrl;
-  }
-  delete s.lmStudioUrl;
-  if (s.progressStyle === 'circle') s.progressStyle = 'bar'; // 없앤 도넛 표시
-  return s;
-}
-
-// 연결 확인 요청도 번역 요청과 같은 인증을 써야 한다 — 토큰이 필요한 서버에서
-// /v1/models가 401로 떨어지면 서버가 멀쩡한데도 '연결 실패'로 보이기 때문.
-// background.js에 같은 함수가 중복 존재 (모듈 시스템 없음)
-function buildApiHeaders(settings) {
-  const headers = { 'Content-Type': 'application/json' };
-  const token = (settings && settings.apiToken || '').trim();
-  if (token) headers['Authorization'] = `Bearer ${token}`;
-  return headers;
 }
 
 // 팝업이 편집하는 건 실행용 2개와 서버·모델 선택뿐 — 나머지는 options 페이지 소관이라 폼이 없다
@@ -284,25 +222,9 @@ function modelChoices(ids, model) {
   return { options, disabled: known.length === 0 };
 }
 
-// 부분 갱신 — options 페이지도 같은 storage 키를 쓰므로 팝업이 들고 있는 스냅샷을
-// 통째로 저장하면 그 사이 저장된 다른 페이지의 변경이 소실된다 (읽은 뒤 patch만 얹음)
-let settingsWriteChain = Promise.resolve();
-function writeSettings(patch, done) {
-  settingsWriteChain = settingsWriteChain.then(() => new Promise((resolve) => {
-    chrome.storage.local.get('settings', (data) => {
-      // 함수 patch는 저장 직전의 최신 값으로 계산 — servers 배열을 낡은 스냅샷으로 덮지 않기 위함
-      if (typeof patch === 'function') {
-        patch = patch(normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}) }));
-      }
-      const merged = normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}), ...patch });
-      chrome.storage.local.set({ settings: merged }, () => {
-        settings = merged;
-        if (done) done(chrome.runtime.lastError);
-        resolve();
-      });
-    });
-  }));
-  return settingsWriteChain;
+// 저장에 실패해도 고른 값으로 이번 번역은 한다
+function onSettingsWritten(merged) {
+  settings = merged;
 }
 
 // options 페이지·다른 창의 변경을 반영. sourceLang/translationMode는 양쪽에 노출되므로
@@ -312,49 +234,12 @@ function writeSettings(patch, done) {
 function setupStorageSync() {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes.settings) return;
-    const next = normalizeSettings({ ...DEFAULT_SETTINGS, ...(changes.settings.newValue || {}) });
+    const next = settingsFrom(changes.settings.newValue);
     const connChanged = next.serverUrl !== settings.serverUrl || next.apiToken !== settings.apiToken;
     settings = next;
     applySettingsToForm(next);
     if (connChanged) checkConnection();
   });
-}
-
-// ── 등록 서버 목록 (popup.js/options.js에 같은 형태로 중복 존재) ──
-// 실제로 쓰이는 값은 항상 최상위 serverUrl/apiToken/model이고, servers는 그 값들의 보관함이다.
-// 서버 전환 = 보관함의 값을 최상위로 복사. 덕분에 background는 목록의 존재를 몰라도 된다.
-
-// 목록이 비어 있으면(도입 이전 설정) 최상위 값을 1번 서버로 취급
-function serverList(s) {
-  if (Array.isArray(s.servers) && s.servers.length > 0) return s.servers;
-  return [{ id: 'default', name: '', serverUrl: s.serverUrl, apiToken: s.apiToken, model: s.model }];
-}
-
-function activeServer(s) {
-  const list = serverList(s);
-  return list.find((x) => x.id === s.activeServerId) || list[0];
-}
-
-function selectServerPatch(s, id) {
-  const target = serverList(s).find((x) => x.id === id);
-  if (!target) return {};
-  return {
-    activeServerId: id,
-    serverUrl: target.serverUrl,
-    apiToken: target.apiToken,
-    model: target.model,
-  };
-}
-
-function updateServerPatch(s, id, changes) {
-  const servers = serverList(s).map((x) => (x.id === id ? { ...x, ...changes } : x));
-  const next = { ...s, servers, activeServerId: activeServer(s).id };
-  return { servers, ...selectServerPatch(next, next.activeServerId) };
-}
-
-function serverLabel(server) {
-  const host = formatServerHost(server.serverUrl);
-  return server.name ? `${server.name} (${host})` : host;
 }
 
 // ── 연결 상태 체크 (popup에서 직접 fetch) ────────────────
@@ -376,16 +261,6 @@ async function checkConnection() {
   setStatus('connected', `연결됨 (${formatServerHost(settings.serverUrl.replace(/\/$/, ''))})`);
   modelIds = result.ids;
   renderModelSelect();
-}
-
-// 상태 표시줄엔 제품명 대신 실제 호스트를 보여준다 — 백엔드가 무엇이든 문구가 틀리지 않고,
-// 여러 서버를 오갈 때 지금 어디에 붙었는지가 바로 보임. 파싱 실패 시 원문 그대로
-function formatServerHost(url) {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
 }
 
 function setStatus(type, text) {

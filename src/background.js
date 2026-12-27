@@ -16,47 +16,6 @@ const CONFIG = {
 
 // ── 상태 ─────────────────────────────────────────────────
 
-// 설정 기본값 — popup.js / options.js의 DEFAULT_SETTINGS와 키·값이 정확히 일치해야 함
-// (모듈 시스템이 없어 중복 배치. 통합한다면 normalizeSettings와 한 덩어리로)
-const DEFAULT_SETTINGS = {
-  serverUrl: 'http://localhost:1234',
-  apiToken: '',
-  model: 'qwen3:8b',
-  sourceLang: 'auto',
-  translationMode: 'batch',
-  maxTokens: 0,
-  apiTimeout: 0,
-  reasoningEffort: 'none',
-  maxSegmentChars: 0,
-  nodeFallback: true,
-  filterEnabled: false,
-  contextEnabled: true,
-  maxConcurrentRequests: 1,
-  temperature: '',           // 빈 값 = 보내지 않음(서버 기본값)
-  topP: '',
-  topK: '',
-  highlightTranslated: false, // 번역한 글에 옅은 배경 (content script가 소비)
-  highlightColor: '#7f77dd',
-  highlightStrength: 'light', // 'light' | 'medium' | 'strong'
-  switchEffect: 'wave',      // 'fade' | 'wave' | 'none' — 원문 ↔ 번역 전환 (content script가 소비)
-  smoothHeight: true,        // 글 길이가 달라질 때 높이를 서서히 (content script가 소비)
-  progressStyle: 'bar',      // content script 전용 표시 설정 (background는 소비 안 함, 3파일 일치용)
-  saveTranslations: true,    // 번역을 저장해 두고 같은 글에 다시 쓴다
-  autoTranslate: true,       // 번역을 마친 페이지에서 새로 나타난 글을 이어서 번역
-  shortcutTranslate: 'Alt+KeyA', // 번역/취소. 빈 문자열이면 끔
-  shortcutToggle: 'Alt+KeyZ',    // 원문 ↔ 번역
-  shortcutChat: 'Alt+KeyX',      // 질문하기
-  pageButton: 'auto',           // 'auto'(외국어 페이지에만) | 'on' | 'off'
-  pageButtonIdleSec: 3,         // 가만히 있으면 버튼을 숨기기까지의 초. 0 = 숨기지 않음
-  selectionTranslate: true,  // 글을 선택하면 번역 버튼을 띄운다 (content가 소비)
-  chatButton: true,          // 페이지 구석의 질문 버튼 (content가 소비)
-  chatPresets: ['세 줄로 요약해줘', '쉽게 설명해줘', '핵심 용어를 설명해줘'], // 질문 창에 미리 두는 질문 (content가 소비)
-  imageButton: true,         // 사진에 마우스를 올리면 질문 버튼 (content가 소비)
-  imagePresets: ['이 사진 설명해줘', '사진 속 글자 번역해줘', '이 도표 해석해줘'], // 사진에 미리 두는 질문 (content가 소비)
-  servers: [],               // 등록 서버 목록 (popup/options 전용 — background는 위 serverUrl/apiToken/model만 봄)
-  activeServerId: '',
-};
-
 let settings = { ...DEFAULT_SETTINGS };
 
 // ── 탭별 번역 세션 ───────────────────────────────────────
@@ -406,35 +365,10 @@ startInFlightSweeper();
 function loadSettings() {
   return new Promise((resolve) => {
     chrome.storage.local.get('settings', (data) => {
-      settings = normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}) });
+      settings = settingsFrom(data.settings);
       resolve();
     });
   });
-}
-
-// 옛 키 승계 전용 순수 함수 — lmStudioUrl → serverUrl (2026-07-26 백엔드 중립 리네임).
-// settings를 읽는 모든 컨텍스트(popup/options/background/content)에 같은 형태로 존재.
-// serverUrl이 이미 있으면 옛 키는 무시 — 다운그레이드 후 재업그레이드에서 옛 값이 새 값을
-// 덮어쓰지 않도록. 쓰기 경로가 이 결과를 저장하므로 옛 키는 첫 저장 시 storage에서 소멸
-function normalizeSettings(raw) {
-  const s = { ...(raw || {}) };
-  if (s.serverUrl === undefined && typeof s.lmStudioUrl === 'string') {
-    s.serverUrl = s.lmStudioUrl;
-  }
-  delete s.lmStudioUrl;
-  if (s.progressStyle === 'circle') s.progressStyle = 'bar'; // 없앤 도넛 표시
-  return s;
-}
-
-// LLM 서버로 나가는 모든 요청의 공통 헤더. apiToken이 비어있으면 Authorization 자체를
-// 붙이지 않는다 — 토큰을 안 쓰는 로컬 서버에 빈 Bearer가 나가서 401이 뜨는 일이 없도록
-// (즉 기본 설정에서는 이 기능 도입 이전과 완전히 동일한 요청). popup.js에도 같은 함수가
-// 중복 존재 (모듈 시스템 없음 — 연결 확인 요청도 같은 인증을 써야 함)
-function buildApiHeaders(settings) {
-  const headers = { 'Content-Type': 'application/json' };
-  const token = (settings && settings.apiToken || '').trim();
-  if (token) headers['Authorization'] = `Bearer ${token}`;
-  return headers;
 }
 
 // ── 메시지 리스너 ────────────────────────────────────────
@@ -575,7 +509,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
   await loadSettings();
 
   // 설정 병합 (incoming은 부분 설정일 수 있음)
-  const mergedSettings = normalizeSettings({ ...settings, ...incomingSettings });
+  const mergedSettings = { ...settings, ...incomingSettings };
 
   // 전역 세마포어 한도 갱신 — 설정은 전역 storage라 마지막 시작 세션 값이 곧 현재 설정값
   llmSemaphore.setLimit(effectiveMaxConcurrent(mergedSettings));
@@ -1386,12 +1320,6 @@ function fanOutTranslations(translations, groups) {
 // ── 문맥 주입: 순수 함수 (JSC 테스트 가능) ───────────────
 // 문서 전역 컨텍스트 블록(메타데이터 + LLM 브리프)의 파싱/조립.
 // 스펙: docs/superpowers/specs/2026-07-19-context-injection-design.md
-
-// content.js의 동명 함수와 동일 구현 (countUnicodeRange와 같은 의도적 중복 —
-// 공유 모듈로 리팩터링 시 함께 정리)
-function stripMarkers(text) {
-  return text.replace(/<\/?[a-z][a-z-]*[0-9]+\/?>/g, '');
-}
 
 // 브리프 생성용 샘플: 유닛 평문(마커 제거)을 앞에서부터 누적 1500자 도달까지 수집
 function buildBriefSample(units) {
@@ -2732,32 +2660,4 @@ function detectLanguage(text) {
   if (latinRatio > 0.5) return 'en';
 
   return 'en';
-}
-
-function countUnicodeRange(text, start, end) {
-  let count = 0;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code >= start && code <= end) count++;
-  }
-  return count;
-}
-
-function countLatinLetters(text) {
-  return (text.match(/[a-zA-Z]/g) || []).length;
-}
-
-function countAllLetters(text) {
-  // Safari: regex character class에서 CJK/Hangul 범위가 Invalid regular expression를 뱉음
-  // countUnicodeRange로 script별 글자 수 합산
-  const ascii = (text.match(/[a-zA-Z]/g) || []).length;
-  const ko = countUnicodeRange(text, 0xAC00, 0xD7A3) +
-             countUnicodeRange(text, 0x1100, 0x11FF) +
-             countUnicodeRange(text, 0x3130, 0x318F);
-  const ja = countUnicodeRange(text, 0x3040, 0x309F) +
-             countUnicodeRange(text, 0x30A0, 0x30FF);
-  const zh = countUnicodeRange(text, 0x4E00, 0x9FFF) +
-             countUnicodeRange(text, 0x3400, 0x4DBF);
-  const ru = countUnicodeRange(text, 0x0400, 0x04FF);
-  return ascii + ko + ja + zh + ru;
 }

@@ -15,19 +15,19 @@
 
 // ── 런타임 셔틀 (node / osascript JXA 겸용) ──────────────
 
-let readBackgroundJs, exitWith;
+let readFile, exitWith;
 if (typeof require === 'function') {
   const fs = require('fs');
   const path = require('path');
-  readBackgroundJs = () => fs.readFileSync(path.join(__dirname, '..', 'src', 'background.js'), 'utf8');
+  readFile = (rel) => fs.readFileSync(path.join(__dirname, '..', 'src', rel), 'utf8');
   exitWith = (code) => process.exit(code);
 } else {
   ObjC.import('Foundation');
-  readBackgroundJs = () => {
+  readFile = (rel) => {
     const cwd = $.NSFileManager.defaultManager.currentDirectoryPath.js;
     const s = $.NSString.stringWithContentsOfFileEncodingError(
-      cwd + '/src/background.js', $.NSUTF8StringEncoding, null);
-    if (!s || !s.js) throw new Error('background.js를 읽을 수 없음 — repo 루트에서 실행했는지 확인');
+      cwd + '/src/' + rel, $.NSUTF8StringEncoding, null);
+    if (!s || !s.js) throw new Error(rel + '을(를) 읽을 수 없음 — repo 루트에서 실행했는지 확인');
     return s.js;
   };
   exitWith = (code) => { if (code) throw new Error('TESTS FAILED'); };
@@ -40,7 +40,7 @@ const assert = {
   },
 };
 
-const src = readBackgroundJs();
+const src = readFile('popup/shared.js') + '\n' + readFile('background.js');
 
 function extract(name) {
   const m = src.match(new RegExp('function ' + name + '\\([\\s\\S]*?\\n\\}'));
@@ -813,11 +813,7 @@ test('normalizeSettings: 옛 키가 문자열이 아니거나 입력이 비어�
   assert.strictEqual(normalizeSettings({ serverUrl: 'http://x:1' }).serverUrl, 'http://x:1', '옛 키 없는 정상 입력');
 });
 
-test('배선: settings 읽기 경로가 normalizeSettings를 거침', () => {
-  assert.ok(src.includes('settings = normalizeSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}) })'),
-    'loadSettings가 정규화를 거쳐야 옛 키가 승계됨');
-  assert.ok(src.includes('const mergedSettings = normalizeSettings({ ...settings, ...incomingSettings })'),
-    'popup이 보낸 부분 설정과 병합할 때도 정규화');
+test('배선: 옛 주소 키를 직접 읽지 않는다', () => {
   assert.ok(!src.includes('settings.lmStudioUrl'), 'background 어디에도 옛 키 소비가 남으면 안 됨');
   assert.ok(src.includes('settings.serverUrl.replace'), 'API 호출은 serverUrl을 씀');
 });
@@ -1032,9 +1028,8 @@ function runSessionWith(duringTranslate, { state = {}, stored = {}, units = [{ i
     AbortController: function () { this.signal = {}; this.abort = () => {}; },
     Promise: Object.assign(function (run) { run(() => {}); }, { resolve: () => syncPromise() }),
     console: { log() {}, error() {} },
-    settings: {},
+    settings: { filterEnabled: false, ...stored },
     loadSettings: () => { if (whilePreparing) whilePreparing(fns, 7); },
-    normalizeSettings: (s) => ({ ...s, filterEnabled: false, ...stored }),
     filterUnits: (units) => ({ filtered: units, skipped: [] }),
     llmSemaphore: { setLimit() {} },
     effectiveMaxConcurrent: () => 1,
