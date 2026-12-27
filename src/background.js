@@ -1293,7 +1293,7 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
       }
 
       const data = await response.json();
-      const rawResponse = data.choices?.[0]?.message?.content || '';
+      const rawResponse = answerOf(data);
 
       console.log(`[LM Translate Background] ── FILTER RESPONSE JSON ──`);
       console.log(JSON.stringify(data, null, 2));
@@ -1569,7 +1569,7 @@ List up to 15 key terms in the Glossary that must be translated consistently acr
       }
 
       const data = await response.json();
-      const rawResponse = data.choices?.[0]?.message?.content || '';
+      const rawResponse = answerOf(data);
       console.log(`[LM Translate Background] ── BRIEF RESPONSE TEXT ──`);
       console.log(rawResponse);
 
@@ -2434,6 +2434,11 @@ function visibleAnswer(raw) {
   return raw.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
 }
 
+// 한 번에 온 응답의 답. 받는 곳마다 content를 직접 읽으면 생각이 답에 섞인다
+function answerOf(data) {
+  return visibleAnswer(data.choices?.[0]?.message?.content || '');
+}
+
 // 화면에 보여줄 생각 내용. 깊게 생각하면 수만 자가 되므로 최근 부분만 남긴다(대화와 함께 저장된다)
 const CHAT_THINKING_MAX = 20000;
 function visibleThinking(raw, reasoning) {
@@ -2590,7 +2595,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
         console.log(responseText);
 
         if (data.choices && data.choices[0] && data.choices[0].message) {
-          return data.choices[0].message.content;
+          return answerOf(data);
         }
 
         throw new Error('예상과 다른 API 응답 형식 — choices[0].message 없음');

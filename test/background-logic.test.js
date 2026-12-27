@@ -1648,6 +1648,10 @@ test('질문하기: 답에 섞인 <think>는 닫히기 전에도 보이지 않�
   const { visibleAnswer } = load(['visibleAnswer']);
   assert.strictEqual(visibleAnswer('<think>음'), '');
   assert.strictEqual(visibleAnswer('<think>음</think>\n답'), '답');
+  const { answerOf } = load(['answerOf', 'visibleAnswer']);
+  assert.strictEqual(answerOf({ choices: [{ message: { content: '<think>0: 음</think>\n0: 답' } }] }), '0: 답');
+  assert.strictEqual(answerOf({}), '');
+  for (const name of ['filterUnits', 'buildContextBlock', 'callChatCompletions']) assert.ok(extract(name).includes('answerOf(data)'), name);
 });
 
 test('질문하기: 다이얼로 고른 생각 정도가 설정보다 먼저고, 토큰도 그만큼 더 준다', () => {
