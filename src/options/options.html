@@ -20,6 +20,9 @@
         <li><button class="nav-item" data-section="performance"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.6 19a9 9 0 1 1 12.8 0"/><path d="M12 14l4-5"/></svg></span><span class="nav-name">성능</span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button></li>
         <li><button class="nav-item" data-section="display"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><path d="M9 12a3 3 0 1 0 6 0a3 3 0 0 0-6 0"/></svg></span><span class="nav-name">표시</span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button></li>
       </ul>
+      <ul class="nav-list">
+        <li><button class="nav-item" data-section="report"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0-18 0M12 8h.01M11 12h1v4h1"/></svg></span><span class="nav-name">번역 정보</span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button></li>
+      </ul>
       <button class="btn-reset" id="resetDefaults" title="서버 정보는 유지됩니다">기본값으로 복원</button>
       <p class="note reset-note">서버 정보는 그대로 둡니다.</p>
     </nav>
@@ -28,6 +31,7 @@
       <header class="page-head">
         <button class="nav-back" id="navBack"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>설정</button>
         <h2 id="pageTitle"></h2>
+        <button class="report-copy" id="reportCopy" hidden>복사</button>
       </header>
       <div class="save-toast" id="saveToast">저장됨 ✓</div>
 
@@ -434,6 +438,11 @@
             </div>
           </div>
         </div>
+      </section>
+
+      <section class="panel" id="panel-report" aria-labelledby="pageTitle" hidden>
+        <p class="report-page" id="reportPage"></p>
+        <div id="reportBody"></div>
       </section>
     </main>
   </div>

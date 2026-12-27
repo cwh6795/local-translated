@@ -1053,7 +1053,8 @@ function runSessionWith(duringTranslate, { state = {}, stored = {}, units = [{ i
   const injected = {
     sessions, waitingStarts,
     updateTranslationState,
-    updateContextCache: () => {},
+    updateContextCache: () => {}, updateReports: () => {}, noteSkipped: () => {},
+    saveReport: (tabId, session) => { box.report = session.report; },
     AbortController: function () { this.signal = {}; this.abort = () => {}; },
     Promise: Object.assign(function (run) { run(() => {}); }, { resolve: () => syncPromise() }),
     console: { log() {}, error() {} },
@@ -1530,6 +1531,23 @@ test('한 줄씩 적용: 중간에 끊기면 받은 줄은 두고 나머지만 �
   assert.strictEqual(asked.join(' / '), 't0,t1,t2 / t1,t2');
   assert.strictEqual(r.map.size, 3);
   assert.strictEqual(r.error, null);
+});
+
+test('번역 정보: 탭마다 최근 것만 두고, 뺀 글은 마커 없이 남긴다', () => {
+  const { newestReports, noteSkipped } = load(['newestReports', 'noteSkipped'], { REPORTS_MAX: 2, stripMarkers: (t) => t.replace(/<[^>]*>/g, '') });
+  assert.strictEqual(Object.keys(newestReports({ 1: { at: 5 }, 2: { at: 9 }, 3: { at: 7 } })).join(), '2,3');
+  const session = { report: { skipped: [] } };
+  noteSkipped(session, [{ text: '<b0>npm</b0>  install' }]);
+  assert.strictEqual(session.report.skipped.join(), 'npm install');
+  noteSkipped({}, [{ text: 'x' }]); // 선택 번역처럼 기록이 없는 세션
+});
+
+test('번역 정보: 취소·실패는 이유를, 번역할 글이 없으면 앞의 기록을 그대로 남긴다', () => {
+  assert.ok(runSessionWith((fns, tabId) => { fns.cancelSession(tabId); throwAbort(); }).report.error.includes('취소'));
+  assert.strictEqual(runSessionWith(() => { throw new Error('서버 오류'); }).report.error, '서버 오류');
+  const done = runSessionWith(() => {}).report;
+  assert.ok(!done.error && done.missed >= 0);
+  assert.ok(/if \(hasReport && !session\.discarded\) saveReport\(/.test(extract('handleStartTranslate')));
 });
 
 test('번역 루프: 같은 말을 되풀이하거나, 다 쓰고도 계속 쓰면 그만 읽는다', () => {

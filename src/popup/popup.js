@@ -463,7 +463,9 @@ btnAutoStop.addEventListener('click', () => {
 // 동작이 불확실해 tabs.create + getURL이 확실한 경로 (options_ui 선언은 Safari
 // 확장 관리 UI의 진입점 용도로 매니페스트에 따로 두었음)
 btnSettings.addEventListener('click', () => {
-  chrome.tabs.create({ url: chrome.runtime.getURL('options/options.html') });
+  // 설정 › 번역 정보가 보던 페이지의 것을 보여주도록 탭 번호를 함께 넘긴다
+  const from = currentTabId === null ? '' : `?tab=${currentTabId}`;
+  chrome.tabs.create({ url: chrome.runtime.getURL('options/options.html') + from });
   window.close();
 });
 

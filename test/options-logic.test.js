@@ -306,6 +306,29 @@ test('sectionFromHash: 알 수 없는 해시는 첫 섹션으로', () => {
   assert.strictEqual(sectionFromHash(undefined), 'translation');
 });
 
+test('번역 정보: 보던 탭의 것을 고르고, 없으면 마지막 것을 다른 페이지라고 알린다', () => {
+  const { pickReport } = loadFrom(optionsSrc, ['pickReport']);
+  const reports = { 3: { at: 1, title: '가' }, 7: { at: 2, title: '나' } };
+  assert.strictEqual(pickReport(reports, '3').title, '가');
+  assert.ok(!pickReport(reports, '3').other);
+  assert.ok(pickReport(reports, '9').title === '나' && pickReport(reports, '9').other);
+  assert.ok(!pickReport(reports, null).other, '탭을 모르면 안내하지 않는다');
+  assert.strictEqual(pickReport({}, '3'), null);
+});
+
+test('번역 정보: 분석 메모를 읽고, 하지 않은 단계는 이유를 보여준다', () => {
+  const { reportSections, reportText, formatDuration } = loadFrom(optionsSrc, ['reportSections', 'reportText', 'parseBriefText', 'formatDuration']);
+  assert.strictEqual([400, 42000, 72400].map(formatDuration).join(), '1초 미만,42초,1분 12초');
+  const base = { title: 'T', host: 'h', model: 'm', skipped: ['npm i'], skippedCount: 1, filterOn: true, retried: 2, loops: 1, missed: 1, totalMs: 42000, filterMs: 5000, briefMs: 6000, translateMs: 31000, briefState: 'new',
+    brief: '[Document info]\nTitle: T\n\n[Translation brief]\nGenre: docs\nTone: 문어체\nGlossary:\n- weights = 가중치' };
+  const show = (r) => reportSections(r).map((s) => s.rows.map((x) => x.slice(0, 2).join('=')).join('|') || s.empty).join('/');
+  assert.strictEqual(show(base), '글 종류=docs|말투=문어체/weights=가중치/npm i=/총 시간=42초|번역할 글 고르기=5초|문서 분석=6초|번역=31초/다시 요청=2개|루프 끊음=1번|미번역=1개');
+  assert.ok(reportText(base).includes('[번역에서 뺀 글 1개]\nnpm i\n\n[걸린 시간]'));
+  const off = show({ ...base, brief: null, briefState: 'off', briefMs: undefined, filterOn: false, filterMs: undefined, skipped: [], skippedCount: 0, missed: undefined, error: '중간에 취소했습니다' });
+  assert.ok(off.includes('번역할 글 고르기=꺼짐|문서 분석=꺼짐') && off.includes("'번역할 글 고르기'가 꺼져 있습니다") && off.endsWith('루프 끊음=1번|중간에 취소했습니다='));
+  assert.ok(show({ ...base, brief: null, briefError: '시간 초과' }).startsWith('실패 — 시간 초과'));
+});
+
 test('isHome: 섹션 주소가 아니면 메뉴 목록', () => {
   const SECTIONS = ['translation', 'server'];
   const { isHome } = loadFrom(optionsSrc, ['isHome'], { SECTIONS });
@@ -338,7 +361,7 @@ test('FIELDS의 모든 항목이 설정 페이지 HTML에 있고, 팝업과 색�
 // ── 옵션 페이지 진입 (Safari) ────────────────────────────
 
 test('팝업의 설정 버튼은 tabs.create + getURL로 연다 (openOptionsPage 미사용)', () => {
-  assert.ok(popupSrc.includes("chrome.tabs.create({ url: chrome.runtime.getURL('options/options.html') })"),
+  assert.ok(popupSrc.includes("chrome.tabs.create({ url: chrome.runtime.getURL('options/options.html') + from })"),
     'Safari에서 runtime.openOptionsPage()는 동작이 불확실');
   assert.ok(!popupSrc.includes('chrome.runtime.openOptionsPage('),
     'openOptionsPage 호출부가 남아있으면 안 됨 (주석 언급은 무관)');

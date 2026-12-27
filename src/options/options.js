@@ -1,7 +1,7 @@
 /**
  * options.js — 설정 전용 페이지 (확장 자신의 탭에서 실행)
  *
- * - 설정 전부를 5개 섹션(번역/서버/번역 품질/성능/표시)의 2열 마스터-디테일로 편집
+ * - 설정 전부를 5개 섹션(번역/서버/번역 품질/성능/표시)의 2열 마스터-디테일로 편집. '번역 정보'는 보기 전용
  * - 서버 여러 개 등록·전환, /v1/models로 모델 목록 조회·연결 테스트
  * - Save 버튼 없음: change 이벤트마다 부분 갱신(writeSettings)으로 즉시 저장
  * - storage.onChanged로 팝업·다른 옵션 탭과 폼 동기화 (sourceLang/translationMode 중복 노출)
@@ -57,7 +57,7 @@ const SERVER_FIELDS = ['serverUrl', 'apiToken', 'model'];
 // '기본값으로 복원'이 건드리지 않는 값. 다시 입력하기 번거로운 접속 정보라 유지한다
 const RESET_KEEP = ['serverUrl', 'apiToken', 'model', 'servers', 'activeServerId'];
 
-const SECTIONS = ['translation', 'server', 'quality', 'performance', 'display'];
+const SECTIONS = ['translation', 'server', 'quality', 'performance', 'display', 'report'];
 
 const $ = (sel) => document.querySelector(sel);
 const saveToast = $('#saveToast');
@@ -69,6 +69,8 @@ const MANUAL_MODEL = '__manual__';
 let modelIds = null;      // null = 목록을 못 읽음 → 직접 입력만 보여준다
 let modelManual = false;  // 목록이 있어도 '직접 입력'을 고른 상태
 let autoPicked = null;    // {id, model} — 자동 선택한 모델. 주소를 바꾸면 비워서 새 서버 목록에서 다시 고른다
+const REPORT_ROWS = 3; // 긴 목록은 이만큼만 보이고 나머지는 눌러서 펼친다
+let shownReport = null;   // 번역 정보에 보여주는 기록 (setupReport)
 let modelsSeq = 0;        // 서버를 빠르게 바꿀 때 앞 서버의 늦은 응답을 버리기 위함
 
 // ── 초기화 ──────────────────────────────────────────────
@@ -88,6 +90,7 @@ function init() {
   setupDisclosures();
   setupInfo();
   setupStorageSync();
+  setupReport();
   loadSettings();
 }
 
@@ -927,7 +930,7 @@ function setupNavigation() {
       return;
     }
     // 바로 열린 화면(options.html#server)이라 돌아갈 기록이 없다
-    history.replaceState(null, '', location.pathname);
+    history.replaceState(null, '', location.pathname + location.search);
     showRoute('backward');
   });
   window.addEventListener('hashchange', () => {
@@ -962,11 +965,135 @@ function showSection(name) {
     const panel = document.getElementById(`panel-${section}`);
     if (panel) panel.hidden = section !== name;
   }
+  document.getElementById('reportCopy').hidden = name !== 'report' || !shownReport;
   for (const btn of document.querySelectorAll('.nav-item')) {
     const active = btn.dataset.section === name;
     btn.classList.toggle('active', active);
     if (active) document.getElementById('pageTitle').textContent = btn.querySelector('.nav-name').textContent;
   }
+}
+
+// ── 번역 정보 ───────────────────────────────────────────
+// background의 saveReport가 storage.session에 남긴 것을 보여주기만 한다
+
+function setupReport() {
+  document.getElementById('reportCopy').addEventListener('click', () => {
+    navigator.clipboard.writeText(reportText(shownReport)).then(
+      () => showSaved(null, '복사됨 ✓'),
+      () => showToast('복사하지 못했습니다', true));
+  });
+  const store = chrome.storage.session;
+  if (!store) { renderReport(null); return; }
+  const load = () => store.get('pageReports', (data) => {
+    const tab = new URLSearchParams(location.search).get('tab');
+    renderReport(pickReport((data && data.pageReports) || {}, tab));
+  });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'session' && changes.pageReports) load();
+  });
+  load();
+}
+
+// 설정을 열기 전에 보던 탭의 것. 없으면 마지막으로 번역한 페이지
+function pickReport(reports, tab) {
+  if (tab && reports[tab]) return { ...reports[tab], other: false };
+  const latest = Object.values(reports).sort((a, b) => b.at - a.at)[0];
+  return latest ? { ...latest, other: !!tab } : null;
+}
+
+function parseBriefText(text) {
+  const line = (name) => ((text || '').match(new RegExp(`^${name}:\\s*(.+)$`, 'm')) || [])[1] || '';
+  const terms = (text || '').split('\n').map((l) => l.match(/^-\s*(.+?)\s*=\s*(.+)$/)).filter(Boolean).map((m) => [m[1], m[2]]);
+  return { genre: line('Genre'), tone: line('Tone'), terms };
+}
+
+function formatDuration(ms) {
+  if (ms < 1000) return '1초 미만';
+  const sec = Math.round(ms / 1000);
+  return sec < 60 ? `${sec}초` : `${Math.floor(sec / 60)}분 ${sec % 60}초`;
+}
+
+// 화면과 복사가 함께 쓴다. rows의 한 줄은 [이름, 값, 나쁜 소식인가]
+function reportSections(r) {
+  const { genre, tone, terms } = parseBriefText(r.brief);
+  const noBrief = { off: "'문서 분석'이 꺼져 있습니다", none: '저장된 번역만 써서 분석하지 않았습니다' }[r.briefState]
+    || (r.briefError ? `실패 — ${r.briefError}` : '분석을 마치지 못했습니다');
+  const time = (ms, instead) => (typeof ms === 'number' ? formatDuration(ms) : instead);
+  const problems = [
+    ['다시 요청', `${r.retried}개`],
+    ['루프 끊음', `${r.loops}번`],
+  ];
+  if (typeof r.missed === 'number') problems.push(['미번역', `${r.missed}개`, r.missed > 0]);
+  if (r.error) problems.push([r.error, '', true]);
+  return [
+    { title: '문서 분석', rows: genre || tone ? [['글 종류', genre], ['말투', tone]] : [[noBrief, '']] },
+    { title: '용어집', count: terms.length, rows: terms, long: true, empty: '없음' },
+    { title: '번역에서 뺀 글', count: r.skippedCount, rows: r.skipped.map((text) => [text, '']), long: true, plain: true,
+      empty: r.filterOn ? '없음' : "'번역할 글 고르기'가 꺼져 있습니다" },
+    { title: '걸린 시간', rows: [
+      ['총 시간', formatDuration(r.totalMs)],
+      ['번역할 글 고르기', time(r.filterMs, r.filterOn ? '하지 않음' : '꺼짐')],
+      ['문서 분석', time(r.briefMs, { off: '꺼짐', cached: '앞서 만든 것 사용' }[r.briefState] || '하지 않음')],
+      ['번역', time(r.translateMs, '하지 않음')],
+    ] },
+    { title: '문제', rows: problems },
+  ];
+}
+
+function reportText(r) {
+  const parts = reportSections(r).map((s) => {
+    const rows = s.rows.length > 0 ? s.rows : [[s.empty, '']];
+    return `[${s.title}${s.count ? ` ${s.count}개` : ''}]\n${rows.map(([name, value]) => (value ? `${name}: ${value}` : name)).join('\n')}`;
+  });
+  return [`${r.title}\n${r.host}\n모델: ${r.model}`, ...parts].join('\n\n');
+}
+
+function renderReport(report) {
+  shownReport = report;
+  document.getElementById('reportCopy').hidden = !report || sectionFromHash(location.hash) !== 'report';
+  const box = document.getElementById('reportBody');
+  const page = document.getElementById('reportPage');
+  box.textContent = '';
+  if (!report) {
+    page.textContent = '페이지를 번역하면 여기에 결과가 나옵니다. Safari를 끄면 지워집니다.';
+    return;
+  }
+  page.textContent = [report.title, report.host].filter(Boolean).join(' · ')
+    + (report.other ? '\n보던 페이지에는 기록이 없어 마지막으로 번역한 페이지를 보여줍니다.' : '');
+  for (const section of reportSections(report)) box.append(...reportSection(section));
+}
+
+function reportSection({ title, count, rows, long, plain, empty }) {
+  const make = (tag, className, text) => {
+    const el = document.createElement(tag);
+    el.className = className;
+    if (text) el.textContent = text;
+    return el;
+  };
+  const head = make('h3', 'report-title', title);
+  if (count) head.append(make('span', '', `${count}개`));
+  const group = make('div', 'group');
+  const items = (rows.length > 0 ? rows : [[empty, '']]).map(([name, value, bad]) => {
+    const row = make('div', 'row report-row');
+    row.append(make('span', value ? 'report-name' : `report-text${(plain && rows.length > 0) || bad ? '' : ' dim'}`, name));
+    if (value) row.append(make('span', 'report-value', value));
+    row.classList.toggle('bad', !!bad);
+    group.append(row);
+    return row;
+  });
+  if (long && items.length > REPORT_ROWS) {
+    const more = make('button', 'row report-more');
+    more.type = 'button';
+    const show = (open) => {
+      items.forEach((row, i) => { row.hidden = !open && i >= REPORT_ROWS; });
+      more.textContent = open ? '접기' : `${items.length - REPORT_ROWS}개 더 보기`;
+      more.setAttribute('aria-expanded', String(open));
+    };
+    more.addEventListener('click', () => show(more.getAttribute('aria-expanded') !== 'true'));
+    show(false);
+    group.append(more);
+  }
+  return [head, group];
 }
 
 // ── 저장 알림 ───────────────────────────────────────────

@@ -258,9 +258,64 @@ function createSession(tabId) {
     discarded: false, // 탭 닫힘/페이지 이동으로 문서가 사라짐 (cleanupTab)
     progress: { percent: 0, text: '' },
     startedAt: Date.now(), // 완료 시 소요시간 표시용 — 사용자가 버튼 누르고 기다린 전체 시간 기준
+    report: { skipped: [], retried: 0, loops: 0, briefState: 'none' }, // 설정의 '번역 정보'에 보여줄 것 (saveReport)
   };
   sessions.set(tabId, session);
   return session;
+}
+
+// ── 번역 정보 ────────────────────────────────────────────
+// 설정 › 번역 정보가 읽는다. storage.session이라 background가 죽어도 남고 Safari를 끄면 사라진다 —
+// 페이지의 글이 들어 있어 기기에 오래 두지 않는다
+
+const REPORTS_KEY = 'pageReports'; // { "<tabId>": report }
+const REPORTS_MAX = 10;            // iOS는 닫힌 탭을 알려주지 않을 수 있다
+const REPORT_SKIPPED_MAX = 300;
+let reportWriteChain = Promise.resolve();
+
+function updateReports(mutate) {
+  reportWriteChain = reportWriteChain.then(() => new Promise((resolve) => {
+    const store = chrome.storage.session;
+    if (!store) { resolve(); return; }
+    store.get(REPORTS_KEY, (data) => {
+      store.set({ [REPORTS_KEY]: newestReports(mutate({ ...((data && data[REPORTS_KEY]) || {}) })) }, () => {
+        if (chrome.runtime.lastError) console.warn(`[LM Translate Background] Report not saved: ${chrome.runtime.lastError.message}`);
+        resolve();
+      });
+    });
+  })).catch(() => {});
+  return reportWriteChain;
+}
+
+function newestReports(reports) {
+  const ids = Object.keys(reports).sort((a, b) => reports[b].at - reports[a].at).slice(0, REPORTS_MAX);
+  return Object.fromEntries(ids.map((id) => [id, reports[id]]));
+}
+
+function noteSkipped(session, units) {
+  if (!session || !session.report) return;
+  for (const u of units) session.report.skipped.push(stripMarkers(u.text).replace(/\s+/g, ' ').trim().slice(0, 200));
+}
+
+async function saveReport(tabId, session, settings) {
+  const { translateFrom, skipped, ...report } = session.report;
+  const now = Date.now();
+  let tab = {};
+  try { tab = await chrome.tabs.get(tabId); } catch (err) { /* 그사이 닫힌 탭 */ }
+  let host = '';
+  try { host = new URL(tab.url).hostname; } catch (err) { /* 주소를 모르면 비워 둔다 */ }
+  const texts = Array.from(new Set(skipped));
+  await updateReports((reports) => {
+    if (session.discarded) return reports; // 떠난 페이지
+    reports[tabId] = {
+      ...report, title: tab.title || '', host, at: now, model: settings.model,
+      totalMs: now - session.startedAt,
+      translateMs: translateFrom ? now - translateFrom : null,
+      filterOn: settings.filterEnabled !== false,
+      skipped: texts.slice(0, REPORT_SKIPPED_MAX), skippedCount: texts.length,
+    };
+    return reports;
+  });
 }
 
 // 의도적 중단(사용자 취소·탭 닫힘/이동 정리)은 cancelled를 먼저 세움 —
@@ -325,6 +380,7 @@ function cleanupTab(tabId) {
   cancelSession(tabId); // 진행 중이면 abort(cancelled=true) — handleStartTranslate의 finally가 sessions.delete
   updateContextCache((cache) => { delete cache[tabId]; return cache; });
   updateTranslationState((state) => { delete state[tabId]; return state; });
+  updateReports((reports) => { delete reports[tabId]; return reports; });
 }
 
 function setupTabLifecycleListeners() {
@@ -537,6 +593,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
   const injectedIds = new Set();
   let appliedCount = 0;
   let savedCount = 0; // 그중 저장된 번역으로 채운 수
+  let hasReport = false; // 번역할 글이 없었으면 앞서 남긴 번역 정보를 지우지 않는다
 
   try {
     throwIfCancelled(session);
@@ -560,6 +617,9 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
       return;
     }
 
+    hasReport = true;
+    const { report } = session;
+
     // 1.5 저장된 번역 — 원문이 같은 글은 모델 없이 바로 채우고, 나머지만 아래로 보낸다
     const store = await openSaved(tabId, mergedSettings);
     let pending = units;
@@ -576,6 +636,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
         appliedCount += savedCount;
       }
       pending = leftToTranslate(units, applied, saved, mergedSettings);
+      if (mergedSettings.filterEnabled !== false) noteSkipped(session, units.filter((u) => saved.get(u.text) === null)); // 전에 뺀 글
       console.log(`[LM Translate Background] Saved translations: ${savedCount} applied, ${pending.length} left`);
     }
 
@@ -585,7 +646,9 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
     let translateUnits = pending;
     const unknown = pending.filter((u) => !u.known); // 이미 번역했던 글은 다시 묻지 않는다
     if (mergedSettings.filterEnabled !== false && unknown.length > 0) {
+      const filterFrom = Date.now();
       const { skipped } = await filterUnits(unknown, mergedSettings, session, tabId);
+      report.filterMs = Date.now() - filterFrom;
       translateUnits = pending.filter((u) => !skipped.includes(u));
       if (store) writeSaved(store, skipped.map((u) => ({ text: u.text, translated: null })));
       console.log(`[LM Translate Background] After filter: ${translateUnits.length}/${pending.length} units for translation`);
@@ -603,8 +666,11 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
 
     // 2.5 문서 전역 컨텍스트 블록 조립 (문맥 주입 — off/실패 시 null이면 프롬프트 무변경)
     //     저장된 번역을 썼으면 남은 글이 몇 개뿐이라 페이지 전체로 만든다
+    const briefFrom = Date.now();
     const contextBlock = translateUnits.length > 0
       ? await buildContextBlock(savedCount > 0 ? units : translateUnits, mergedSettings, session, tabId) : null;
+    if (report.briefState === 'new') report.briefMs = Date.now() - briefFrom;
+    if (translateUnits.length > 0) report.translateFrom = Date.now();
     if (contextBlock) {
       console.log(`[LM Translate Background] Context block (${contextBlock.length} chars):\n${contextBlock}`);
     }
@@ -694,6 +760,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
     const elapsedSec = Math.max(1, Math.round((Date.now() - session.startedAt) / 1000));
     const requested = [...translateUnits, ...reps.slice(repCount)];
     const missed = requested.filter((u) => !translations.has(u.id)).length;
+    report.missed = missed;
     missedIds = requested.map((u) => u.id).filter((id) => !appliedIds.has(id));
     const segments = results.length + savedCount;
     await updateTranslationState((state) => {
@@ -715,6 +782,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
   } catch (err) {
     const isUserCancel = err.name === 'AbortError' && session.cancelled;
     unfinished = true;
+    session.report.error = isUserCancel ? '중간에 취소했습니다' : err.message;
     // 부분 적용된 게 있으면 엔트리를 지우지 않고 done으로 남긴다 — 지우면 팝업이
     // Undo를 숨겨 반쯤 번역된 페이지를 되돌릴 방법이 없어진다
     // (단, 문서 자체가 사라졌으면 되돌릴 것도 없으므로 제외)
@@ -736,6 +804,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
     }
   } finally {
     sessions.delete(tabId);
+    if (hasReport && !session.discarded) saveReport(tabId, session, mergedSettings);
     // finally에 둔다 — try 안의 조기 return(추출 실패, 필터 후 0건)에서도 반드시 나가야 한다.
     // content script는 이 신호로 세션 keepalive를 멈추므로, 누락되면 핑이 영원히 돈다.
     // (덤으로 조기 return 시 진행률 바가 안 사라지던 기존 버그도 해소)
@@ -1278,6 +1347,7 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
     }
   });
 
+  noteSkipped(session, skipped);
   console.log(`[LM Translate Background] filterUnits: ${skipped.length}/${units.length} skipped, ${filtered.length} kept`);
   return { filtered, skipped };
 }
@@ -1460,6 +1530,8 @@ CRITICAL: You MUST return exactly ${count} lines, indexed 0 through ${count - 1}
 // filterUnits와 동형 fail-open). 반환 null이면 프롬프트 무변경. 사용자 취소는 전파.
 
 async function buildContextBlock(units, settings, session, tabId) {
+  const report = (session && session.report) || {};
+  report.briefState = 'off';
   if (settings.contextEnabled === false) return null;
 
   let meta = null;
@@ -1479,10 +1551,13 @@ async function buildContextBlock(units, settings, session, tabId) {
   const cached = await readContextCache(tabId);
   if (cached && tabUrl && pageKeyOf(cached.url) === pageKeyOf(tabUrl)) {
     console.log('[LM Translate Background] buildContextBlock: cache hit — reusing previous context block');
+    report.briefState = 'cached';
+    report.brief = cached.block;
     return cached.block;
   }
 
   let brief = null;
+  report.briefState = 'new';
   const limit = briefSampleChars(settings);
   let sample = buildBriefSample(units, limit);
   // 많이 보내기로 했어도 모델이 읽을 수 있는 만큼만 — 넘치면 분석이 통째로 실패한다
@@ -1546,16 +1621,19 @@ List up to ${terms} key terms in the Glossary that must be translated consistent
 
       brief = parseBrief(rawResponse, terms);
       if (!brief) console.warn('[LM Translate Background] buildContextBlock: brief unparsable — metadata only');
+      if (!brief) report.briefError = '모델이 정해진 형식으로 답하지 않았습니다';
     } catch (err) {
       // 사용자 취소는 fail-open 대상이 아님 — 남은 파이프라인까지 즉시 중단되도록 전파
       if (err.name === 'AbortError' && session.cancelled) throw err;
       console.warn(`[LM Translate Background] buildContextBlock: brief request FAILED: ${err.message} — metadata only`);
+      report.briefError = controller.signal.aborted ? '제한 시간 안에 끝나지 않았습니다' : err.message;
     } finally {
       clearTimeout(timer);
       releaseSlot();
     }
   }
 
+  report.brief = brief;
   const block = composeContextBlock(meta, brief);
   // 브리프 성공 시에만 캐시 — 실패(메타만) 세션을 캐시하면 재시도 기회가 사라짐
   if (brief && tabUrl) {
@@ -1793,6 +1871,7 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
   const missing = items.filter((u) => !translations.has(u.id));
   if (missing.length > 0) {
     console.log(`[LM Translate Background] ${missing.length} items missing — retrying once`);
+    if (session && session.report && !silent) session.report.retried += missing.length;
     await requestGroups(packUnits(missing, limit), 'retry');
   }
 
@@ -2556,7 +2635,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
             writing = true;
             clearTimeout(timer);
             timer = setTimeout(() => controller.abort(), idleMs);
-          });
+          }, () => { if (session && session.report) session.report.loops++; });
           console.log(`[LM Translate Background] ── RESPONSE TEXT (${streamed.length} chars) ──`);
           console.log(streamed);
           return streamed;
@@ -2606,7 +2685,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
 }
 
 // onChunk는 답을 쓰기 시작한 뒤 조각이 올 때마다 — 생각만 하는 동안에는 부르지 않는다
-async function readTranslationStream(response, texts, onLines, onStart = () => {}, onChunk = () => {}) {
+async function readTranslationStream(response, texts, onLines, onStart = () => {}, onChunk = () => {}, onLoop = () => {}) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -2637,6 +2716,7 @@ async function readTranslationStream(response, texts, onLines, onStart = () => {
     const answer = raw.replace(/<think>[\s\S]*?(<\/think>|$)/g, '');
     if (shouldStopReading(answer, texts)) {
       console.warn(`[LM Translate Background] model keeps writing — stopped at ${raw.length} chars`);
+      onLoop();
       reader.cancel().catch(() => {}); // 연결이 끊겨야 서버도 쓰기를 멈춘다
       return answer.slice(0, answer.lastIndexOf('\n') + 1).trim(); // 쓰다 만 줄은 버린다
     }

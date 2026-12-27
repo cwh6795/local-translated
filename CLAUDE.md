@@ -70,7 +70,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 | `background.html` | `background.js`를 감싸는 얇은 wrapper (charset 고정용, 로직 없음) |
 | `background.js` | 번역 오케스트레이션 전체: 메시지 리스너, LLM 서버 API 호출, 번역 파싱, 언어 감지, 취소 처리 |
 | `popup/popup.html`, `popup.js`, `popup.css` | 실행 표면. 위에서부터 연결 상태와 `설정`, 번역(또는 취소)·질문하기, 번역이 남아 있으면 `원문 보기`·`새로 번역`, 진행률·알림, 설정 묶음 둘(서버·모델·Reasoning / 원본 언어·번역 모드). 색은 `popup.css`의 `:root` 변수에만 두고 기기의 밝은·어두운 화면을 따른다 |
-| `options/options.html`, `options.js`, `options.css` | 설정 전용 페이지. 5섹션(번역/서버/번역 품질/성능/표시), 서버 여러 개 등록·모델 목록 조회·기본값 복원, Save 버튼 없이 즉시 저장. 넓은 화면은 왼쪽 메뉴, 좁은 화면(≤680px)은 **메뉴 목록에서 안으로 들어가는 방식**이다(아래 참고). 색은 `popup.css`와 같은 값이고 테스트가 비교한다 |
+| `options/options.html`, `options.js`, `options.css` | 설정 전용 페이지. 5섹션(번역/서버/번역 품질/성능/표시)과 보기 전용 `번역 정보`, 서버 여러 개 등록·모델 목록 조회·기본값 복원, Save 버튼 없이 즉시 저장. 넓은 화면은 왼쪽 메뉴, 좁은 화면(≤680px)은 **메뉴 목록에서 안으로 들어가는 방식**이다(아래 참고). 색은 `popup.css`와 같은 값이고 테스트가 비교한다 |
 | `popup/shared.js` | **네 곳(content·background·팝업·설정)이 모두 쓰는 것**: `DEFAULT_SETTINGS`, `settingsFrom`, `buildApiHeaders`, `pageKeyOf`, 단축키 표기, 배경색, 글자 세기, `stripMarkers`. 각자 자기 스크립트보다 먼저 읽는다 |
 | `popup/settings-pages.js` | 팝업과 설정만 함께 쓰는 것: `writeSettings`, 등록 서버 목록, 연결 확인(`fetchModels`)과 실패 안내 |
 | `content.js`, `content.css` | 블록 단위 추출/직렬화/절단·마커 주입·원문 ↔ 번역 전환(주 경로) + 노드별 폴백 경로, 페이지 진행률 표시기(하단 막대, `progressStyle`로 숨김) |
@@ -170,6 +170,15 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - 30일 동안 쓰지 않은 것과 50MB를 넘는 것(오래된 순)은 하루 한 번 지운다(`trimSaved`)
 - `storage.local`이 아닌 이유: iOS 27.3 시뮬레이터에서 10MB에 막혔고, IndexedDB는 200MB까지 들어갔으며 Safari를 다시 켜도 남았다. 문단 2만 개가 약 13MB. macOS와 실제 아이폰은 재지 않았다
 - **새로 번역**(`fresh`): 가끔 쓰는 기능이라 페이지에는 두지 않고 **팝업에만** 둔다(사용자 결정). 번역이 남아 있는 페이지라면 언제든 '원문 보기' 옆에 나온다(`#viewRow`). 이미 번역된 글도 다시 보내고(`known: true` — 전처리 생략), 앞의 번역을 화면에 둔 채 `replaceUnit`이 하나씩 바꾼다. 새 응답의 마커가 틀리면 `'kept'`로 앞의 번역을 남긴다
+
+### 번역 정보 (설정 › 번역 정보)
+
+2026-12-27 추가. 마지막 수동 번역에서 모델이 무엇을 했는지 보여준다: 문서 분석(글 종류·말투), 용어집, 번역에서 뺀 글, 단계별 시간, 문제(다시 요청·루프 끊음·미번역). 콘솔을 볼 수 없는 iOS에서도 전처리 결과를 보기 위한 것이다.
+
+- 세션이 도는 동안 `session.report`에 모으고 끝날 때(취소·실패 포함) `saveReport`가 `storage.session`의 `pageReports`에 탭 번호로 적는다. 페이지의 글이 들어 있어 디스크에 두지 않는다. 탭을 닫거나 옮기면 지우고, iOS는 닫힌 탭을 알려주지 않을 수 있어 최근 10개만 둔다
+- 자동 번역 묶음은 기록하지 않는다. 다만 수동 번역에 끼어든 글(`addItems`)은 들어간다. 번역할 글이 없어 바로 끝난 번역은 앞의 기록을 덮지 않는다
+- 팝업이 `options.html?tab=<번호>`로 열어 보던 탭의 것을 보여준다(`pickReport`). 기록이 없으면 마지막으로 번역한 페이지를 보여주고 그렇다고 알린다
+- 화면과 `복사`는 같은 `reportSections`를 쓴다. 모양은 사용자가 시안에서 고름: 제목은 회색 바탕, 내용은 흰 카드, 용어집·뺀 글은 3개까지 보이고 펼친다. 두 칸으로 압축하지 말 것
 
 ### 자동 번역 (`autoTranslate`)
 
@@ -537,7 +546,7 @@ translationState = {
 
 ## 알려진 이슈 / 미해결
 
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 61개, `test/content-logic.test.js` 90개, `test/background-logic.test.js` 156개, `test/options-logic.test.js` 48개, 총 355개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)과 함께 쓰는 코드의 읽는 순서·이름 겹침을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 61개, `test/content-logic.test.js` 90개, `test/background-logic.test.js` 158개, `test/options-logic.test.js` 50개, 총 359개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)과 함께 쓰는 코드의 읽는 순서·이름 겹침을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**

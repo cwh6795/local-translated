@@ -500,6 +500,91 @@ div > .transfer-row {
   margin-top: 14px;
 }
 
+/* ── 번역 정보 ──────────────────────────────────────── */
+
+.page-head {
+  position: relative;
+}
+
+.report-copy {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-height: 32px;
+  padding: 0 8px;
+  color: var(--accent);
+  background: none;
+  border: 0;
+}
+
+.report-copy[hidden],
+.report-row[hidden] {
+  display: none;
+}
+
+.report-page {
+  margin: 0 16px;
+  font-size: 13px;
+  color: var(--dim);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.report-title {
+  display: flex;
+  justify-content: space-between;
+  margin-right: 16px !important;
+}
+
+.report-row {
+  justify-content: space-between;
+}
+
+.report-name,
+.report-text.dim {
+  color: var(--dim);
+}
+
+.report-name,
+.report-text,
+.report-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.report-value {
+  text-align: right;
+}
+
+.report-row.bad .report-value,
+.report-row.bad .report-text {
+  color: var(--bad);
+}
+
+.report-more {
+  justify-content: center;
+  width: 100%;
+  color: var(--accent);
+  background: none;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.report-more::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin: -4px 0 0 -6px;
+  border: solid currentColor;
+  border-width: 0 1.8px 1.8px 0;
+  transform: rotate(45deg);
+}
+
+.report-more[aria-expanded='true']::after {
+  margin-top: 4px;
+  transform: rotate(-135deg);
+}
+
 /* 줄 전체가 버튼 */
 .row-link {
   width: 100%;
@@ -986,6 +1071,23 @@ div > .transfer-row {
     color: var(--accent);
     background: none;
     border: 0;
+  }
+
+  .report-copy {
+    position: static;
+    grid-column: 3;
+    justify-self: end;
+    min-height: 44px;
+    font-size: 17px;
+  }
+
+  .report-page {
+    margin-top: 8px;
+  }
+
+  .report-row,
+  .report-more {
+    font-size: 16px;
   }
 
   .nav-back svg {
