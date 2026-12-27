@@ -357,12 +357,6 @@ function serverLabel(server) {
   return server.name ? `${server.name} (${host})` : host;
 }
 
-// options.js에 같은 함수가 중복 존재
-function parseModelIds(data) {
-  const list = data && Array.isArray(data.data) ? data.data : [];
-  return list.map((m) => m && m.id).filter((id) => typeof id === 'string' && id !== '');
-}
-
 // ── 연결 상태 체크 (popup에서 직접 fetch) ────────────────
 
 let connectionSeq = 0; // 서버를 빠르게 바꿀 때 앞 서버의 늦은 응답이 뒤 결과를 덮지 않도록
@@ -373,33 +367,15 @@ async function checkConnection() {
   modelIds = null; // 앞 서버의 모델을 고르지 못하도록
   renderModelSelect();
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10000);
-
-  try {
-    const url = settings.serverUrl.replace(/\/$/, '');
-    const apiUrl = `${url}/v1/models`;
-
-    const response = await fetch(apiUrl, {
-      method: 'GET',
-      headers: buildApiHeaders(settings),
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-
-    const ids = parseModelIds(await response.json());
-    if (seq !== connectionSeq) return;
-    setStatus('connected', `연결됨 (${formatServerHost(url)})`);
-    modelIds = ids;
-    renderModelSelect();
-  } catch (err) {
-    if (seq === connectionSeq) setStatus('disconnected', '연결 실패 — LLM 서버에 닿지 않음');
-  } finally {
-    clearTimeout(timeout);
+  const result = await fetchModels(settings);
+  if (seq !== connectionSeq) return;
+  if (result.ids === null) {
+    setStatus('disconnected', result.short);
+    return;
   }
+  setStatus('connected', `연결됨 (${formatServerHost(settings.serverUrl.replace(/\/$/, ''))})`);
+  modelIds = result.ids;
+  renderModelSelect();
 }
 
 // 상태 표시줄엔 제품명 대신 실제 호스트를 보여준다 — 백엔드가 무엇이든 문구가 틀리지 않고,

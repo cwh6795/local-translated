@@ -54,7 +54,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 2026-07-27에 분리했다. 이전엔 확장 자산이 루트에 흩어져 있어서 `xcrun safari-web-extension-converter`가 **repo 전체를 확장 자산으로 등록**했고, 그 결과 `docs/`·`test/`·`spike/`·`CLAUDE.md`가 앱 번들에 그대로 실려 나갔다(필요 180K vs 실제 1.4M). Xcode에서 참조를 지우는 우회도 있었으나 **프로젝트를 재생성하면 원상복귀**되므로, 경계를 저장소 구조 자체에 두는 쪽을 택했다.
 
-- **새 확장 파일은 반드시 `src/` 아래에** 만들 것. 루트에 만들면 번들에 안 들어가고, manifest가 선언만 하고 파일이 없는 상태가 된다(증상: content script 무응답)
+- **새 확장 파일은 반드시 `src/` 아래의 기존 폴더(`popup/` 등) 안에** 만들 것. `src/` 바로 아래면 Xcode 프로젝트를 다시 만들어야 한다. 루트에 만들면 번들에 안 들어가고, manifest가 선언만 하고 파일이 없는 상태가 된다(증상: content script 무응답)
 - **Xcode 프로젝트는 저장소에 두지 않는다** — 생성물이며 명령 한 줄로 재생성된다. 웹 자산을 복사가 아니라 **원본 경로로 참조**하므로 `src/`를 고치면 Run만으로 반영되지만, repo와 프로젝트 폴더가 같은 부모 아래 형제로 있어야 한다. 재생성 명령·빌드·설치·함정은 **`docs/xcode-build.md`** 참고
 - 테스트는 repo 루트에서 실행하며 소스를 `src/` 기준으로 읽는다(`cwd + '/src/background.js'` 등)
 - **아이콘은 손으로 고치지 말고 `swift design/icons/make-icons.swift`로 생성**할 것. 채택 색은 파일 상단 `applied`(현재 `blue-purple`)이고, 32px 이하는 가독성 때문에 별도 레이아웃이다. 나머지 색 시안은 `design/icons/`에 보관
@@ -71,6 +71,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 | `background.js` | 번역 오케스트레이션 전체: 메시지 리스너, LLM 서버 API 호출, 번역 파싱, 언어 감지, 취소 처리 |
 | `popup/popup.html`, `popup.js`, `popup.css` | 실행 표면. 위에서부터 연결 상태와 `설정`, 번역(또는 취소)·질문하기, 번역이 남아 있으면 `원문 보기`·`새로 번역`, 진행률·알림, 설정 묶음 둘(서버·모델·Reasoning / 원본 언어·번역 모드). 색은 `popup.css`의 `:root` 변수에만 두고 기기의 밝은·어두운 화면을 따른다 |
 | `options/options.html`, `options.js`, `options.css` | 설정 전용 페이지. 5섹션(번역/서버/번역 품질/성능/표시), 서버 여러 개 등록·모델 목록 조회·기본값 복원, Save 버튼 없이 즉시 저장. 넓은 화면은 왼쪽 메뉴, 좁은 화면(≤680px)은 **메뉴 목록에서 안으로 들어가는 방식**이다(아래 참고). 색은 `popup.css`와 같은 값이고 테스트가 비교한다 |
+| `popup/server-models.js` | 팝업과 설정이 함께 쓰는 연결 확인·모델 목록(`fetchModels`)과 실패 안내. `src/` 바로 아래에 두면 Xcode 프로젝트를 다시 만들기 전까지 번들에서 빠진다 |
 | `content.js`, `content.css` | 블록 단위 추출/직렬화/절단·마커 주입·원문 ↔ 번역 전환(주 경로) + 텍스트 노드 추출(TreeWalker, 폴백 경로), 페이지 진행률 표시기(하단 막대, `progressStyle`로 숨김) |
 | `test-page.html` | 수동 테스트용 로컬 픽스처 페이지 |
 
@@ -141,7 +142,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
    - 워커 풀이 병렬이라 **주입은 `injectChain` 프로미스 체인으로 직렬화**한다(`updateTranslationState`와 같은 패턴). 훅이 던져도 삼킨다 — 주입 실패로 번역 세션을 죽일 이유가 없다
    - `translateItems` 반환 후 **최종 스윕**: `injectedIds`에 없는 것만 한 번 더 주입(훅 누락·주입 실패 안전망, 정상 흐름에선 보통 비어 있음). 그 뒤 `await injectChain`을 거쳐야 invalid 집계가 완전해진다
    - `injectedIds`(주입을 **시도한** id)와 `appliedCount`(상태가 `'ok'`인 것만)를 구분한다 — 전자는 스윕 중복 방지용, 후자는 "실제로 DOM이 바뀌었나"라서 취소 시 Undo 노출 판단에 쓴다(아래 "취소 흐름" 참고)
-7. `content.js#injectUnit()` — 단위 하나를 검증 후 원자적으로 교체:
+7. (받은 번역은 모델이 준 것이든 저장해 둔 것이든 **`applyTranslations` 하나로만** 넣는다 — 스크롤 보정·높이·효과·배경이 거기 있고, 직접 `injectUnit`을 부르면 테스트가 막는다. 서식 복구는 `applyNodeTranslations`) `content.js#injectUnit()` — 단위 하나를 검증 후 원자적으로 교체:
    - `parseMarkerString()`으로 응답을 트리로 파싱 → `validateAgainstMarkers()`로 단위의 기대 마커(직렬화 시 기록) 대비 번호별 정확히 1회·kind 일치 검증. 실패하면 `'invalid'` 반환, **DOM은 전혀 건드리지 않음**
    - 검증 통과 시: DOM 변형 전에 재사용될 마커 요소 전부를 한 번에 스냅샷(순서 무관하게 안전하려면 지연 촬영 금지 — 먼저 변형하면 재부모교체로 아직 안 찍은 조상이 자식을 잃은 채 찍혀버림) → `buildNodesFromTree()`가 pair 마커는 **원본 요소 실체를 재사용**(이벤트 리스너·프레임워크 연결 보존)해 재조립 → 원본 노드들을 떼고 새 노드열을 삽입 → 삽입된 최상위 노드를 `translatedNodes`에 기록
    - 첫 노드가 `!isConnected`거나 단위의 노드들이 서로 다른 부모를 갖게 됐으면(프레임워크가 일부만 옮긴 경우) `'gone'` 반환, DOM 불변
@@ -178,6 +179,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - **페이지 버튼도 함께 돈다**(`isAutoBusy`, 2026-12-25): 하단 막대와 같은 때에 켜지고 꺼져서 묶음 사이에 깜빡이지 않는다. 돌 때 누르면 그 묶음만이 아니라 **자동 번역 자체를 끈다**(`cancelAuto`) — 묶음만 취소하면 다음 글에서 곧바로 다시 돈다. 돌기 시작하고 1초 안에 누르면 원문 보기로 본다(화살표를 누르려던 것)
 - **다시 켜기**(`resumeAuto`): 안내의 '다시 켜기', 팝업의 '다시 켜기', 그리고 원문을 봤다가 **번역으로 돌아올 때 저절로**. 안내는 곧 사라져 기회를 놓치면 켤 수 없기 때문이다. 사용자가 껐거나 서버 실패로 꺼진 경우만이고, 설정이 꺼져 있거나 다른 페이지로 갔으면 켜지 않는다
 - **쉼**(꺼지지 않음): 원문을 보는 중 / 탭이 가려짐 / 10분간 조작 없음
+- **같은 페이지인지는 어디서든 `pageKey()`로 비교한다.** 목차 링크(`#`)를 눌러도 `popstate`가 오므로, 거기서 바로 기록을 버리면 원문으로 돌아갈 수 없다(2026-12-27에 고침, `onPopState`). `#/글`처럼 해시로 화면을 바꾸는 사이트는 다른 페이지로 본다
 - SPA 이동 판정(`isRouteChange`)은 주소 변경 + (방문 기록 증가 또는 클릭·Enter 직후). 스크롤에 맞춰 `replaceState`만 하는 사이트에서 꺼지지 않게 하기 위함
 - **우리가 DOM을 바꾸는 코드는 반드시 `withoutObserving()` 안에서** — 안 그러면 주입·텍스트 분할을 사이트의 새 글로 보고 중복 추출한다
 - 수동 번역이 우선: 자동 세션(`session.auto`)이 도는 중이면 취소하고 끝나길 기다린 뒤 시작. 자동 세션은 진행률·완료 상태·에러를 팝업에 보내지 않는다
@@ -314,7 +316,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 - `injectUnit`이 새로 만든 텍스트 노드(`record.texts`)만 칠한다 — 그대로 둔 코드·그림과 사이트가 나중에 붙인 원문에는 배경이 없어, 번역되지 않은 부분을 알아볼 수 있다
 - 원문 그대로 돌아온 글(제품명 등)은 칠하지 않는다
-- 번역이 적용될 때는 더하고(`tintTranslated` — `injectUnit`을 부르는 곳마다 함께 부를 것. 사이트가 다시 그린 글을 `translationCache`로 번역하는 길에서 빠져 있었다), 원문 ↔ 번역 전환과 설정 변경 때는 처음부터 다시 칠한다(`retintTranslated`)
+- 번역이 적용될 때는 더하고(`applyTranslations` 안의 `tintTranslated`), 원문 ↔ 번역 전환과 설정 변경 때는 처음부터 다시 칠한다(`retintTranslated`)
 - `StaticRange`를 쓴다. 살아 있는 `Range`는 수천 개가 쌓이면 페이지가 바뀔 때마다 느려진다
 
 - 색과 진하기는 고를 수 있다(`highlightColor`, `highlightStrength`). `::highlight()`에는 요소의 스타일로 색을 줄 수 없고 `<style>`은 페이지의 CSP에 막힐 수 있어 `adoptedStyleSheets`로 넣는다(`applyTintColor`). `content.css`의 색은 그것이 실패했을 때의 기본값이다
@@ -454,7 +456,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - 옵션에서 주소·토큰·모델을 고치면 최상위와 목록의 해당 서버에 **함께** 써야 한다(`updateServerPatch`). 한쪽만 쓰면 전환했다 돌아올 때 편집이 사라진다
 - 목록이 비어 있으면(도입 이전 설정) `serverList()`가 최상위 값을 1번 서버로 취급 — 별도 마이그레이션 없음
 - 목록 갱신은 반드시 `writeSettings((s) => patch)` **함수형**으로 — 배열을 낡은 스냅샷으로 통째로 덮는 사고 방지
-- 모델 목록·연결 테스트는 `GET /v1/models` 하나(`refreshModels`). 목록을 못 읽거나 '직접 입력'이면 텍스트 입력으로 폴백. 빠른 서버 전환 시 앞 서버의 늦은 응답은 시퀀스 번호로 버린다(popup의 `checkConnection`도 동일)
+- 모델 목록·연결 테스트는 `GET /v1/models` 하나(`popup/server-models.js#fetchModels`, 팝업과 공용). 목록을 못 읽거나 '직접 입력'이면 텍스트 입력으로 폴백. 빠른 서버 전환 시 앞 서버의 늦은 응답은 시퀀스 번호로 버린다(popup의 `checkConnection`도 동일)
 - popup의 모델 선택도 `updateServerPatch`로 저장한다. 연결 확인(`checkConnection`)이 받은 목록을 쓰고, 목록을 모르면 저장된 모델만 보여주고 잠근다
 - '기본값으로 복원'은 접속 정보(`RESET_KEEP`)를 건드리지 않는다
 
@@ -527,7 +529,7 @@ translationState = {
 
 ## 알려진 이슈 / 미해결
 
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 58개, `test/content-logic.test.js` 95개, `test/background-logic.test.js` 149개, `test/options-logic.test.js` 48개, 총 350개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 58개, `test/content-logic.test.js` 98개, `test/background-logic.test.js` 149개, `test/options-logic.test.js` 49개, 총 354개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**

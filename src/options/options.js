@@ -862,20 +862,9 @@ function buildApiHeaders(settings) {
   return headers;
 }
 
-function parseModelIds(data) {
-  const list = data && Array.isArray(data.data) ? data.data : [];
-  return list.map((m) => m && m.id).filter((id) => typeof id === 'string' && id !== '');
-}
-
 // 새 서버의 첫 모델 자동 선택 — 임베딩 모델은 번역에 못 쓰므로 뒤로
 function pickDefaultModel(ids) {
   return ids.find((id) => !/embed/i.test(id)) || ids[0] || '';
-}
-
-function describeHttpError(status) {
-  if (status === 401 || status === 403) return `인증 실패 (HTTP ${status}) — API 토큰을 확인하세요`;
-  if (status === 404) return '서버는 응답하지만 /v1/models가 없습니다 (HTTP 404) — 주소를 확인하세요';
-  return `서버 오류 (HTTP ${status})`;
 }
 
 async function refreshModels() {
@@ -886,25 +875,7 @@ async function refreshModels() {
   renderModelPicker();
   setConnResult('checking', '확인 중…');
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10000);
-  const startedAt = Date.now();
-  let ids = null;
-  let failure = '';
-  try {
-    const response = await fetch(`${current.serverUrl.replace(/\/$/, '')}/v1/models`, {
-      headers: buildApiHeaders(current),
-      signal: controller.signal,
-    });
-    if (response.ok) ids = parseModelIds(await response.json());
-    else failure = describeHttpError(response.status);
-  } catch (err) {
-    failure = err.name === 'AbortError'
-      ? '10초 안에 응답이 없습니다 — 주소와 네트워크를 확인하세요'
-      : '연결할 수 없습니다 — 서버가 켜져 있는지, 주소와 CORS 허용 설정을 확인하세요';
-  } finally {
-    clearTimeout(timer);
-  }
+  const { ids, ms, failure } = await fetchModels(current);
   if (seq !== modelsSeq) return;
 
   if (ids === null) {
@@ -912,7 +883,7 @@ async function refreshModels() {
     return;
   }
   modelIds = ids;
-  setConnResult('ok', `연결됨 · 모델 ${ids.length}개 · ${Date.now() - startedAt}ms`);
+  setConnResult('ok', `연결됨 · 모델 ${ids.length}개 · ${ms}ms`);
   renderModelPicker();
   if (!current.model && ids.length > 0) {
     autoPicked = { id: server.id, model: pickDefaultModel(ids) };

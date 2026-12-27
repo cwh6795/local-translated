@@ -84,6 +84,8 @@ ls ~/Library/Developer/Xcode/DerivedData/Local_Translate-*/Build/Products/Debug/
 
 변환기가 `src/`만 보므로 루트에 만들면 번들에 안 들어간다. manifest는 선언만 하고 파일은 없는 상태가 되며, 증상은 **content script 무응답**으로 나타난다(에러가 아니라 조용한 실패).
 
+`popup/`·`options/`·`icons/`는 폴더째 등록되어 안에 만든 파일이 Run만으로 들어간다. **`src/` 바로 아래의 새 파일은 하나씩 등록되므로** 프로젝트를 다시 만들어야 들어간다. 그래서 되도록 폴더 안에 만든다.
+
 **4. 앱 아이콘은 프로젝트를 재생성해야 바뀐다**
 
 변환기가 `manifest.json`의 `icons`(최대 512px)로 앱 아이콘 세트를 **생성 시점에** 만든다. `src/icons/`를 바꾸고 Run만 하면 툴바 아이콘만 바뀌고 앱 아이콘은 옛것이 남는다.

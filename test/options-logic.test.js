@@ -46,6 +46,7 @@ const optionsSrc = readFile('options/options.js');
 const popupSrc = readFile('popup/popup.js');
 const backgroundSrc = readFile('background.js');
 const contentSrc = readFile('content.js');
+const modelsSrc = readFile('popup/server-models.js');
 
 function extractFrom(src, name) {
   const m = src.match(new RegExp('function ' + name + '\\([\\s\\S]*?\\n\\}'));
@@ -181,10 +182,23 @@ test('buildApiHeaders: background·popup·options 세 곳이 동일하게 동작
   }
 });
 
-test('배선: popup의 연결 확인도 인증 헤더를 실어 보냄', () => {
-  const fn = extractFrom(popupSrc, 'checkConnection');
-  assert.ok(fn.includes('buildApiHeaders(settings)'),
+test('연결 확인: 팝업과 설정이 같은 코드를 쓰고 인증 헤더를 실어 보냄', () => {
+  assert.ok(extractFrom(modelsSrc, 'fetchModels').includes('buildApiHeaders(settings)'),
     '토큰이 필요한 서버에서 /v1/models가 401이면 멀쩡한 서버가 연결 실패로 보임');
+  assert.ok(extractFrom(popupSrc, 'checkConnection').includes('fetchModels(settings)'));
+  assert.ok(extractFrom(optionsSrc, 'refreshModels').includes('fetchModels(current)'));
+  for (const [name, src] of [['popup', popupSrc], ['options', optionsSrc]]) {
+    assert.ok(!/\bfetch\(/.test(src), `${name}: 따로 물어보면 같은 문제를 다르게 알려준다`);
+    const html = readFile(`${name}/${name}.html`);
+    assert.ok(html.indexOf('server-models.js') > 0 && html.indexOf('server-models.js') < html.indexOf(`"${name}.js"`));
+  }
+});
+
+test('연결 실패: 토큰 문제와 닿지 않는 것을 구분해 알려준다', () => {
+  const { describeHttpError, describeFetchError } = loadFrom(modelsSrc, ['describeHttpError', 'describeFetchError']);
+  assert.ok(describeHttpError(401).short.includes('토큰') && describeHttpError(403).failure.includes('토큰'));
+  assert.ok(describeHttpError(404).short.includes('주소') && describeHttpError(500).short.includes('500'));
+  assert.ok(describeFetchError({ name: 'AbortError' }).short.includes('10초') && describeFetchError({ name: 'TypeError' }).short.includes('닿지 않음'));
 });
 
 test('동기화: popup은 serverUrl·apiToken 변경 시 연결 상태를 다시 확인', () => {
@@ -506,7 +520,8 @@ test('normalizeServerUrl: 흔한 입력을 요청 가능한 주소로', () => {
 });
 
 test('모델 목록: 이상한 응답에도 안전하고 기본 선택은 임베딩 모델을 피한다', () => {
-  const { parseModelIds, pickDefaultModel } = loadFrom(optionsSrc, ['parseModelIds', 'pickDefaultModel']);
+  const { parseModelIds } = loadFrom(modelsSrc, ['parseModelIds']);
+  const { pickDefaultModel } = loadFrom(optionsSrc, ['pickDefaultModel']);
   assert.strictEqual(parseModelIds({ data: [{ id: 'a' }, null, {}, { id: 'b' }] }).join(), 'a,b');
   assert.strictEqual(parseModelIds(null).length, 0);
   assert.strictEqual(parseModelIds({ data: 'x' }).length, 0);
@@ -577,10 +592,8 @@ test('popup Reasoning 선택: 고를 수 있는 값이 설정 페이지와 같�
   assert.strictEqual(JSON.parse(dial).map(([v]) => `value="${v}"`).join(), values('popup/popup.html'), '질문 창 다이얼도 같다');
 });
 
-test('popup 모델 선택: 저장·목록 해석이 options와 같다', () => {
-  for (const name of ['updateServerPatch', 'parseModelIds']) {
-    assert.strictEqual(extractFrom(popupSrc, name), extractFrom(optionsSrc, name), name);
-  }
+test('popup 모델 선택: 저장이 options와 같다', () => {
+  assert.strictEqual(extractFrom(popupSrc, 'updateServerPatch'), extractFrom(optionsSrc, 'updateServerPatch'));
 });
 
 test('lines 필드: 한 줄에 하나씩, 빈 줄·중복은 버리고 전부 지우면 빈 목록', () => {
