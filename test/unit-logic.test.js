@@ -80,6 +80,7 @@ function makeText(text) {
   return {
     nodeType: 3, parentNode: null, nextSibling: null,
     textContent: text, isConnected: true,
+    get nodeValue() { return this.textContent; },
     splitText(offset) { // Task 3에서 사용
       const rest = makeText(this.textContent.slice(offset));
       this.textContent = this.textContent.slice(0, offset);
@@ -1021,6 +1022,59 @@ test('extractUnits/메시지 핸들러 배선 (문자열 수준 확인)', () => 
   assert.ok(src.includes('function extractUnits(root = document.body') && src.includes('collectRuns(root'), 'extractUnits는 기본으로 body 전체에 collectRuns를 적용');
   assert.ok(src.includes('splitOversizedTextItems('), 'extractUnits가 과대 텍스트 분할을 거침');
   assert.ok(src.includes('cutRun('), 'extractUnits가 절단을 거침');
+});
+
+// ── 질문하기: 원문과 번역 함께 읽기 ─────────────────────
+
+function loadReader(records, originalMap = new Map(), translatedNodes = new WeakSet()) {
+  return load(['translatedTexts', 'recordText', 'isUnreadable', 'readableText', 'selectionPair'], {
+    unitUndoRecords: records, originalMap, translatedNodes, IMAGE_MARK: '[IMAGE]', SELECTION_MAX_CHARS: 5000,
+    CHAT_SKIP_TAGS: new Set(['SCRIPT', 'BUTTON']), isNodeSelected: (range, n) => range.picked.includes(n),
+    getComputedStyle: (el) => ({ display: STUB_INLINE.has(el.tagName) ? 'inline' : 'block', visibility: 'visible' }),
+  });
+}
+
+test('질문하기: 원문을 보든 번역을 보든 원문 줄 아래에 번역을 붙여 읽는다', () => {
+  const records = [];
+  const fns = loadPeelFns(records);
+  const p = makeEl('p', [makeText('Click '), makeEl('a', [makeEl('b', [makeText('here')])]), makeText(' now')]);
+  const root = makeEl('div', [p, makeEl('p', [makeText('GitHub')])]);
+  assert.strictEqual(fns.injectUnit(peeledUnit(fns, p), '지금 <a0>여기</a0>를 클릭', false), 'ok');
+  const { readableText } = loadReader(records);
+  const check = (shown) => {
+    assert.strictEqual(readableText(root), `${shown}\n\nGitHub`);
+    assert.strictEqual(readableText(root, { side: 'both' }), 'Click here now\n→ 지금 여기를 클릭\n\nGitHub');
+    assert.strictEqual(readableText(root, { side: 'original' }), 'Click here now\n\nGitHub');
+  };
+  check('지금 여기를 클릭');
+  fns.hideUnitRecord(records[0]);
+  check('Click here now');
+  fns.showUnitRecord(records[0]);
+  check('지금 여기를 클릭');
+});
+
+test('질문하기: 서식 복구를 거친 글도 양쪽을 읽고, 번역하지 못한 글은 한 번만', () => {
+  const done = makeText('안녕');
+  const failed = makeText('Bye');
+  const map = new Map([['a', { node: done, originalText: 'Hello' }], ['b', { node: failed, originalText: 'Bye' }]]);
+  const { readableText } = loadReader([], map, new WeakSet([done]));
+  const root = makeEl('div', [makeEl('p', [done]), makeEl('p', [failed])]);
+  assert.strictEqual(readableText(root, { side: 'both' }), 'Hello\n→ 안녕\n\nBye');
+});
+
+test('질문하기: 선택한 글이 걸친 문단의 짝을 읽는 순서로 붙인다', () => {
+  const records = [];
+  const fns = loadPeelFns(records);
+  const ps = ['One', 'Two', 'Three'].map((t) => makeEl('p', [makeText(t)]));
+  [1, 0, 2].forEach((i) => fns.injectUnit(peeledUnit(fns, ps[i]), ['하나', '둘', '셋'][i], false)); // 번역된 순서는 다르다
+  const shown = ps.map((p) => p.childNodes[0]);
+  shown.forEach((n, i) => { n.compareDocumentPosition = (other) => (shown.indexOf(other) > i ? 4 : 2); });
+  const { selectionPair } = loadReader(records);
+  assert.strictEqual(selectionPair({ picked: shown.slice(0, 2) }), 'One\nTwo');
+  assert.strictEqual(selectionPair({ picked: [] }), '', '번역하지 않은 글');
+  assert.strictEqual(selectionPair({ picked: shown, collapsed: true }), '', '페이지가 바뀌어 자리를 잃은 선택');
+  fns.hideUnitRecord(records[2]);
+  assert.strictEqual(selectionPair({ picked: ps[2].childNodes }), '셋', '원문을 골랐으면 번역');
 });
 
 // ── 실행 ─────────────────────────────────────────────────

@@ -2470,7 +2470,7 @@ let chatView = 'talk';    // 'talk' | 'list'
 let chatCurrent = null;   // 보고 있는 대화 id. null이면 지금 페이지에 대한 새 대화
 let chatSize = {};         // 마우스로 바꾼 창 크기 {width, height}(storage의 chatSize). 없는 값은 기본 크기
 let chatEffort = '';      // 다이얼로 마지막에 고른 값(질문 전용, storage의 chatEffort). 비면 설정의 Reasoning을 따른다
-let chatQuote = null;     // 질문에 붙일 것: 선택한 글 { text, around } 또는 사진 { images: [{ el, src, image, text, around }] }
+let chatQuote = null;     // 질문에 붙일 것: 선택한 글 { text, around, pair } 또는 사진 { images: [{ el, src, image, text, around }] }
 let chatDrawn = '';       // 마지막으로 그린 내용 — 같으면 다시 그리지 않아 선택과 스크롤이 유지된다
 let chatDeleteArmed = null; // 확인을 기다리는 타이머
 let chatSending = false;
@@ -2583,7 +2583,7 @@ function closeChat() {
 }
 
 function askAboutSelection(target) {
-  const quote = { text: target.text.slice(0, SELECTION_MAX_CHARS), around: passageAround(target.el, target.text) };
+  const quote = { text: target.text.slice(0, SELECTION_MAX_CHARS), around: passageAround(target.el, target.text), pair: selectionPair(target.range) };
   window.getSelection().removeAllRanges();
   openChat('ask', quote);
 }
@@ -2598,25 +2598,85 @@ function passageAround(el, text) {
   return at < 0 ? whole.slice(0, 1800) : whole.slice(Math.max(0, at - 900), at + text.length + 900);
 }
 
-// 읽을 글만 모은다: 메뉴·꼬리말·버튼과 보이지 않는 것은 뺀다
-function readableText(root, image) {
+// 번역한 글마다 지금 화면에 있는 노드와 양쪽 글. 화면이 원문이든 번역이든 둘 다 읽을 수 있다
+function translatedTexts() {
+  const list = unitUndoRecords.map((r) => ({
+    nodes: (r.translated ? r.originalNodes : r.insertedNodes).filter((n) => n.parentNode === r.parent),
+    original: recordText(r.originalNodes, r.translated ? null : r.snapshots),
+    translated: recordText(r.insertedNodes, r.translated),
+    showingOriginal: !!r.translated,
+  }));
+  originalMap.forEach(({ node, originalText, translated }) => { // 서식 복구를 거친 글
+    if (!translatedNodes.has(node)) return;
+    const showing = translated !== undefined;
+    list.push({ nodes: [node], original: originalText, translated: showing ? translated : node.nodeValue, showingOriginal: showing });
+  });
+  return list;
+}
+
+// 원문과 번역은 같은 요소를 함께 쓴다. 지금 화면에 없는 쪽은 기록해 둔 자식(kept)으로 읽는다
+function recordText(nodes, kept) {
+  const children = new Map((kept || []).map((s) => [s.el, s.children]));
+  const read = (node) => {
+    if (node.nodeType === 3) return node.nodeValue;
+    if (node.nodeType !== 1 || isUnreadable(node)) return '';
+    if (node.tagName === 'BR') return ' ';
+    return Array.from(children.get(node) || node.childNodes).map(read).join('');
+  };
+  return nodes.map(read).join('');
+}
+
+function isUnreadable(el) {
+  return CHAT_SKIP_TAGS.has(el.tagName.toUpperCase())
+    || /^lm-/.test(el.id) || /lm-paragraph-bar/.test(el.className) || el.getAttribute('aria-hidden') === 'true'
+    || /^(navigation|banner|contentinfo|complementary|search)$/.test(el.getAttribute('role') || '');
+}
+
+// 읽을 글만 모은다: 메뉴·꼬리말·버튼과 보이지 않는 것은 뺀다.
+// side: 'shown'(화면 그대로) | 'original' | 'both'(원문 줄 아래에 '→ 번역')
+function readableText(root, { image = null, side = 'shown' } = {}) {
+  const pairs = new Map();
+  if (side !== 'shown') translatedTexts().forEach((t) => t.nodes.forEach((n, i) => pairs.set(n, i === 0 ? t : null)));
   const out = [];
+  let original = '';
+  let translated = '';
+  const add = (text, other = text) => { original += text; translated += other; };
+  const endLine = () => {
+    const [a, b] = [original.trim(), translated.trim()];
+    out.push(a, side === 'both' && b !== a ? `\n→ ${b}` : '', '\n');
+    original = '';
+    translated = '';
+  };
   const visit = (node) => {
-    if (node === image) { out.push(IMAGE_MARK); return; }
-    if (node.nodeType === 3) { out.push(node.nodeValue.replace(/\s+/g, ' ')); return; }
-    if (node.nodeType !== 1 || CHAT_SKIP_TAGS.has(node.tagName.toUpperCase())) return;
-    if (/^lm-/.test(node.id) || /lm-paragraph-bar/.test(node.className) || node.getAttribute('aria-hidden') === 'true') return;
-    if (/^(navigation|banner|contentinfo|complementary|search)$/.test(node.getAttribute('role') || '')) return;
+    if (node === image) { add(IMAGE_MARK); return; }
+    if (pairs.has(node)) {
+      const pair = pairs.get(node); // null이면 앞 노드에서 이미 읽은 글의 나머지
+      if (pair) add(pair.original.replace(/\s+/g, ' '), pair.translated.replace(/\s+/g, ' '));
+      return;
+    }
+    if (node.nodeType === 3) { add(node.nodeValue.replace(/\s+/g, ' ')); return; }
+    if (node.nodeType !== 1 || isUnreadable(node)) return;
     const style = getComputedStyle(node);
     if (style.display === 'none' || style.visibility === 'hidden') return;
     const block = !/^(inline|contents)/.test(style.display) || node.tagName === 'BR';
-    if (block) out.push('\n');
-    if (node.tagName === 'PRE') out.push(node.textContent);
+    if (block) endLine();
+    if (node.tagName === 'PRE') add(node.textContent);
     else node.childNodes.forEach(visit);
-    if (block) out.push('\n');
+    if (block) endLine();
   };
   visit(root);
+  endLine();
   return out.join('').replace(/[ \t]*\n[ \t]*/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// 선택한 글의 짝: 번역을 선택했으면 그 원문, 원문을 선택했으면 그 번역
+function selectionPair(range) {
+  if (!range || range.collapsed) return '';
+  return translatedTexts()
+    .filter(({ nodes }) => nodes.some((n) => n.isConnected && isNodeSelected(range, n)))
+    .sort((a, b) => (a.nodes[0].compareDocumentPosition(b.nodes[0]) & 4 ? -1 : 1)) // 번역된 순서가 아니라 읽는 순서로
+    .map((t) => (t.showingOriginal ? t.translated : t.original).replace(/\s+/g, ' ').trim())
+    .join('\n').slice(0, SELECTION_MAX_CHARS);
 }
 
 // ── 사진에 질문하기 ──
@@ -2821,7 +2881,7 @@ function imageAddress(img) {
 function textAroundImage(img) {
   let holder = img.parentElement;
   while (holder && holder.parentElement && holder !== document.body && holder.textContent.length < 1600) holder = holder.parentElement;
-  const whole = holder ? readableText(holder, img) : '';
+  const whole = holder ? readableText(holder, { image: img }) : '';
   const at = whole.indexOf(IMAGE_MARK);
   return at < 0 ? '' : whole.slice(Math.max(0, at - 900), at + 900);
 }
@@ -2901,14 +2961,21 @@ function startImagePick() {
   say('');
 }
 
+// 번역한 페이지는 원문과 번역을 함께 보낸다. 한도가 있으면 원문만도 보내 background가 고르게 한다
 function chatPageText() {
   const mains = document.querySelectorAll('main, [role="main"]');
   const articles = document.querySelectorAll('article');
-  const root = mains.length === 1 ? mains[0] : (articles.length === 1 ? articles[0] : document.body);
-  let text = readableText(root);
-  if (text.length < 200 && root !== document.body) text = readableText(document.body);
-  if (text.length < 200) text = document.body.innerText.trim(); // 전부 걸러졌다 — 있는 그대로
-  return text.slice(0, CHAT_PAGE_MAX_CHARS);
+  let root = mains.length === 1 ? mains[0] : (articles.length === 1 ? articles[0] : document.body);
+  let text = readableText(root, { side: 'both' });
+  if (text.length < 200 && root !== document.body) {
+    root = document.body;
+    text = readableText(root, { side: 'both' });
+  }
+  if (text.length < 200) return { text: document.body.innerText.trim().slice(0, CHAT_PAGE_MAX_CHARS) }; // 전부 걸러졌다 — 있는 그대로
+  const page = { text: text.slice(0, CHAT_PAGE_MAX_CHARS), paired: /^→ /m.test(text) && translatedTexts().length > 0 };
+  const limit = settings.chatBothMaxTokens;
+  if (page.paired && limit > 0) Object.assign(page, { limit, original: readableText(root, { side: 'original' }).slice(0, CHAT_PAGE_MAX_CHARS) });
+  return page;
 }
 
 // preset: 미리 만들어 둔 질문. 없으면 입력한 글을 보낸다
@@ -2917,8 +2984,8 @@ function sendQuestion(preset) {
   if (!question || chatSending) return;
   chatSending = true;
   const sent = chatQuote;
-  const message = { action: 'chat-ask', askId: newRequestId(), chatId: chatCurrent, question, quote: (chatQuote && chatQuote.text) || '', around: (chatQuote && chatQuote.around) || '', images: attachedImages().map(({ image, text, around }) => ({ image, text, around })), effort: currentChatEffort() };
-  if (!chatCurrent) message.page = { url: chatPageUrl(), title: document.title.trim() || location.hostname, text: chatPageText() };
+  const message = { action: 'chat-ask', askId: newRequestId(), chatId: chatCurrent, question, quote: (chatQuote && chatQuote.text) || '', around: (chatQuote && chatQuote.around) || '', pair: (chatQuote && chatQuote.pair) || '', images: attachedImages().map(({ image, text, around }) => ({ image, text, around })), effort: currentChatEffort() };
+  if (!chatCurrent) message.page = { url: chatPageUrl(), title: document.title.trim() || location.hostname, ...chatPageText() };
   const slow = setTimeout(() => {
     chatUi.hint.className = 'hint wait';
     chatUi.hint.textContent = '확장 프로그램을 깨우는 중입니다. 켜지면 바로 보냅니다.';

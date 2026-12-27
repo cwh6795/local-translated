@@ -1711,6 +1711,32 @@ test('질문하기: 긴 글은 들어가는 만큼만 보내고 몇 %를 읽었�
   assert.ok(long.messages[0].content.includes('beginning only'));
 });
 
+test('질문하기: 원문과 번역을 합친 글이 한도를 넘을 때만 원문만 쓴다', () => {
+  const ask = (page) => {
+    const chatPages = new Map();
+    const { createChat } = load(['createChat', 'estimateTokens', 'tokenCost'], { chats: {}, chatPages, chatRun: 'r', CHAT_PAGE_PREFIX: 'p:', saveLocal: () => {} });
+    const chat = createChat({ url: 'u', title: 't', ...page }, { id: 1 }, 'u');
+    return [chatPages.get(chat.id), chat.paired].join('|');
+  };
+  const text = 'Hello\n→ 안녕'.repeat(100);
+  assert.strictEqual(ask({ text, paired: true }), `${text}|true`, '한도 없음');
+  assert.strictEqual(ask({ text, paired: true, original: 'Hello', limit: 100000 }), `${text}|true`);
+  assert.strictEqual(ask({ text, paired: true, original: 'Hello', limit: 10 }), 'Hello|false');
+  assert.strictEqual(ask({ text, paired: false }), `${text}|false`);
+});
+
+test('질문하기: 원문·번역이 함께 있을 때만 읽는 법을 알려 주고, 선택한 글에는 짝을 붙인다', () => {
+  const { buildChatRequest } = chatFns();
+  const system = (paired) => {
+    const chat = { title: 'T', url: 'u', paired, turns: [chatTurn()] };
+    return buildChatRequest(chat, chat.turns[0], 'Hello', 10000, 0).messages[0].content;
+  };
+  assert.ok(system(true).includes('a line starting with "→"'));
+  assert.ok(!system(false).includes('→'));
+  const chat = { title: 'T', url: 'u', turns: [chatTurn({ quote: '안녕', pair: 'Hello' })] };
+  assert.ok(buildChatRequest(chat, chat.turns[0], '', 10000, 0).messages[1].content.includes('Hello'));
+});
+
 test('질문하기: 이전 문답을 함께 보내고, 같은 인용은 한 번만 붙인다', () => {
   const { buildChatRequest } = chatFns();
   const chat = { title: 'T', url: 'u', turns: [

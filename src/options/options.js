@@ -44,6 +44,7 @@ const FIELDS = [
   { id: 'pageButtonIdleSec', kind: 'int' },
   { id: 'chatButton', kind: 'bool' },
   { id: 'chatPresets', kind: 'lines' },
+  { id: 'chatBothMaxTokens', kind: 'int', auto: true },
   { id: 'imageButton', kind: 'bool' },
   { id: 'imagePresets', kind: 'lines' },
 ];

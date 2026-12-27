@@ -41,6 +41,7 @@ const DEFAULT_SETTINGS = {
   selectionTranslate: true,  // 글을 선택하면 번역 버튼
   chatButton: true,          // 페이지 구석의 질문 버튼
   chatPresets: ['세 줄로 요약해줘', '쉽게 설명해줘', '핵심 용어를 설명해줘'], // 질문 창에 미리 두는 질문
+  chatBothMaxTokens: 0,      // 원문과 번역을 합쳐 이 토큰 수를 넘으면 질문에 원문만 보낸다. 0 = 늘 함께
   imageButton: true,         // 사진에 질문하기
   imagePresets: ['이 사진 설명해줘', '사진 속 글자 번역해줘', '이 도표 해석해줘'], // 사진에 미리 두는 질문
 };

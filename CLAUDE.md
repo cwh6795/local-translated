@@ -263,6 +263,9 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - **답이 도는 중 background가 죽으면** 질문이 `waiting`으로 남고, 페이지가 보내는 다음 `chat-*` 메시지에서 다시 요청한다. 평소에는 background가 10초마다 `chat-nudge`를 보내고 페이지가 핑으로 답해 살려 둔다
 - **Safari를 껐다 켜면 탭 번호가 바뀐다**(iOS 27.3 시뮬레이터 실측). `storage.session`의 `chatRun`이 달라졌으면 옛 번호를 버리고(`releaseOldTabs`), 마지막 주소(`at`)가 같은 탭에 돌려준다(`claimChats`). 번호를 그대로 믿으면 대화를 잃거나 남의 탭에 붙는다. 주인을 못 찾은 대화는 7일 뒤 지운다
 - 전체 질문은 본문(`chatPageText`)을 시스템 프롬프트 맨 앞에 고정해 보내고(이어지는 질문에서 프롬프트 캐시 재사용), 선택 질문은 그 글과 앞뒤만 보낸다. 모델이 읽을 수 있는 양(`modelInfo` — LM Studio·vLLM·llama.cpp가 알려주는 필드가 각각 다르다)의 60%를 넘으면 앞부분만 보내고 몇 %를 읽었는지 알려준다
+- **번역한 페이지는 원문과 번역을 함께 보낸다**(2026-12-27 사용자 결정). 원문을 보는 중이든 번역을 보는 중이든 같다
+  - 전체 질문: 원문 줄 바로 아래에 `→ 번역`을 붙인다(`readableText`의 `side: 'both'`, 화면에 없는 쪽은 `translatedTexts`가 기록에서 읽는다). 둘을 합쳐 `chatBothMaxTokens`를 넘으면 원문만 보낸다(`createChat`이 대화를 만들 때 한 번 정한다). 0이면 늘 함께
+  - 선택 질문: 선택이 걸친 글의 짝(`selectionPair`)을 `turn.pair`로 늘 붙인다. 한도와 상관없다. 앞뒤 글과 사진 주변 글은 화면에 보이는 쪽만이다
 - 답은 마크다운으로 요청하고(`buildChatRequest`) 창에서 직접 그린다(`markdownBlocks` → `answerBlock`). `innerHTML`은 쓰지 않는다. 답 속의 주소는 누를 수 없는 글로만 보여주고 사진은 불러오지 않는다(페이지에 숨은 지시가 내용을 빼돌리는 것 방지)
 - 답은 SSE로 흘려받는다(`streamAnswer`). 시간 제한은 전체가 아니라 **마지막 조각 이후** 기준이다
 - `llmSemaphore`를 함께 쓰되 `acquire(cb, true)`로 줄 맨 앞에 선다 — 페이지 번역의 남은 그룹을 다 기다리지 않게
@@ -431,6 +434,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
   selectionTranslate: true,  // 글을 선택하면 번역 버튼 표시 — 위 "선택 번역" 참고
   chatButton: true,          // 페이지 구석의 질문 버튼 — 위 "질문하기" 참고
   chatPresets: ['세 줄로 요약해줘', '쉽게 설명해줘', '핵심 용어를 설명해줘'], // 질문 창에 미리 두는 질문
+  chatBothMaxTokens: 0,      // 질문할 때 원문과 번역을 합쳐 이 토큰 수를 넘으면 원문만 보낸다. 0 = 늘 함께
   imageButton: true,         // 사진에 질문하기
   imagePresets: ['이 사진 설명해줘', '사진 속 글자 번역해줘', '이 도표 해석해줘'], // 사진에 미리 두는 질문
   servers: [],               // 등록 서버 [{id, name, serverUrl, apiToken, model}] — 아래 "등록 서버 목록" 참고
@@ -530,7 +534,7 @@ translationState = {
 
 ## 알려진 이슈 / 미해결
 
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 58개, `test/content-logic.test.js` 90개, `test/background-logic.test.js` 149개, `test/options-logic.test.js` 48개, 총 345개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)과 함께 쓰는 코드의 읽는 순서·이름 겹침을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 61개, `test/content-logic.test.js` 90개, `test/background-logic.test.js` 151개, `test/options-logic.test.js` 48개, 총 350개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)과 함께 쓰는 코드의 읽는 순서·이름 겹침을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**
