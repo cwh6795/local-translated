@@ -432,20 +432,20 @@ test('buildBriefSample: 정한 글자 수 도달 시 중단, 빈 평문 유닛 �
 });
 
 test('parseBrief: 정상 Genre/Tone/Glossary 파싱', () => {
-  const { parseBrief } = load(['parseBrief']);
+  const { parseBrief } = load(['parseBrief', 'isLooping']);
   const raw = 'Genre: technical documentation\nTone: 격식체 문어체\nGlossary:\n- container = 컨테이너\n- image = 이미지';
   assert.strictEqual(parseBrief(raw),
     'Genre: technical documentation\nTone: 격식체 문어체\nGlossary:\n- container = 컨테이너\n- image = 이미지');
 });
 
 test('parseBrief: 코드펜스 감싼 응답도 파싱 (parseLineTranslations와 동일 요구)', () => {
-  const { parseBrief } = load(['parseBrief']);
+  const { parseBrief } = load(['parseBrief', 'isLooping']);
   const raw = '```\nGenre: news article\nTone: 문어체\n```';
   assert.strictEqual(parseBrief(raw), 'Genre: news article\nTone: 문어체');
 });
 
 test('parseBrief: Genre 또는 Tone 없으면 null (fail-open 강등)', () => {
-  const { parseBrief } = load(['parseBrief']);
+  const { parseBrief } = load(['parseBrief', 'isLooping']);
   assert.strictEqual(parseBrief('Tone: 문어체\nGlossary:\n- a = 가'), null);
   assert.strictEqual(parseBrief('Genre: blog'), null);
   assert.strictEqual(parseBrief('I cannot determine the genre, sorry.'), null);
@@ -454,22 +454,29 @@ test('parseBrief: Genre 또는 Tone 없으면 null (fail-open 강등)', () => {
 });
 
 test('parseBrief: 글로서리 15개 초과분 절단', () => {
-  const { parseBrief } = load(['parseBrief']);
+  const { parseBrief } = load(['parseBrief', 'isLooping']);
   const gloss = Array.from({ length: 20 }, (_, i) => `- term${i} = 역어${i}`).join('\n');
   const brief = parseBrief(`Genre: docs\nTone: 문어체\nGlossary:\n${gloss}`);
   assert.ok(brief.includes('- term14 = 역어14'), '15번째(인덱스 14)까지는 유지');
   assert.ok(!brief.includes('- term15 = 역어15'), '16번째부터 절단');
 });
 
-test('parseBrief: 800자를 넘으면 넘치는 용어만 빼고 글 종류와 말투는 지킨다', () => {
-  const { parseBrief } = load(['parseBrief']);
-  const long = `- ${'x'.repeat(700)} = 긴말`;
-  const many = Array.from({ length: 15 }, (_, i) => `- ${'term'.repeat(12)}${i} = 역어${i}`);
-  const brief = parseBrief(['Genre: docs', 'Tone: 문어체', 'Glossary:', '- a = 가', long, '- b = 나', ...many].join('\n'));
-  assert.ok(brief.startsWith('Genre: docs\nTone: 문어체\nGlossary:\n- a = 가\n'), brief);
-  assert.ok(brief.length <= 800, String(brief.length));
-  assert.strictEqual(parseBrief(`Genre: docs\nTone: 문어체\nGlossary:\n- ${'x'.repeat(900)} = 긴말`), 'Genre: docs\nTone: 문어체', '들어갈 용어가 없으면 제목도 없다');
-  assert.strictEqual(parseBrief(`Genre: ${'g'.repeat(500)}\nTone: ${'t'.repeat(400)}`), null, '말투부터 엉망이면 버린다');
+test('parseBrief: 길어도 버리지 않고, 되풀이하는 줄만 뺀다', () => {
+  const { parseBrief } = load(['parseBrief', 'isLooping']);
+  const many = Array.from({ length: 15 }, (_, i) => `- a rather long technical term number ${i} used in this document = 꽤 긴 역어 ${i}`);
+  const long = ['Genre: docs', 'Tone: 문어체', 'Glossary:', ...many].join('\n');
+  assert.ok(long.length > 800);
+  assert.strictEqual(parseBrief(long), long);
+  assert.strictEqual(parseBrief(`Genre: docs\nTone: 문어체\nGlossary:\n- a = 가\n- b = ${'가중치 '.repeat(50)}\n- c = 다`),
+    'Genre: docs\nTone: 문어체\nGlossary:\n- a = 가\n- c = 다');
+  assert.strictEqual(parseBrief(`Genre: docs\nTone: ${'문어체, '.repeat(50)}`), null, '말투부터 되풀이하면 버린다');
+});
+
+test('isLooping: 같은 말이 이어질 때만', () => {
+  const { isLooping } = load(['isLooping']);
+  assert.ok(isLooping('번역 결과는 다음과 같습니다. '.repeat(4)));
+  assert.ok(isLooping(`정상 글 ${'하'.repeat(30)}`));
+  for (const ok of ['ㅋㅋㅋㅋㅋㅋ', '- container = 컨테이너', '자연스러운 구어체, 자연스러운 문어체', '1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12', '']) assert.ok(!isLooping(ok), ok);
 });
 
 test('문서 분석: 보낼 글자 수를 정할 수 있고, 많이 보내면 기다리는 시간도 는다', () => {
@@ -482,7 +489,7 @@ test('문서 분석: 보낼 글자 수를 정할 수 있고, 많이 보내면 �
 });
 
 test('parseBrief: 반복 응답은 첫 블록이 이김 (gemma temp0 퇴행 방어)', () => {
-  const { parseBrief } = load(['parseBrief']);
+  const { parseBrief } = load(['parseBrief', 'isLooping']);
   const raw = 'Genre: forum thread\nTone: 구어체\nGlossary:\n- weight = 가중치\n- API = API\nGenre: forum thread\nTone: 구어체\nGlossary:\n- weight = 가중치\n- model = 모델';
   assert.strictEqual(parseBrief(raw),
     'Genre: forum thread\nTone: 구어체\nGlossary:\n- weight = 가중치\n- API = API',
@@ -490,7 +497,7 @@ test('parseBrief: 반복 응답은 첫 블록이 이김 (gemma temp0 퇴행 방�
 });
 
 test('parseBrief: 같은 term 글로서리 중복 제거 (대소문자 무시, 첫 등장 유지)', () => {
-  const { parseBrief } = load(['parseBrief']);
+  const { parseBrief } = load(['parseBrief', 'isLooping']);
   const raw = 'Genre: docs\nTone: 문어체\nGlossary:\n- weight = 가중치\n- Weight = 무게\n- api = API\n- weight = 웨이트';
   assert.strictEqual(parseBrief(raw),
     'Genre: docs\nTone: 문어체\nGlossary:\n- weight = 가중치\n- api = API',
@@ -498,7 +505,7 @@ test('parseBrief: 같은 term 글로서리 중복 제거 (대소문자 무시, �
 });
 
 test('parseBrief: 줄바꿈 없이 붙은 반복(실측 로그 형태)도 이후 블록 차단', () => {
-  const { parseBrief } = load(['parseBrief']);
+  const { parseBrief } = load(['parseBrief', 'isLooping']);
   // gemma-4-e2b 실측: 첫 블록 마지막 글로서리 라인 꼬리에 반복 블록의 Genre가 줄바꿈 없이 붙음
   const raw = 'Genre: forum thread\nTone: 구어체\nGlossary:\n- open weights = 오픈 가중치Genre: forum thread\nTone: 구어체\nGlossary:\n- local = 로컬';
   assert.strictEqual(parseBrief(raw),

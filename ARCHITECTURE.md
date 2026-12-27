@@ -184,8 +184,8 @@ start-translate 수신
 │                             │  (title+hostname, 실패 시 생략)
 │                             │  브리프층: LLM 1왕복(temp=0)
 │                             │  샘플 1500자 → Genre/Tone/
-│                             │  글로서리≤15 파싱, 800자까지
-│                             │  (넘치는 용어만 뺀다)
+│                             │  글로서리≤15 파싱, 되풀이하는
+│                             │  줄은 뺀다(isLooping)
 │                             │  fail-open(filterUnits와 동형),
 │                             │  취소는 전파. contextEnabled=
 │                             │  false 또는 두 층 다 없으면 null

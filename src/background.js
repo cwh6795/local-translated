@@ -1340,6 +1340,13 @@ function briefSampleChars(settings) {
   return settings.briefSampleChars > 0 ? Math.max(300, settings.briefSampleChars) : 1500;
 }
 
+// 모델이 같은 말을 되풀이하는 루프에 빠졌는가: 100자 이하의 토막이 네 번 넘게 이어진다.
+// 'ㅋㅋㅋㅋ'나 '-----'처럼 짧은 것은 정상이라 합쳐서 20자가 넘을 때만
+function isLooping(text) {
+  const m = text.match(/(.{1,100}?)\1{3,}/s);
+  return !!m && m[0].length >= 20;
+}
+
 // 브리프 응답 파싱: Genre/Tone 라인 필수, "- term = 역어" 글로서리 최대 15개로 재조립.
 // 검증 실패는 null — 호출부가 메타데이터 층만으로 강등 (fail-open)
 function parseBrief(rawResponse) {
@@ -1360,7 +1367,7 @@ function parseBrief(rawResponse) {
   for (let i = Math.max(genreIdx, toneIdx) + 1; i < lines.length; i++) {
     const line = lines[i];
     if (/^(Genre|Tone)\s*:/i.test(line)) break;
-    if (!/^-\s+.+=.+$/.test(line)) continue;
+    if (!/^-\s+.+=.+$/.test(line) || isLooping(line)) continue;
     const term = line.slice(1, line.indexOf('=')).trim().toLowerCase();
     if (seenTerms.has(term)) continue;
     seenTerms.add(term);
@@ -1368,16 +1375,10 @@ function parseBrief(rawResponse) {
     if (glossary.length >= 15) break;
   }
 
-  // 모든 번역 요청에 붙으므로 800자까지만. 넘치면 용어만 덜어 내고 글 종류와 말투는 지킨다
-  let brief = `${lines[genreIdx]}\n${lines[toneIdx]}`;
-  if (brief.length > 800) return null;
-  let title = '\nGlossary:';
-  for (const line of glossary) {
-    if (brief.length + title.length + line.length + 1 > 800) continue;
-    brief += `${title}\n${line}`;
-    title = '';
-  }
-  return brief;
+  const parts = [lines[genreIdx], lines[toneIdx]];
+  if (parts.some(isLooping)) return null;
+  if (glossary.length > 0) parts.push('Glossary:', ...glossary);
+  return parts.join('\n');
 }
 
 // 컨텍스트 블록 조립: 메타데이터 층 + 브리프 층. 층이 하나도 없으면 null —
