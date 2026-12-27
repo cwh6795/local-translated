@@ -1866,7 +1866,7 @@ const CHAT_MAX = 20;                   // iOS는 닫힌 탭을 알려주지 않�
 const CHAT_REPLY_TOKENS = 4096;
 const CHAT_THINK_TOKENS = { low: 4096, medium: 8192, high: 16384, xhigh: 24576, max: 32768 }; // 생각에 쓰라고 더 주는 몫
 const CHAT_PAGE_MAX_TOKENS = 60000;    // 모델이 더 읽을 수 있어도 로컬에서는 너무 오래 걸린다
-const CHAT_UNKNOWN_CONTEXT = 16000;    // 서버가 한도를 알려주지 않을 때
+const CHAT_UNKNOWN_CONTEXT = 64000;    // 서버가 한도를 알려주지 않을 때
 const CHAT_IDLE_MS = 600000;
 const CHAT_LOST_MS = 7 * 86400000;     // Safari를 껐다 켠 뒤 주인 탭을 못 찾은 대화를 두는 기간
 const CHAT_DELTA_MS = 200;
@@ -2109,7 +2109,7 @@ async function answerTurn(chat, turn, controller) {
         return;
       } catch (err) {
         // 한 번에 읽을 수 있는 양을 넘었으면 줄여서 다시
-        if (controller.signal.aborted || !err.tooLong || attempt >= 2) throw err;
+        if (controller.signal.aborted || !err.tooLong || attempt >= 4) throw err; // 64000 → 4000까지
         context = Math.floor(context / 2);
       }
     }

@@ -263,7 +263,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - **끝내 답을 못 받으면 `원인 복사`를 보여준다**(2026-12-26, `reportNoAnswer`·`showChatNoAnswer`). 아이폰에서는 콘솔을 볼 수 없어, 페이지가 보낸 메시지의 결과(`contacts`)와 background의 기록(`noteEvent` → storage의 `diagnosis`, 40개)을 글로 복사한다. 주소와 글은 넣지 말 것. 복사할 글은 누르기 전에 만들어 둔다 — 누른 뒤에 기다리면 Safari가 복사를 막는다
 - **답이 도는 중 background가 죽으면** 질문이 `waiting`으로 남고, 페이지가 보내는 다음 `chat-*` 메시지에서 다시 요청한다. 평소에는 background가 10초마다 `chat-nudge`를 보내고 페이지가 핑으로 답해 살려 둔다
 - **Safari를 껐다 켜면 탭 번호가 바뀐다**(iOS 27.3 시뮬레이터 실측). `storage.session`의 `chatRun`이 달라졌으면 옛 번호를 버리고(`releaseOldTabs`), 마지막 주소(`at`)가 같은 탭에 돌려준다(`claimChats`). 번호를 그대로 믿으면 대화를 잃거나 남의 탭에 붙는다. 주인을 못 찾은 대화는 7일 뒤 지운다
-- 전체 질문은 본문(`chatPageText`)을 시스템 프롬프트 맨 앞에 고정해 보내고(이어지는 질문에서 프롬프트 캐시 재사용), 선택 질문은 그 글과 앞뒤만 보낸다. 모델이 읽을 수 있는 양(`modelInfo` — LM Studio·vLLM·llama.cpp가 알려주는 필드가 각각 다르다)의 60%를 넘으면 앞부분만 보내고 몇 %를 읽었는지 알려준다
+- 전체 질문은 본문(`chatPageText`)을 시스템 프롬프트 맨 앞에 고정해 보내고(이어지는 질문에서 프롬프트 캐시 재사용), 선택 질문은 그 글과 앞뒤만 보낸다. 모델이 읽을 수 있는 양(`modelInfo` — LM Studio·vLLM·llama.cpp가 알려주는 필드가 각각 다르다)의 60%를 넘으면 앞부분만 보내고 몇 %를 읽었는지 알려준다. 서버가 알려주지 않으면 64000으로 보고(2026-12-27 사용자 결정), 길다고 거절하면 절반씩 4000까지 줄여 다시 보낸다
 - **번역한 페이지는 원문과 번역을 함께 보낸다**(2026-12-27 사용자 결정). 원문을 보는 중이든 번역을 보는 중이든 같다
   - 전체 질문: 원문 줄 바로 아래에 `→ 번역`을 붙인다(`readableText`의 `side: 'both'`, 화면에 없는 쪽은 `translatedTexts`가 기록에서 읽는다). 둘을 합쳐 `chatBothMaxTokens`를 넘으면 원문만 보낸다(`createChat`이 대화를 만들 때 한 번 정한다). 0이면 늘 함께
   - 선택 질문: 선택이 걸친 글의 짝(`selectionPair`)을 `turn.pair`로 늘 붙인다. 한도와 상관없다. 앞뒤 글과 사진 주변 글은 화면에 보이는 쪽만이다
