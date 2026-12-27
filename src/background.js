@@ -1,8 +1,8 @@
 /**
- * background.js — 번역 오케스트레이션 (persistent background page)
+ * background.js — 번역 오케스트레이션 (비영속 background page)
  *
  * - popup에서 'start-translate' 수신 → 번역 파이프라인 실행
- * - 오케스트레이션: extract-nodes → callChatCompletions → parseLineTranslations → inject-translations
+ * - 오케스트레이션: extract-units → callChatCompletions → parseLineTranslations → inject-units
  * - progress/done/error 메시지를 popup으로 전송
  * - 탭별 sessions Map(메모리) + translationState(storage) — Undo/Cancel 버튼 영속성 지원
  */
@@ -10,7 +10,6 @@
 // ── 상수 ─────────────────────────────────────────────────
 
 const CONFIG = {
-  API_TIMEOUT: 120000, // 120초 (대형 모델 대응)
   API_RETRIES: 1,
   SERVER_CHECK_MS: 8000,
 };
@@ -615,7 +614,7 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
 
     const extractResult = classifyExtractedNodes(units);
     if (extractResult !== 'ok') {
-      console.log(`[LM Translate Background] extract-nodes result: ${extractResult} — sending error to popup`);
+      console.log(`[LM Translate Background] extract-units result: ${extractResult} — sending error to popup`);
       await updateTranslationState((state) => restoreEntry(state, tabId, previousDone));
       reportError(tabId, session, {
         message: extractResult === 'unreachable'
@@ -1093,7 +1092,7 @@ async function countSaved(clear) {
   });
 }
 
-// ── extract-nodes 응답 분류 ──────────────────────────────
+// ── extract-units 응답 분류 ──────────────────────────────
 // Safari는 content script가 주입되지 않은 탭(file://, 브라우저 내장 페이지 등)에
 // chrome.tabs.sendMessage를 보내면 reject하지 않고 undefined로 resolve함 —
 // "번역할 텍스트 없음"과 구분해야 사용자 안내가 정확해짐

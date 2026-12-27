@@ -714,12 +714,6 @@ div > .transfer-row {
   gap: 8px;
 }
 
-.buttons-inline {
-  display: flex;
-  flex-shrink: 0;
-  gap: 8px;
-}
-
 .btn-minor.primary {
   color: #ffffff;
   background: var(--action);

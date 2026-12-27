@@ -362,8 +362,8 @@ validateAgainstMarkers(tree, markers)
 
 ## 6. DOM 주입 전략 (폴백: 레거시 textNode)
 
-긴 텍스트(1500자 초과)는 DOM `splitText`로 분할 → 재조립 (`reassembleParts`).
-분할 노드는 WeakSet + originalMap으로 추적, 원문 보기 시 `originalFull`로 전체 복원.
+마커 검증에 실패한 단위만 `extractFallbackNodes`로 노드별로 다시 뽑아 번역한다.
+노드는 WeakSet + originalMap으로 추적, 원문 보기 시 `originalText`로 복원.
 
 ### 부분 적용 (streaming injection)
 

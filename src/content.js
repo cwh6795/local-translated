@@ -16,17 +16,7 @@
 
 // ── 상수 ─────────────────────────────────────────────────
 
-const CONFIG = {
-  MAX_TEXT_LENGTH: 1500,  // 세그먼트당 최대 글자 수
-};
-
-// 제외할 태그 목록
-const EXCLUDED_TAGS = new Set([
-  'SCRIPT', 'STYLE', 'NOSCRIPT', 'PRE', 'CODE',
-  'TEXTAREA', 'INPUT', 'BUTTON', 'SELECT', 'IFRAME',
-]);
-
-// 블록 단위 번역용 태그 분류 (기존 EXCLUDED_TAGS는 노드별 폴백 경로가 계속 사용)
+// 번역하지 않는 태그와 인라인 태그
 const EXCLUDED_CONTAINER_TAGS = new Set([
   'SCRIPT', 'STYLE', 'NOSCRIPT', 'PRE', 'TEXTAREA', 'IFRAME',
 ]);
@@ -845,7 +835,7 @@ function inReadingOrder(ids) {
 }
 
 // 마커 검증에 실패한 단위의 노드별 폴백용 — 단위 서브트리 텍스트 노드를
-// legacy originalMap에 등록해 기존 inject-translations/undo 경로를 그대로 탄다
+// originalMap에 등록한다. 번역은 inject-translations로 돌아온다
 function extractFallbackNodes(unitId) {
   const unit = unitMap.get(unitId);
   if (!unit) return [];
@@ -856,7 +846,7 @@ function extractFallbackNodes(unitId) {
       if (!text) return;
       const id = `trans_${translationId}_${Math.random().toString(36).slice(2, 8)}`;
       segs.push({ id, text });
-      originalMap.set(id, { node, unit, originalText: text, originalFull: node.textContent });
+      originalMap.set(id, { node, unit, originalText: node.textContent });
       return;
     }
     if (node.nodeType !== 1) return;
@@ -867,45 +857,9 @@ function extractFallbackNodes(unitId) {
   return segs;
 }
 
-// ── 언어 감지 ────────────────────────────────────────────
-
-function detectLanguage(text) {
-  // 1. <html lang=""> 체크
-  const htmlLang = document.documentElement.getAttribute('lang');
-  if (htmlLang && htmlLang !== 'auto') {
-    return htmlLang.toLowerCase().split('-')[0];
-  }
-
-  // 2. <meta http-equiv="Content-Language"> 체크
-  const metaLang = document.querySelector('meta[http-equiv="Content-Language"]');
-  if (metaLang) {
-    return (metaLang.getAttribute('content') || '').toLowerCase().split('-')[0];
-  }
-
-  // 3. 휴리스틱: 텍스트 분석
-  if (!text || text.length < 10) return 'en';
-
-  const koRatio = countUnicodeRange(text, 0xAC00, 0xD7A3) / text.length;
-  const jaKanaRatio = (countUnicodeRange(text, 0x3040, 0x309F) +
-                       countUnicodeRange(text, 0x30A0, 0x30FF)) / text.length;
-  const cjkRatio = (countUnicodeRange(text, 0x4E00, 0x9FFF) +
-                    countUnicodeRange(text, 0x3400, 0x4DBF)) / text.length;
-  const cyrillicRatio = countUnicodeRange(text, 0x0400, 0x04FF) / text.length;
-  const latinRatio = countLatinLetters(text) / countAllLetters(text);
-
-  if (koRatio > 0.15) return 'ko';
-  if (jaKanaRatio > 0.1) return 'ja';
-  if (cjkRatio > 0.2 && jaKanaRatio < 0.05) return 'zh';
-  if (cyrillicRatio > 0.1) return 'ru';
-
-  if (latinRatio > 0.5) return 'en';
-
-  return 'en';
-}
-
 // 유닛이 이미 타깃 언어(한국어)인지 판정 — 마커 벗긴 평문 기준으로 호출할 것.
 // 글자(라틴+한글+가나+한자+키릴) 중 한글 비율 30% 이상이면 한국어로 간주.
-// detectLanguage의 10자 미만 가드를 안 두는 이유: 한글은 한국어 전용 문자라 짧아도 신호가 명확하고,
+// 최소 길이를 두지 않는 이유: 한글은 한국어 전용 문자라 짧아도 신호가 명확하고,
 // 오판 비용도 비대칭 (잘못 스킵 = 그 조각 원문 유지, 잘못 통과 = ko→ko 토큰 낭비)
 function isAlreadyKorean(text) {
   const letters = countAllLetters(text);
@@ -942,10 +896,6 @@ function countUnicodeRange(text, start, end) {
   return count;
 }
 
-function countLatinLetters(text) {
-  return (text.match(/[a-zA-Z]/g) || []).length;
-}
-
 function countAllLetters(text) {
   // ASCII + Latin-1 + Cyrillic + CJK + Hangul → countUnicodeRange로 정확히 계산
   // regex에서 CJK/Hangul 범위를 쓰면 Safari가 Invalid regular expression를 뱉음
@@ -963,98 +913,8 @@ function countAllLetters(text) {
 
 // ── DOM 탐색 / 텍스트 추출 ───────────────────────────────
 
-function extractTextNodes() {
-  const nodes = [];
-  const walker = document.createTreeWalker(
-    document.body,
-    NodeFilter.SHOW_TEXT,
-    {
-      acceptNode: (node) => {
-        const parent = node.parentElement;
-        if (!parent) {
-          console.log(`[LM Translate] REJECT: no parent — "${node.textContent.trim().slice(0, 50)}"`);
-          return NodeFilter.FILTER_REJECT;
-        }
-
-        // 제외 태그
-        if (EXCLUDED_TAGS.has(parent.tagName.toUpperCase())) {
-          console.log(`[LM Translate] REJECT: excluded tag <${parent.tagName}> — "${node.textContent.trim().slice(0, 50)}"`);
-          return NodeFilter.FILTER_REJECT;
-        }
-
-        // 이미 번역된 노드 스킵 (노드 실체 기준 — 새로 추가된 노드는 자동으로 대상에 포함)
-        if (isAlreadyTranslated(node)) {
-          console.log(`[LM Translate] REJECT: already translated — "${node.textContent.trim().slice(0, 50)}"`);
-          return NodeFilter.FILTER_REJECT;
-        }
-
-        // translate="no" 속성
-        const el = parent.closest('[translate="no"]');
-        if (el) {
-          console.log(`[LM Translate] REJECT: parent has translate="no" — "${node.textContent.trim().slice(0, 50)}"`);
-          return NodeFilter.FILTER_REJECT;
-        }
-
-        // 가시성 체크
-        const style = window.getComputedStyle(parent);
-        if (style.display === 'none' ||
-            style.visibility === 'hidden' ||
-            style.opacity === '0') {
-          console.log(`[LM Translate] REJECT: invisible (display=${style.display}, vis=${style.visibility}, op=${style.opacity}) — "${node.textContent.trim().slice(0, 50)}"`);
-          return NodeFilter.FILTER_REJECT;
-        }
-
-        // 텍스트가 공백만 아니면 추가
-        const text = node.textContent.trim();
-        if (text.length > 0) {
-          console.log(`[LM Translate] ACCEPT: "${text.slice(0, 60)}"`);
-          return NodeFilter.FILTER_ACCEPT;
-        }
-        console.log(`[LM Translate] REJECT: empty/whitespace only — "${node.textContent.trim().slice(0, 30)}"`);
-        return NodeFilter.FILTER_REJECT;
-      }
-    }
-  );
-
-  while (walker.nextNode()) {
-    const node = walker.currentNode;
-    const text = node.textContent.trim();
-
-    // 너무 긴 텍스트는 잘라서 배치 — 조각들은 같은 노드를 참조하므로
-    // 주입 시 injectTranslations가 노드 단위로 모아 한 번에 재조립한다
-    if (text.length > CONFIG.MAX_TEXT_LENGTH) {
-      const parts = splitLongText(text);
-      parts.forEach((part, partIndex) => {
-        if (/^\s*$/.test(part)) return; // 공백/줄바꿈 조각은 번역 대상 아님 (재조립 시 원문 유지)
-        nodes.push({
-          id: `trans_${translationId}_${Math.random().toString(36).slice(2, 8)}`,
-          text: part,
-          node: node,
-          parts: parts,
-          partIndex: partIndex,
-          originalFull: text,
-        });
-      });
-    } else {
-      nodes.push({
-        id: `trans_${translationId}_${Math.random().toString(36).slice(2, 8)}`,
-        text: text,
-        node: node,
-      });
-    }
-  }
-
-  // 원본 저장 (분할 노드는 parts/partIndex/originalFull 포함 — 재조립·Undo용)
-  nodes.forEach(({ id, text, node, parts, partIndex, originalFull }) => {
-    originalMap.set(id, { node, originalText: text, parts, partIndex, originalFull });
-  });
-
-  return nodes;
-}
-
-function splitLongText(text, maxLenOverride) {
+function splitLongText(text, maxLen) {
   const parts = [];
-  const maxLen = maxLenOverride || CONFIG.MAX_TEXT_LENGTH;
   const paragraphs = text.split(/(\n+)/);
   let current = '';
 
@@ -1100,10 +960,6 @@ function injectTranslations(translations) {
 
   let injected = 0, notFound = 0, disconnected = 0;
 
-  // 분할 노드(여러 조각이 같은 노드를 참조)는 조각별로 바로 쓰면 서로 덮어씀 —
-  // 노드 단위로 모았다가 아래에서 한 번만 재조립해서 기록
-  const pendingSplits = new Map(); // node → { parts, translated: [], firstId }
-
   translations.forEach(({ id, translation }) => {
     const entry = originalMap.get(id);
     if (!entry) {
@@ -1121,16 +977,6 @@ function injectTranslations(translations) {
       return;
     }
 
-    if (entry.parts) {
-      let pending = pendingSplits.get(node);
-      if (!pending) {
-        pending = { parts: entry.parts, translated: [], firstId: id };
-        pendingSplits.set(node, pending);
-      }
-      pending.translated[entry.partIndex] = translation;
-      return;
-    }
-
     try {
       node.textContent = keepEdgeSpaces(node.textContent, translation);
       translatedNodes.add(node);
@@ -1140,40 +986,8 @@ function injectTranslations(translations) {
     }
   });
 
-  pendingSplits.forEach((pending, node) => {
-    try {
-      node.textContent = keepEdgeSpaces(node.textContent, reassembleParts(pending.parts, pending.translated));
-      translatedNodes.add(node);
-      injected++;
-    } catch (err) {
-      console.error(`[LM Translate] INJECT FAILED (split) — ${pending.firstId}, error=${err.message}`);
-    }
-  });
-
   console.log(`[LM Translate] injectTranslations END: ${injected} injected, ${notFound} notFound, ${disconnected} disconnected`);
   console.log('---');
-}
-
-// TreeWalker 필터의 재번역 방지 체크 — WeakSet 멤버십 조회
-function isAlreadyTranslated(node) {
-  return translatedNodes.has(node);
-}
-
-// 분할 조각 재조립: 번역이 도착한 조각은 번역으로, 나머지(공백 조각 포함)는 원문 유지.
-// 파싱 단계에서 번역이 trim되므로, 원문 조각 끝의 공백(단어/문단 구분자)을 번역 뒤에 복원
-function reassembleParts(originalParts, translatedParts) {
-  let out = '';
-  for (let i = 0; i < originalParts.length; i++) {
-    const orig = originalParts[i];
-    const t = translatedParts[i];
-    if (t === undefined) {
-      out += orig;
-      continue;
-    }
-    const trail = orig.match(/\s+$/);
-    out += trail ? t + trail[0] : t;
-  }
-  return out;
 }
 
 // ── 원문 ↔ 번역 전환 (페이지 전체) ───────────────────────
@@ -1251,7 +1065,7 @@ function retintTranslated() {
   if (settings.highlightTranslated !== true || showingOriginal) return;
   for (const r of unitUndoRecords) tintTranslated(r.texts);
   tintTranslated(Array.from(originalMap.values())
-    .filter(({ node, originalFull }) => translatedNodes.has(node) && node.data !== originalFull)
+    .filter(({ node, originalText }) => translatedNodes.has(node) && node.data !== originalText)
     .map(({ node }) => node));
 }
 
@@ -1712,8 +1526,7 @@ function hideNodeTranslations() {
     done.add(node);
     if (entry.translated !== undefined) continue; // 이미 원문을 보이는 중
     entry.translated = node.textContent;
-    // 분할 노드는 조각(originalText)이 아니라 원문 전체(originalFull)를 복원
-    node.textContent = originalOf(entry);
+    node.textContent = entry.originalText;
   }
 }
 
@@ -1722,13 +1535,9 @@ function showNodeTranslations() {
     if (entry.translated === undefined) return;
     const { node, translated } = entry;
     entry.translated = undefined;
-    if (node.isConnected && node.textContent === originalOf(entry)) node.textContent = translated;
+    if (node.isConnected && node.textContent === entry.originalText) node.textContent = translated;
     else translatedNodes.delete(node); // 사이트가 새 내용을 썼다
   });
-}
-
-function originalOf(entry) {
-  return entry.originalFull !== undefined ? entry.originalFull : entry.originalText;
 }
 
 // 원문과 번역은 길이가 달라 그냥 바꾸면 보던 곳이 밀려난다 (Safari엔 자동 보정이 없음)
@@ -4234,7 +4043,6 @@ function forgetPage() {
   unitUndoRecords = [];
   showingOriginal = false;
   if (selectionPage !== pageKey()) closeSelectionTranslate();
-  chrome.storage.local.remove('originalMap');
 }
 
 // 목차 링크를 눌러 같은 페이지 안에서 움직여도(#) 이 이벤트가 온다. 이때 기록을 버리면 원문으로 돌아갈 수 없다
@@ -4916,15 +4724,6 @@ function setupMessageHandler() {
         return false;
       }
 
-      case 'extract-nodes':
-        // popup이 텍스트 노드 목록 요청
-        console.log('[LM Translate] extract-nodes requested');
-        const nodes = extractTextNodes();
-        console.log(`[LM Translate] extracted ${nodes.length} text nodes`);
-        // background에는 id/text만 필요 — DOM 노드 참조 등은 직렬화에서 제외
-        sendResponse(nodes.map(({ id, text }) => ({ id, text })));
-        return false;
-
       case 'inject-translations':
         // background가 번역 결과를 보냄 → DOM에 주입
         console.log(`[LM Translate] inject-translations: ${message.translations.length} translations`);
@@ -5083,24 +4882,4 @@ function stopSessionKeepalive() {
   if (!sessionKeepalive) return;
   sessionKeepalive.stop();
   sessionKeepalive = null;
-}
-
-// LLM 요청 1건을 background에 위임하고, 도는 동안 keepalive를 유지한다.
-// **stop()은 반드시 finally에서** — 이 불변식이 깨지면 핑이 영원히 남는다.
-async function callLlm(kind, payload, settings) {
-  const requestId = newRequestId();
-  const keepalive = createKeepalive(requestId, {
-    send: (msg) => { try { chrome.runtime.sendMessage(msg); } catch (err) { /* background 부재는 무시 */ } },
-    setInterval: (fn, ms) => setInterval(fn, ms),
-    clearInterval: (h) => clearInterval(h),
-    intervalMs: KEEPALIVE_INTERVAL_MS,
-  });
-  keepalive.start();
-  try {
-    return await chrome.runtime.sendMessage({
-      action: 'llm-request', requestId, kind, payload, settings,
-    });
-  } finally {
-    keepalive.stop();
-  }
 }

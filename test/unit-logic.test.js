@@ -356,17 +356,16 @@ test('serializeRun: 텍스트 없는 pair 요소(아이콘 등)는 void로 자�
   assert.strictEqual(markers[0].kind, 'void');
 });
 
-test('splitLongText: maxLen 파라미터 지원 (기본값은 CONFIG 유지)', () => {
-  const { splitLongText } = load(['splitLongText'], { CONFIG: { MAX_TEXT_LENGTH: 1500 } });
+test('splitLongText: 정한 길이로 나누고 이어 붙이면 원문', () => {
+  const { splitLongText } = load(['splitLongText']);
   const text = 'word '.repeat(50).trim(); // 249자
   const parts = splitLongText(text, 100);
   assert.ok(parts.length >= 3, 'maxLen=100으로 분할돼야 함');
   assert.strictEqual(parts.join(''), text, '무손실 유지');
-  assert.strictEqual(splitLongText(text).length, 1, '파라미터 생략 시 CONFIG(1500) 기준 — 분할 없음');
 });
 
 test('splitDomTextNode: DOM splitText로 실제 노드를 쪼갬 (무손실)', () => {
-  const { splitDomTextNode } = load(['splitDomTextNode', 'splitLongText'], { CONFIG: { MAX_TEXT_LENGTH: 1500 } });
+  const { splitDomTextNode } = load(['splitDomTextNode', 'splitLongText']);
   const parent = makeEl('p', [makeText('word '.repeat(60).trim())]); // 299자
   const node = parent.firstChild;
   const nodes = splitDomTextNode(node, 100);

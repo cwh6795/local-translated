@@ -89,7 +89,6 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 - `{action: 'inject-units', results}` — 단위별 번역 결과 주입, content가 단위별 상태(`'ok'|'invalid'|'gone'`) 배열 `sendResponse`. **한 세션에 여러 번 온다**(그룹 완료마다 = 부분 적용, 아래 "번역 파이프라인" §6 참고) — 핸들러가 호출마다 무상태여야 하는 이유이고, 여기서 표시기를 내리면 안 되는 이유
 - `{action: 'extract-fallback-nodes', unitId}` — 마커 검증 실패 단위의 서브트리를 노드별 세그먼트로 재추출(레거시 폴백 경로 진입점), content가 세그먼트 배열 `sendResponse`
 - `{action: 'inject-translations', translations}` — 번역 결과 DOM에 주입. **레거시 노드별 경로** — invalid 단위 회복 라운드(nodeFallback ON, 아래 "번역 파이프라인" §8 참고)에서 실제로 사용됨
-- `{action: 'extract-nodes'}` → content가 텍스트 노드 배열 `sendResponse` — content.js 핸들러는 남아있지만 **background.js 어디에서도 더 이상 이 액션을 보내지 않는 미사용 잔존 코드** (회복 라운드는 `extract-fallback-nodes`를 씀; grep 확인 — `extract-nodes` 문자열은 로그/주석에만 남아 있고 `sendMessage` 호출부는 없음)
 - `{action: 'showProgress' | 'hideProgress'}`, `{action: 'setProgress', percent, text}` — 페이지 진행률 표시기 (표시 스타일과 무관하게 항상 전송 — content가 그릴지 말지 결정)
 - `{action: 'show-notice', message, failed}` — `failed`면 빨갛게 12초(아니면 4초). 단축키·페이지 버튼으로 시작·취소한 세션(`session.notifyPage`)의 에러·취소 안내를 페이지에 띄움. 팝업이 닫혀 있어 보여줄 곳이 없기 때문
 
@@ -111,7 +110,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 ## 번역 파이프라인
 
-2026-07-18에 텍스트 노드 단위에서 **블록(번역 단위) 단위**로 개편함. 설계 배경과 대안 검토는 `docs/superpowers/specs/2026-07-18-block-translation-design.md` 참고. 인라인 태그(`<a>`, `<b>`)가 텍스트 노드를 쪼개면서 문장이 문맥 없이 조각조각 번역되던 문제(기계번역 티의 근본 원인)를 해소하는 게 목적. 기존 노드별 파이프라인(`extractTextNodes`/`injectTranslations`/`originalMap`)은 삭제하지 않고 **마커 검증 실패 단위의 폴백 전용**으로 강등해서 유지.
+2026-07-18에 텍스트 노드 단위에서 **블록(번역 단위) 단위**로 개편함. 설계 배경과 대안 검토는 `docs/superpowers/specs/2026-07-18-block-translation-design.md` 참고. 인라인 태그(`<a>`, `<b>`)가 텍스트 노드를 쪼개면서 문장이 문맥 없이 조각조각 번역되던 문제(기계번역 티의 근본 원인)를 해소하는 게 목적. 노드별 파이프라인(`extractFallbackNodes`/`injectTranslations`/`originalMap`)은 **마커 검증 실패 단위의 폴백 전용**으로 남아 있다.
 
 1. `content.js#extractUnits()` — 4단계로 블록 단위를 만든다:
    - **`collectRuns()`**: 트리를 걸으며 연속된 인라인 형제(텍스트 노드 포함)를 묶음(run)으로 수집. 판정은 `computeDisplayReal()`(실물 `getComputedStyle().display` — `inline*` → inline, `none`(또는 `visibility:hidden`/`opacity:0`) → skip, 그 외 → container, 판정 불가 시 `INLINE_TAGS` 태그 목록으로 폴백). `PROTECTED_INLINE_TAGS`(`CODE KBD SAMP VAR IMG SVG BUTTON INPUT SELECT`)는 내용을 노출하지 않는 `void` 아이템으로 묶음에 포함. `hasNonInlineContent()`로 카드 링크(`<a><div>…</div></a>`)를 감지하거나, 인라인 요소 자신의 직렬화 크기가 절단 예산을 넘으면(`isOversized`, `measureItem() > maxLen`) 인라인이라도 컨테이너로 강등해 재귀. `translatedNodes`(WeakSet)에 이미 기록된 노드는 묶음 경계로 취급 — 재번역 방지가 여전히 노드 실체 기준으로 동작
@@ -371,12 +370,11 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
 
 ### keepalive / in-flight 추적 (선택 번역이 사용)
 
-2026-07-26에 추가. **페이지 번역은 이 경로를 쓰지 않고**, 선택 번역이 `createKeepalive`와 `inFlight`를 쓴다(`callLlm`/`llm-request`는 아직 미사용). 설계 전문은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`, 실측 근거는 `docs/ios-portability.md` §0.
+2026-07-26에 추가. **페이지 번역은 이 경로를 쓰지 않고**, 선택 번역이 `createKeepalive`와 `inFlight`를 쓴다. **`stop()`은 요청이 어떻게 끝나든 불려야 한다** — 빠지면 핑이 영원히 남는다. 설계 전문은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`, 실측 근거는 `docs/ios-portability.md` §0.
 
 배경: iOS의 비영속 background는 유휴 25~30초에 죽는데 **진행 중인 fetch는 유휴 타이머를 리셋하지 않는다**(실측). 반면 content script가 보내는 메시지는 리셋한다. 그래서 LLM 요청이 도는 동안 content script가 10초마다 핑을 보내 background를 살려둔다.
 
 - `content.js#createKeepalive(requestId, deps)` — 타이머 수명 관리의 **콜백 동기 코어**. `setInterval`/`clearInterval`/`send`를 주입받는 이유는 `llmSemaphore`와 같다(JSC 동기 러너로 검증하기 위함). 중복 start/stop 방어 포함
-- `content.js#callLlm(kind, payload, settings)` — `llm-request`로 위임하고 **`finally`에서 `keepalive.stop()`**. 이 불변식이 깨지면 핑이 영원히 남는다
 - `background.js`의 `inFlight` Map(`requestId → {controller, lastPingAt}`) + `touchInFlight`(핑 수신) + `sweepStaleInFlight`(핑 끊긴 요청 abort) + 10초 주기 청소기
 - **핑이 끊겼다 = 요청을 기다리던 쪽이 사라졌다.** 명시적 취소·탭 닫힘·페이지 이동·content script 사망이 전부 이 하나로 수렴한다. 안 끊으면 버려진 요청이 `llmSemaphore` 슬롯을 최대 `apiTimeout`(자동 계산 시 10분)까지 쥐어 다른 탭이 통째로 멈춘다
 - 이 맵은 **fetch가 도는 동안에만** 존재하는 상태다. background가 죽으면 맵도 사라지지만 in-flight fetch도 함께 죽으므로 소실이 무해하다 — 유휴 구간을 건너 살아남아야 했던 `sessions` Map과 다른 성격
@@ -529,7 +527,7 @@ translationState = {
 
 ## 알려진 이슈 / 미해결
 
-- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 58개, `test/content-logic.test.js` 98개, `test/background-logic.test.js` 149개, `test/options-logic.test.js` 49개, 총 354개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
+- **자동 테스트는 순수 로직만 부분 커버**: Safari Web Extension이라 브라우저 자동화(Playwright 등)는 어려움. 네 파일(`test/unit-logic.test.js` 58개, `test/content-logic.test.js` 90개, `test/background-logic.test.js` 149개, `test/options-logic.test.js` 49개, 총 346개)이 각각 블록 단위 추출/직렬화/절단/패킹/주입/Undo, 텍스트 노드 분할/재조립/Undo(레거시)·진행률 표시기 스타일, background 오케스트레이션 순수 로직(필터 파싱, 문맥 주입 브리프 파싱/조립·배선, 탭별 세션 배선, 세마포어 배선·워커 풀·filterUnits 병렬 발사, 부분 적용 배선, 설정 재로드·리네임 마이그레이션·인증 헤더 조립 포함), 설정 저장 규약(DEFAULT_SETTINGS 3파일 일치, normalizeSettings 4파일 동작 일치, buildApiHeaders 3파일 동작 일치, 부분 갱신·동기화 배선, 폼 값 정규화, 섹션 라우팅)을 커버 — repo 루트에서 `osascript -l JavaScript test/unit-logic.test.js && osascript -l JavaScript test/content-logic.test.js && osascript -l JavaScript test/background-logic.test.js && osascript -l JavaScript test/options-logic.test.js`로 실행 (macOS 내장 JavaScriptCore, 이 머신엔 node 없음). `unit-logic.test.js`는 fake DOM 헬퍼를 자체 구현해 `collectRuns`/`serializeRun`/`injectUnit` 등을 브라우저 없이 검증. 소스에서 함수를 텍스트 추출해 평가하는 방식이라 **함수는 최상위 선언 + 닫는 중괄호가 컬럼 0**이어야 추출됨. E2E는 여전히 Safari 개발자 메뉴 수동 리로드 + `test-page.html`(1500자 초과 문단 픽스처 포함)로 수동 확인. **test-page.html은 반드시 http로 서빙해서 열 것** — `python3 -m http.server 8765` 후 `http://localhost:8765/test-page.html`. `file://`로 열면 content script가 주입되지 않아 번역 불가 (위 Safari 이슈 참고)
 - **원격(외부) 서버는 실측 미검증**: `apiToken`으로 인증은 붙였지만 `manifest.json`의 `permissions`는 `activeTab`+`storage` 그대로다. localhost fetch가 되는 건 Safari가 content_scripts의 `http(s)://*/*` 웹사이트 접근 승인으로 커버해주는 것으로 보이며, 같은 승인이면 원격 https 서버도 될 가능성이 높다는 판단으로 권한 추가를 보류함(넓은 host permission이 Safari 권한 프롬프트 범위를 바꿀 수 있어서). 실제 원격 서버에서 권한/CORS 에러가 나면 그때 `"http://*/*", "https://*/*"`를 `permissions`에 추가할 것
 - **`reasoningEffort`가 Gemma 4에서 작동 안 함**: 위 설정 스키마 섹션 참고. Gemma는 `<|think|>` 토큰 삽입 방식이 필요하고 아직 미구현
 - **iPhone Safari 이식 진행 중**: 2026-07-26 iOS 18.7 실기 측정으로 **구조적 블로커는 전부 해소됨** — LAN 평문 HTTP fetch 가능(호스트 앱 plist 불필요), background 유휴 수명 25~30초는 세션 keepalive로 극복. 실측 원시값·해석은 `docs/ios-portability.md` §0, 재설계 스펙은 `docs/superpowers/specs/2026-07-26-ios-content-script-orchestration.md`. **남은 미검증 위험은 확장 메모리 한도 하나뿐**
