@@ -1581,7 +1581,8 @@ Tone: <recommended Korean register, e.g. 격식체 문어체 or 자연스러운 
 Glossary:
 - <source term> = <Korean rendering>
 
-List up to ${terms} key terms in the Glossary that must be translated consistently across the document. If there are none, omit the Glossary section. Keep every value short — no explanations, no parentheses.`;
+For the Glossary, pick only terms whose Korean rendering could vary: names of people, organizations and products, and technical terms with more than one possible translation. Skip everyday words that any translator would render the same way. If a term is normally left untranslated in Korean text, repeat it as is (e.g. - GitHub = GitHub).
+List at most ${terms} terms. If there are none, omit the Glossary section. Keep every value short — no explanations, no parentheses.`;
 
     const url = settings.serverUrl.replace(/\/$/, '');
     const body = {
