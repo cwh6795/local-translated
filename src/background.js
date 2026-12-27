@@ -1577,9 +1577,15 @@ ${sample}
 
 Respond in EXACTLY this format, with no other text:
 Genre: <document genre, e.g. technical documentation, news article, forum thread>
-Tone: <recommended Korean register, e.g. 격식체 문어체 or 자연스러운 구어체>
+Tone: <one register from the list below>, <a few Korean words on the mood, e.g. 건조하게, 유머러스하게, 열정적으로>
 Glossary:
 - <source term> = <Korean rendering>
+
+For the Tone, choose the register that a Korean site of this kind would use:
+- 한다체 (-다): news, papers, encyclopedias, fiction, diaries
+- 합니다체 (-습니다): official documentation, company announcements, product pages
+- 해요체 (-아요/-어요): blogs, newsletters, friendly tutorials
+- 반말 구어체 (-어/-지): forum posts, comments, chat
 
 For the Glossary, pick only terms whose Korean rendering could vary: names of people, organizations and products, and technical terms with more than one possible translation. Skip everyday words that any translator would render the same way. If a term is normally left untranslated in Korean text, repeat it as is (e.g. - GitHub = GitHub).
 List at most ${terms} terms. If there are none, omit the Glossary section. Keep every value short — no explanations, no parentheses.`;
