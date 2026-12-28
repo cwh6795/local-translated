@@ -259,6 +259,7 @@ function createSession(tabId) {
     progress: { percent: 0, text: '' },
     startedAt: Date.now(), // 완료 시 소요시간 표시용 — 사용자가 버튼 누르고 기다린 전체 시간 기준
     report: { skipped: [], retried: 0, loops: 0, briefState: 'none' }, // 설정의 '번역 정보'에 보여줄 것 (saveReport)
+    log: { system: '', requests: [], dropped: 0 }, // 모델과 주고받은 글 (startLog)
   };
   sessions.set(tabId, session);
   return session;
@@ -271,16 +272,28 @@ function createSession(tabId) {
 const REPORTS_KEY = 'pageReports'; // { "<tabId>": report }
 const REPORTS_MAX = 10;            // iOS는 닫힌 탭을 알려주지 않을 수 있다
 const REPORT_SKIPPED_MAX = 300;
+// 주고받은 글은 커서 마지막으로 번역한 페이지 것만 따로 둔다 — 저장에 실패해도 위의 기록은 남는다
+const LOG_KEY = 'pageLog'; // { tabId, at, system, requests, dropped } — at이 같은 report의 것
+const LOG_MAX_CHARS = 500000;
 let reportWriteChain = Promise.resolve();
 
-function updateReports(mutate) {
+function updateReports(mutate, log) {
   reportWriteChain = reportWriteChain.then(() => new Promise((resolve) => {
     const store = chrome.storage.session;
     if (!store) { resolve(); return; }
     store.get(REPORTS_KEY, (data) => {
-      store.set({ [REPORTS_KEY]: newestReports(mutate({ ...((data && data[REPORTS_KEY]) || {}) })) }, () => {
+      const before = (data && data[REPORTS_KEY]) || {};
+      const next = newestReports(mutate({ ...before }));
+      store.set({ [REPORTS_KEY]: next }, () => {
         if (chrome.runtime.lastError) console.warn(`[LM Translate Background] Report not saved: ${chrome.runtime.lastError.message}`);
-        resolve();
+        const keep = !!log && !!next[log.tabId] && next[log.tabId].at === log.at;
+        if (!keep && !lostLog(before, next)) { resolve(); return; }
+        if (!keep) { store.remove(LOG_KEY, resolve); return; }
+        store.set({ [LOG_KEY]: log }, () => {
+          if (!chrome.runtime.lastError) { resolve(); return; }
+          console.warn(`[LM Translate Background] Log not saved: ${chrome.runtime.lastError.message}`);
+          store.remove(LOG_KEY, resolve);
+        });
       });
     });
   })).catch(() => {});
@@ -290,6 +303,44 @@ function updateReports(mutate) {
 function newestReports(reports) {
   const ids = Object.keys(reports).sort((a, b) => reports[b].at - reports[a].at).slice(0, REPORTS_MAX);
   return Object.fromEntries(ids.map((id) => [id, reports[id]]));
+}
+
+// 주고받은 글의 주인인 기록이 지워졌나 (탭을 닫거나 옮김)
+function lostLog(before, next) {
+  return Object.keys(before).some((id) => before[id].hasLog && !(next[id] && next[id].hasLog));
+}
+
+// 요청 하나를 적기 시작한다. 자동 번역·선택 번역은 적지 않지만 부르는 쪽이 나누지 않게 빈 기록을 준다
+function startLog(session, label, body) {
+  const entry = { ...label, at: Date.now(), answer: '' };
+  if (!label || !session || !session.log || session.auto) return entry;
+  const { log } = session;
+  const system = body.messages.find((m) => m.role === 'system');
+  if (system && !log.system) log.system = system.content; // 요청마다 줄 수만 다르다
+  entry.id = `${entry.at}-${log.dropped + log.requests.length}`;
+  entry.sent = body.messages[body.messages.length - 1].content;
+  log.requests.push(entry);
+  trimLog(log);
+  return entry;
+}
+
+function trimLog(log) {
+  let total = log.requests.reduce((sum, r) => sum + r.sent.length + r.answer.length, 0);
+  while (total > LOG_MAX_CHARS && log.requests.length > 1) {
+    const old = log.requests.shift();
+    total -= old.sent.length + old.answer.length;
+    log.dropped++;
+  }
+}
+
+// 값은 끝난 뒤에 적는다 — 서버가 effort를 거절하면 postChat이 바꿔 보낸다
+function endLog(entry, body, problem, error) {
+  if (!entry) return;
+  const { messages, stream, ...values } = body;
+  entry.values = values;
+  entry.ms = Date.now() - entry.at;
+  if (problem) entry.problem = problem;
+  if (error) entry.error = error;
 }
 
 function noteSkipped(session, units) {
@@ -305,17 +356,19 @@ async function saveReport(tabId, session, settings) {
   let host = '';
   try { host = new URL(tab.url).hostname; } catch (err) { /* 주소를 모르면 비워 둔다 */ }
   const texts = Array.from(new Set(skipped));
+  trimLog(session.log);
   await updateReports((reports) => {
     if (session.discarded) return reports; // 떠난 페이지
+    for (const id of Object.keys(reports)) reports[id] = { ...reports[id], hasLog: false };
     reports[tabId] = {
-      ...report, title: tab.title || '', host, at: now, model: settings.model,
+      ...report, hasLog: true, requestCount: session.log.dropped + session.log.requests.length, title: tab.title || '', host, at: now, model: settings.model,
       totalMs: now - session.startedAt,
       translateMs: translateFrom ? now - translateFrom : null,
       filterOn: settings.filterEnabled !== false,
       skipped: texts.slice(0, REPORT_SKIPPED_MAX), skippedCount: texts.length,
     };
     return reports;
-  });
+  }, { ...session.log, tabId, at: now });
 }
 
 // 의도적 중단(사용자 취소·탭 닫힘/이동 정리)은 cancelled를 먼저 세움 —
@@ -1276,6 +1329,7 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
     const timeout = prepTimeout(settings);
     // 타이머는 슬롯 확보 후 시작 — 세마포어 대기 시간이 타임아웃에 포함되지 않도록
     const timer = setTimeout(() => controller.abort(), timeout);
+    const entry = startLog(session, { name: '번역할 글 고르기', ...(quiet ? {} : { no: g + 1, total: groups.length }) }, body);
 
     try {
       const fetchSignal = session
@@ -1296,6 +1350,8 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
 
       const data = await response.json();
       const rawResponse = answerOf(data);
+      entry.answer = rawAnswerOf(data);
+      endLog(entry, body);
 
       console.log(`[LM Translate Background] ── FILTER RESPONSE JSON ──`);
       console.log(JSON.stringify(data, null, 2));
@@ -1313,6 +1369,7 @@ Count: ${groupSize} units. Return exactly ${groupSize} lines.`;
       });
 
     } catch (err) {
+      if (!entry.values) endLog(entry, body, session.cancelled ? '취소' : '실패', controller.signal.aborted ? '제한 시간 안에 끝나지 않았습니다' : err.message);
       // 사용자 취소는 fail-open 대상이 아님 — 남은 그룹/번역까지 즉시 중단되도록 전파
       if (err.name === 'AbortError' && session.cancelled) throw err;
       console.warn(`[LM Translate Background] filterUnits group ${g} FAILED: ${err.message} — passing all units in this group through`);
@@ -1605,6 +1662,7 @@ List at most ${terms} terms. If there are none, omit the Glossary section. Keep 
     const timeout = prepTimeout(settings, sample.length, more);
     // 타이머는 슬롯 확보 후 시작 — 세마포어 대기 시간이 타임아웃에 포함되지 않도록
     const timer = setTimeout(() => controller.abort(), timeout);
+    const entry = startLog(session, { name: '문서 분석' }, body);
 
     try {
       const fetchSignal = session
@@ -1627,9 +1685,12 @@ List at most ${terms} terms. If there are none, omit the Glossary section. Keep 
       console.log(rawResponse);
 
       brief = parseBrief(rawResponse, terms);
+      entry.answer = rawAnswerOf(data);
+      endLog(entry, body, brief ? '' : '형식이 맞지 않음');
       if (!brief) console.warn('[LM Translate Background] buildContextBlock: brief unparsable — metadata only');
       if (!brief) report.briefError = '모델이 정해진 형식으로 답하지 않았습니다';
     } catch (err) {
+      endLog(entry, body, session.cancelled ? '취소' : '실패', controller.signal.aborted ? '제한 시간 안에 끝나지 않았습니다' : err.message);
       // 사용자 취소는 fail-open 대상이 아님 — 남은 파이프라인까지 즉시 중단되도록 전파
       if (err.name === 'AbortError' && session.cancelled) throw err;
       console.warn(`[LM Translate Background] buildContextBlock: brief request FAILED: ${err.message} — metadata only`);
@@ -1727,6 +1788,7 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
     let fatalError = null; // aborted를 세운 에러
     let lastError = null;
     let failStreak = 0;
+    let sentGroups = 0;    // 보낸 순서 — 보이는 곳부터 보내므로 groups의 차례와 다르다
     let stage = '생각 중';     // 첫 글자가 나오기 전까지. 그룹마다 다시 돌아온다
     const stages = new Map(); // 보낸 그룹 → 단계
     const workerCount = Math.min(effectiveMaxConcurrent(settings), groups.length);
@@ -1772,6 +1834,8 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
 
     async function runGroup(group) {
       if (group.length === 0) { doneGroups++; reportMain(); return; } // 전처리에서 전부 빠졌다
+      const label = silent ? { name: '서식 복구' }
+        : phase === 'retry' ? { name: '빠진 글 다시 요청' } : { name: '번역', no: ++sentGroups, total: groups.length };
       let rawResponse;
       const applying = [];
       // 같은 번호가 다시 와도(모델의 반복, 재시도) 이미 적용한 것이 이긴다
@@ -1788,7 +1852,7 @@ async function translateItems(items, settings, effectiveLang, session, tabId, si
         reportMain();
       };
       try {
-        rawResponse = await callChatCompletions(group.map((u) => u.text), effectiveLang, settings, session, contextBlock, take, (value) => setStage(group, value));
+        rawResponse = await callChatCompletions(group.map((u) => u.text), effectiveLang, settings, session, contextBlock, take, (value) => setStage(group, value), label);
       } catch (err) {
         stages.delete(group);
         await Promise.all(applying); // 취소 시점까지 적용된 수가 확정돼야 되돌리기를 남길지 정할 수 있다
@@ -2498,7 +2562,11 @@ function visibleAnswer(raw) {
 
 // 한 번에 온 응답의 답. 받는 곳마다 content를 직접 읽으면 생각이 답에 섞인다
 function answerOf(data) {
-  return visibleAnswer(data.choices?.[0]?.message?.content || '');
+  return visibleAnswer(rawAnswerOf(data));
+}
+
+function rawAnswerOf(data) {
+  return data.choices?.[0]?.message?.content || '';
 }
 
 // 화면에 보여줄 생각 내용. 깊게 생각하면 수만 자가 되므로 최근 부분만 남긴다(대화와 함께 저장된다)
@@ -2566,7 +2634,7 @@ function prepReasoningTokens(settings) {
 const WRITE_IDLE_MS = 120000; // 번역을 쓰다가 이만큼 조용하면 멈춘 것으로 본다
 
 // onLines를 넘기면 스트리밍으로 받아 한 줄이 끝날 때마다 [{index, text}]로 부른다. 반환값은 언제나 전체 응답
-async function callChatCompletions(texts, sourceLang, settings, session, contextBlock, onLines, onStage = () => {}) {
+async function callChatCompletions(texts, sourceLang, settings, session, contextBlock, onLines, onStage = () => {}, label = null) {
   const url = settings.serverUrl.replace(/\/$/, '');
   const apiUrl = `${url}/v1/chat/completions`;
 
@@ -2614,6 +2682,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
 
   for (let attempt = 0; attempt <= CONFIG.API_RETRIES; attempt++) {
     let writing = false;
+    let entry = null;
     if (attempt > 0) {
       console.log(`[LM Translate Background] retry attempt ${attempt}`);
     }
@@ -2624,6 +2693,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
       // 타이머는 슬롯 확보 후 시작 — 세마포어 대기가 타임아웃에 포함되면
       // N=1에서 뒤쪽 그룹이 자기 차례가 오기 전에 타임아웃으로 죽는 오판이 생김
       let timer = setTimeout(() => controller.abort(), timeout);
+      entry = startLog(session, label, body);
       try {
         // 타임아웃 + 사용자 취소 신호 결합 (Safari 구버전 fallback 포함)
         const combinedSignal = session
@@ -2642,7 +2712,11 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
             writing = true;
             clearTimeout(timer);
             timer = setTimeout(() => controller.abort(), idleMs);
-          }, () => { if (session && session.report) session.report.loops++; });
+          }, () => {
+            if (session && session.report) session.report.loops++;
+            entry.problem = '반복해서 끊음';
+          }, entry);
+          endLog(entry, body);
           console.log(`[LM Translate Background] ── RESPONSE TEXT (${streamed.length} chars) ──`);
           console.log(streamed);
           return streamed;
@@ -2658,6 +2732,8 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
         console.log(responseText);
 
         if (data.choices && data.choices[0] && data.choices[0].message) {
+          entry.answer = rawAnswerOf(data);
+          endLog(entry, body);
           return answerOf(data);
         }
 
@@ -2671,6 +2747,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
       const isUserCancel = isAbort && session?.cancelled;
       if (isUserCancel) {
         console.log('[LM Translate Background] request aborted by user, stopping retries');
+        endLog(entry, body, '취소');
         throw err; // 즉시 throw → retry 루프 탈출
       }
       const isTimeout = isAbort && !isUserCancel;
@@ -2682,6 +2759,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
       lastError = isTimeout ? new Error(writing
         ? `모델이 답을 쓰다가 ${Math.round(idleMs / 1000)}초 동안 멈췄습니다`
         : `모델이 ${Math.round(timeout / 1000)}초 안에 답하지 않았습니다`) : err;
+      endLog(entry, body, '실패', lastError.message);
       if (attempt < CONFIG.API_RETRIES) {
         await pause(1000 * (attempt + 1), session && session.abortController.signal);
       }
@@ -2692,7 +2770,7 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
 }
 
 // onChunk는 답을 쓰기 시작한 뒤 조각이 올 때마다 — 생각만 하는 동안에는 부르지 않는다
-async function readTranslationStream(response, texts, onLines, onStart = () => {}, onChunk = () => {}, onLoop = () => {}) {
+async function readTranslationStream(response, texts, onLines, onStart = () => {}, onChunk = () => {}, onLoop = () => {}, entry = {}) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -2711,6 +2789,7 @@ async function readTranslationStream(response, texts, onLines, onStart = () => {
       const delta = choice.delta || {};
       if (delta.content) raw += delta.content;
     }
+    entry.answer = raw; // 중간에 끊겨도 어디까지 썼는지 남는다
     if (!started && visibleAnswer(raw)) { started = true; onStart(); }
     if (started && !done) onChunk();
     const finished = finishedLines(raw, from);

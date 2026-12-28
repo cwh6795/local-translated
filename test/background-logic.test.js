@@ -1550,6 +1550,33 @@ test('번역 정보: 취소·실패는 이유를, 번역할 글이 없으면 앞
   assert.ok(/if \(hasReport && !session\.discarded\) saveReport\(/.test(extract('handleStartTranslate')));
 });
 
+test('주고받은 내용: 수동 번역의 요청만 적고, 너무 많으면 앞의 것부터 버린다', () => {
+  const { startLog, endLog, trimLog } = load(['startLog', 'endLog', 'trimLog'], { LOG_MAX_CHARS: 10 });
+  const body = { model: 'm', reasoning_effort: 'none', stream: true, messages: [{ role: 'system', content: '지시' }, { role: 'user', content: '0: abc' }] };
+  const session = { log: { system: '', requests: [], dropped: 0 } };
+  const first = startLog(session, { name: '번역', no: 1, total: 2 }, body);
+  first.answer = '0: 가나다';
+  endLog(first, body, '실패', '시간 초과');
+  assert.ok(session.log.system === '지시' && first.sent === '0: abc' && first.error === '시간 초과');
+  assert.strictEqual(JSON.stringify(first.values), '{"model":"m","reasoning_effort":"none"}');
+  const second = startLog(session, { name: '번역', no: 2, total: 2 }, body);
+  assert.ok(session.log.dropped === 1 && session.log.requests[0] === second && second.id !== first.id);
+  trimLog(session.log);
+  assert.strictEqual(session.log.requests.length, 1, '하나는 길어도 남긴다');
+  for (const s of [undefined, {}, { ...session, auto: true }]) startLog(s, { name: '번역' }, body);
+  startLog(session, null, body); // 선택 번역
+  endLog(null, body, '취소');    // 슬롯을 기다리다 취소
+  assert.strictEqual(session.log.requests.length, 1);
+});
+
+test('주고받은 내용: 기록이 지워지면 함께 지운다', () => {
+  const { lostLog } = load(['lostLog']);
+  const before = { 1: { hasLog: true }, 2: { hasLog: false } };
+  assert.ok(lostLog(before, { 2: before[2] }));
+  assert.ok(!lostLog(before, { 1: before[1] }));
+  assert.ok(!lostLog({}, {}));
+});
+
 test('문서 분석을 끄면 전에 만들어 둔 분석도 쓰지 않는다', () => {
   assert.ok(extract('handleAutoTranslate').includes('autoSettings.contextEnabled === false ? null : await readContextCache(tabId)'));
   assert.ok(extract('handleTranslateText').includes('previous && settings.contextEnabled !== false ? await readContextCache(tabId)'));
@@ -1719,7 +1746,7 @@ test('질문하기: 답에 섞인 <think>는 닫히기 전에도 보이지 않�
   const { visibleAnswer } = load(['visibleAnswer']);
   assert.strictEqual(visibleAnswer('<think>음'), '');
   assert.strictEqual(visibleAnswer('<think>음</think>\n답'), '답');
-  const { answerOf } = load(['answerOf', 'visibleAnswer']);
+  const { answerOf } = load(['answerOf', 'rawAnswerOf', 'visibleAnswer']);
   assert.strictEqual(answerOf({ choices: [{ message: { content: '<think>0: 음</think>\n0: 답' } }] }), '0: 답');
   assert.strictEqual(answerOf({}), '');
   for (const name of ['filterUnits', 'buildContextBlock', 'callChatCompletions']) assert.ok(extract(name).includes('answerOf(data)'), name);

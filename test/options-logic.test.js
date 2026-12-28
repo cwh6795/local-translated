@@ -329,6 +329,19 @@ test('번역 정보: 분석 메모를 읽고, 하지 않은 단계는 이유를 
   assert.ok(show({ ...base, brief: null, briefError: '시간 초과' }).startsWith('실패 — 시간 초과'));
 });
 
+test('주고받은 내용: 같은 페이지의 것만 보여주고, 주소 한 단계씩 돌아간다', () => {
+  const { logOf, parentHash, isHome, sectionFromHash, requestName, requestResult, requestRows } = loadFrom(optionsSrc,
+    ['logOf', 'parentHash', 'isHome', 'sectionFromHash', 'requestName', 'requestResult', 'requestRows', 'formatDuration'], { SECTIONS: ['translation', 'report'] });
+  const log = { at: 5 };
+  assert.ok(logOf({ at: 5 }, log) === log && logOf({ at: 4 }, log) === null && logOf(null, log) === null && logOf({ at: 5 }, undefined) === null);
+  assert.strictEqual(['#report/log/3', '#report/log', '#report', ''].map(parentHash).join(), '#report/log,#report,,');
+  assert.ok(!isHome('#report/log/3') && sectionFromHash('#report/log/3') === 'report');
+  const all = [{ name: '번역', no: 1, total: 3 }, { name: '번역', no: 4, total: 5, ms: 9000, problem: '실패', error: '시간 초과', values: { model: 'm', temperature: 0 } }, { name: '문서 분석' }];
+  assert.strictEqual(all.map((r) => requestName(r, all)).join(), '번역 1/5,번역 4/5,문서 분석');
+  assert.strictEqual(requestResult(all[1]), '실패 · 9초');
+  assert.strictEqual(requestRows(all[1]).map((x) => x.slice(0, 2).join('=')).join(), 'model=m'.replace('model', '모델') + ',effort=보내지 않음,temperature=0,걸린 시간=9초,문제=시간 초과');
+});
+
 test('isHome: 섹션 주소가 아니면 메뉴 목록', () => {
   const SECTIONS = ['translation', 'server'];
   const { isHome } = loadFrom(optionsSrc, ['isHome'], { SECTIONS });

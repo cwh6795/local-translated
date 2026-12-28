@@ -70,7 +70,10 @@ let modelIds = null;      // null = 목록을 못 읽음 → 직접 입력만 �
 let modelManual = false;  // 목록이 있어도 '직접 입력'을 고른 상태
 let autoPicked = null;    // {id, model} — 자동 선택한 모델. 주소를 바꾸면 비워서 새 서버 목록에서 다시 고른다
 const REPORT_ROWS = 3; // 긴 목록은 이만큼만 보이고 나머지는 눌러서 펼친다
+const LOG_PREVIEW_CHARS = 400; // 주고받은 글은 앞부분만 보이고 나머지는 눌러서 펼친다
 let shownReport = null;   // 번역 정보에 보여주는 기록 (setupReport)
+let shownLog = null;      // 그 페이지에서 모델과 주고받은 글
+const scrollAt = {};      // 주소 → 안으로 들어가기 전에 보던 자리
 let modelsSeq = 0;        // 서버를 빠르게 바꿀 때 앞 서버의 늦은 응답을 버리기 위함
 
 // ── 초기화 ──────────────────────────────────────────────
@@ -916,21 +919,21 @@ function setupNavigation() {
   const layout = document.getElementById('layout');
   for (const btn of document.querySelectorAll('.nav-item')) {
     btn.addEventListener('click', () => {
-      const fromHome = isHome(location.hash);
+      const fromParent = isHome(location.hash);
       location.hash = btn.dataset.section;
-      history.replaceState({ fromHome }, '');
+      history.replaceState({ fromParent }, '');
       showRoute('forward');
-      if (fromHome) window.scrollTo(0, 0);
+      if (fromParent) window.scrollTo(0, 0);
     });
   }
   document.getElementById('navBack').addEventListener('click', () => {
     layout.dataset.move = 'backward';
-    if (history.state && history.state.fromHome) {
+    if (history.state && history.state.fromParent) {
       history.back();
       return;
     }
     // 바로 열린 화면(options.html#server)이라 돌아갈 기록이 없다
-    history.replaceState(null, '', location.pathname + location.search);
+    history.replaceState(null, '', location.pathname + location.search + parentHash(location.hash));
     showRoute('backward');
   });
   window.addEventListener('hashchange', () => {
@@ -941,7 +944,21 @@ function setupNavigation() {
 }
 
 function isHome(hash) {
-  return SECTIONS.indexOf((hash || '').replace(/^#/, '')) < 0;
+  return SECTIONS.indexOf((hash || '').replace(/^#/, '').split('/')[0]) < 0;
+}
+
+// '#report/log/3' → '#report/log' → '#report' → ''
+function parentHash(hash) {
+  return hash.indexOf('/') < 0 ? '' : hash.slice(0, hash.lastIndexOf('/'));
+}
+
+// 섹션 안에서 한 단계 더 들어간다
+function openInside(hash) {
+  scrollAt[location.hash] = window.scrollY;
+  location.hash = hash;
+  history.replaceState({ fromParent: true }, '');
+  showRoute('forward');
+  window.scrollTo(0, 0);
 }
 
 // move: 'forward' | 'backward' | '' — 좁은 화면에서 어느 쪽으로 미끄러질지
@@ -952,11 +969,13 @@ function showRoute(move) {
   layout.classList.toggle('home', isHome(location.hash));
   layout.classList.toggle('forward', move === 'forward');
   layout.classList.toggle('backward', move === 'backward');
+  layout.classList.toggle('inside', !isHome(location.hash) && parentHash(location.hash) !== '');
   showSection(sectionFromHash(location.hash));
+  if (move !== 'forward' && location.hash in scrollAt) window.scrollTo(0, scrollAt[location.hash]);
 }
 
 function sectionFromHash(hash) {
-  const name = (hash || '').replace(/^#/, '');
+  const name = (hash || '').replace(/^#/, '').split('/')[0];
   return SECTIONS.indexOf(name) >= 0 ? name : SECTIONS[0];
 }
 
@@ -965,31 +984,38 @@ function showSection(name) {
     const panel = document.getElementById(`panel-${section}`);
     if (panel) panel.hidden = section !== name;
   }
-  document.getElementById('reportCopy').hidden = name !== 'report' || !shownReport;
   for (const btn of document.querySelectorAll('.nav-item')) {
     const active = btn.dataset.section === name;
     btn.classList.toggle('active', active);
     if (active) document.getElementById('pageTitle').textContent = btn.querySelector('.nav-name').textContent;
   }
+  document.getElementById('navBackName').textContent = '설정';
+  document.getElementById('reportCopy').hidden = true;
+  if (name === 'report') drawReport();
 }
 
 // ── 번역 정보 ───────────────────────────────────────────
 // background의 saveReport가 storage.session에 남긴 것을 보여주기만 한다
 
+function copyReport(text) {
+  navigator.clipboard.writeText(text).then(
+    () => showSaved(null, '복사됨 ✓'),
+    () => showToast('복사하지 못했습니다', true));
+}
+
 function setupReport() {
   document.getElementById('reportCopy').addEventListener('click', () => {
-    navigator.clipboard.writeText(reportText(shownReport)).then(
-      () => showSaved(null, '복사됨 ✓'),
-      () => showToast('복사하지 못했습니다', true));
+    copyReport(reportText(shownReport));
   });
   const store = chrome.storage.session;
   if (!store) { renderReport(null); return; }
-  const load = () => store.get('pageReports', (data) => {
+  const load = () => store.get(['pageReports', 'pageLog'], (data) => {
     const tab = new URLSearchParams(location.search).get('tab');
-    renderReport(pickReport((data && data.pageReports) || {}, tab));
+    const report = pickReport((data && data.pageReports) || {}, tab);
+    renderReport(report, logOf(report, data && data.pageLog));
   });
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'session' && changes.pageReports) load();
+    if (area === 'session' && (changes.pageReports || changes.pageLog)) load();
   });
   load();
 }
@@ -999,6 +1025,11 @@ function pickReport(reports, tab) {
   if (tab && reports[tab]) return { ...reports[tab], other: false };
   const latest = Object.values(reports).sort((a, b) => b.at - a.at)[0];
   return latest ? { ...latest, other: !!tab } : null;
+}
+
+// 주고받은 글은 마지막으로 번역한 페이지 것 하나뿐이다
+function logOf(report, log) {
+  return report && log && log.at === report.at ? log : null;
 }
 
 function parseBriefText(text) {
@@ -1048,9 +1079,17 @@ function reportText(r) {
   return [`${r.title}\n${r.host}\n모델: ${r.model}`, ...parts].join('\n\n');
 }
 
-function renderReport(report) {
+function renderReport(report, log) {
   shownReport = report;
-  document.getElementById('reportCopy').hidden = !report || sectionFromHash(location.hash) !== 'report';
+  shownLog = log || null;
+  if (sectionFromHash(location.hash) === 'report') drawReport();
+}
+
+// 주소에 따라 번역 정보, 요청 목록(#report/log), 요청 하나(#report/log/<id>)를 그린다
+function drawReport() {
+  const report = shownReport;
+  const [, inside, id] = location.hash.split('/');
+  document.getElementById('reportCopy').hidden = !report || !!inside;
   const box = document.getElementById('reportBody');
   const page = document.getElementById('reportPage');
   box.textContent = '';
@@ -1060,29 +1099,129 @@ function renderReport(report) {
   }
   page.textContent = [report.title, report.host].filter(Boolean).join(' · ')
     + (report.other ? '\n보던 페이지에는 기록이 없어 마지막으로 번역한 페이지를 보여줍니다.' : '');
+  if (inside) {
+    document.getElementById('navBackName').textContent = id ? '목록' : '번역 정보';
+    if (id) page.textContent = '';
+    drawLog(box, id);
+    return;
+  }
   for (const section of reportSections(report)) box.append(...reportSection(section));
+  box.append(reportHead('주고받은 내용'), logGroup(shownLog && report.requestCount > 0
+    ? [logLink('모델에 보낸 요청', `${report.requestCount}번`, 'report/log')]
+    : [logNote(report.requestCount === 0 ? '저장된 번역만 써서 보낸 요청이 없습니다' : '마지막으로 번역한 페이지의 것만 남습니다')]));
+}
+
+function drawLog(box, id) {
+  const title = document.getElementById('pageTitle');
+  title.textContent = '주고받은 내용';
+  if (!shownLog) { box.append(logGroup([logNote('남아 있는 내용이 없습니다')])); return; }
+  const { system, requests, dropped } = shownLog;
+  if (!id) {
+    if (system) box.append(reportHead('공통 지시문'), logGroup([logLink('모든 번역 요청에 붙는 글', charCount(system), 'report/log/system')]));
+    const rows = requests.map((r) => logLink(requestName(r, requests), requestResult(r), `report/log/${r.id}`, !!r.problem));
+    if (dropped > 0) rows.unshift(logNote(`내용이 많아 앞의 요청 ${dropped}번은 지웠습니다`));
+    box.append(reportHead('요청', `${dropped + requests.length}번`), logGroup(rows));
+    return;
+  }
+  if (id === 'system') {
+    title.textContent = '공통 지시문';
+    box.append(...logText('보낸 글', system), logNote('마지막 문단의 줄 수만 요청마다 다릅니다.', 'note'));
+    return;
+  }
+  const request = requests.find((r) => r.id === id);
+  if (!request) { box.append(logGroup([logNote('이 요청은 더 남아 있지 않습니다')])); return; }
+  title.textContent = requestName(request, requests);
+  box.append(...reportSection({ title: '요청 값', rows: requestRows(request) }),
+    ...logText('보낸 글', request.sent), ...logText('받은 답', request.answer));
+}
+
+// 번역하는 동안 글이 추가되면 전체가 늘어나므로 가장 큰 것을 쓴다
+function requestName(r, requests) {
+  if (!r.no) return r.name;
+  return `${r.name} ${r.no}/${Math.max(...requests.filter((x) => x.name === r.name && x.no).map((x) => x.total))}`;
+}
+
+function requestResult(r) {
+  return [r.problem, typeof r.ms === 'number' ? formatDuration(r.ms) : ''].filter(Boolean).join(' · ');
+}
+
+function requestRows(r) {
+  const v = r.values || {};
+  const rows = [['모델', v.model], ['effort', v.reasoning_effort || '보내지 않음'], ['max_tokens', v.max_tokens],
+    ['temperature', v.temperature], ['top_p', v.top_p], ['top_k', v.top_k]]
+    .filter(([, value]) => value !== undefined).map(([name, value]) => [name, String(value)]);
+  if (typeof r.ms === 'number') rows.push(['걸린 시간', formatDuration(r.ms)]);
+  if (r.problem) rows.push(['문제', r.error || r.problem, true]);
+  return rows;
+}
+
+function charCount(text) {
+  return `${text.length.toLocaleString('en-US')}자`;
+}
+
+function reportHead(title, count) {
+  const head = makeEl('h3', 'report-title', title);
+  if (count) head.append(makeEl('span', '', count));
+  return head;
+}
+
+function logGroup(rows) {
+  const group = makeEl('div', 'group');
+  group.append(...rows);
+  return group;
+}
+
+function logNote(text, className = 'row report-row report-text dim') {
+  return makeEl('p', className, text);
+}
+
+function logLink(name, value, hash, bad) {
+  const row = makeEl('button', 'row row-link report-row');
+  row.type = 'button';
+  row.classList.toggle('bad', !!bad);
+  const chevron = document.querySelector('.nav-item .chevron').cloneNode(true);
+  row.append(makeEl('span', '', name), makeEl('span', 'report-value', value), chevron);
+  row.addEventListener('click', () => openInside(hash));
+  return row;
+}
+
+function logText(title, text) {
+  const head = reportHead(title);
+  if (!text) return [head, logGroup([logNote('없음')])];
+  const copy = makeEl('button', 'log-copy', '복사');
+  copy.type = 'button';
+  copy.addEventListener('click', () => copyReport(text));
+  head.append(copy);
+  const body = makeEl('p', 'log-text', text);
+  const group = logGroup([body]);
+  if (text.length > LOG_PREVIEW_CHARS) {
+    const more = makeEl('button', 'row report-more');
+    more.type = 'button';
+    const show = (open) => {
+      body.textContent = open ? text : `${text.slice(0, LOG_PREVIEW_CHARS)}…`;
+      more.textContent = open ? '접기' : `전체 보기 · ${charCount(text)}`;
+      more.setAttribute('aria-expanded', String(open));
+    };
+    more.addEventListener('click', () => show(more.getAttribute('aria-expanded') !== 'true'));
+    show(false);
+    group.append(more);
+  }
+  return [head, group];
 }
 
 function reportSection({ title, count, rows, long, plain, empty }) {
-  const make = (tag, className, text) => {
-    const el = document.createElement(tag);
-    el.className = className;
-    if (text) el.textContent = text;
-    return el;
-  };
-  const head = make('h3', 'report-title', title);
-  if (count) head.append(make('span', '', `${count}개`));
-  const group = make('div', 'group');
+  const head = reportHead(title, count ? `${count}개` : '');
+  const group = makeEl('div', 'group');
   const items = (rows.length > 0 ? rows : [[empty, '']]).map(([name, value, bad]) => {
-    const row = make('div', 'row report-row');
-    row.append(make('span', value ? 'report-name' : `report-text${(plain && rows.length > 0) || bad ? '' : ' dim'}`, name));
-    if (value) row.append(make('span', 'report-value', value));
+    const row = makeEl('div', 'row report-row');
+    row.append(makeEl('span', value ? 'report-name' : `report-text${(plain && rows.length > 0) || bad ? '' : ' dim'}`, name));
+    if (value) row.append(makeEl('span', 'report-value', value));
     row.classList.toggle('bad', !!bad);
     group.append(row);
     return row;
   });
   if (long && items.length > REPORT_ROWS) {
-    const more = make('button', 'row report-more');
+    const more = makeEl('button', 'row report-more');
     more.type = 'button';
     const show = (open) => {
       items.forEach((row, i) => { row.hidden = !open && i >= REPORT_ROWS; });
