@@ -1913,7 +1913,7 @@ async function handleTranslateText(tabId, { requestId, text, context, previous }
     await loadSettings();
     llmSemaphore.setLimit(effectiveMaxConcurrent(settings));
     const lines = text.split('\n');
-    const cached = previous ? await readContextCache(tabId) : null;
+    const cached = previous && settings.contextEnabled !== false ? await readContextCache(tabId) : null;
     const contextBlock = textContext(context, previous, cached && url && pageKeyOf(cached.url) === pageKeyOf(url) ? cached.block : '');
     const response = await callChatCompletions(lines, settings.sourceLang, settings, session, contextBlock, () => {}); // 조금씩 받아야 루프를 끊을 수 있다
     const translated = joinTranslatedLines(response, lines);

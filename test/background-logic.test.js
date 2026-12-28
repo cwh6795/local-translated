@@ -1550,6 +1550,11 @@ test('번역 정보: 취소·실패는 이유를, 번역할 글이 없으면 앞
   assert.ok(/if \(hasReport && !session\.discarded\) saveReport\(/.test(extract('handleStartTranslate')));
 });
 
+test('문서 분석을 끄면 전에 만들어 둔 분석도 쓰지 않는다', () => {
+  assert.ok(extract('handleAutoTranslate').includes('autoSettings.contextEnabled === false ? null : await readContextCache(tabId)'));
+  assert.ok(extract('handleTranslateText').includes('previous && settings.contextEnabled !== false ? await readContextCache(tabId)'));
+});
+
 test('번역 루프: 같은 말을 되풀이하거나, 다 쓰고도 계속 쓰면 그만 읽는다', () => {
   const { shouldStopReading: f, isLoopedTranslation } = load(['shouldStopReading', 'isLoopedTranslation', 'isLooping'], { LOOP_MIN_CHARS: 120 });
   const two = ['one', 'two'];
