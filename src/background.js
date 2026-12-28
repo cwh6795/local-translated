@@ -482,6 +482,19 @@ function loadSettings() {
 
 // ── 메시지 리스너 ────────────────────────────────────────
 
+// 페이지 버튼을 꾹 눌렀을 때. Safari가 열지 못하면 false — 페이지가 안내한다
+function openPopup(done) {
+  const failed = (err) => {
+    noteEvent(`팝업을 열지 못함: ${err && err.message}`);
+    done(false);
+  };
+  try {
+    Promise.resolve(chrome.browserAction.openPopup()).then(() => done(true), failed);
+  } catch (err) {
+    failed(err); // 이 기능이 없는 Safari
+  }
+}
+
 function setupMessageListener() {
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (/^(toggle-translate|translate-text|chat-ask|chat-retry)$/.test(message.action)) noteEvent(`받음 ${message.action}`);
@@ -502,6 +515,10 @@ function setupMessageListener() {
     }
     if (message.action === 'saved-count' || message.action === 'saved-clear') {
       countSaved(message.action === 'saved-clear').then((count) => sendResponse({ count }), () => sendResponse(null));
+      return true;
+    }
+    if (message.action === 'open-popup') {
+      openPopup((ok) => sendResponse({ ok }));
       return true;
     }
     if (message.action === 'cancel-translate') {

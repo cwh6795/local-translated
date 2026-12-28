@@ -865,7 +865,7 @@ test('페이지 버튼: 누르면 할 일을 알려주고 그대로 한다', () 
   const tap = (running, translated, isTrusted = true, busyFor = null, pending = null) => {
     const did = [];
     const { tap: go } = new Function('did', `
-      let lastTapAt = 0, pageButtonPending = ${pending}; const cancelManual = () => did.push('cancel'); const ANSWER_LIMIT_MS = 1, waitForStart = () => { pageButtonPending = 1; }, renderPageButton = () => {}, settlePageButton = () => {};
+      let lastTapAt = 0, pageButtonHeld = false, pageButtonPending = ${pending}; const cancelManual = () => did.push('cancel'); const ANSWER_LIMIT_MS = 1, waitForStart = () => { pageButtonPending = 1; }, renderPageButton = () => {}, settlePageButton = () => {};
       const manualRunning = ${running};
       const hasTranslation = () => ${translated}, toggleView = () => did.push('toggle');
       const requestToggle = () => did.push('toggle-translate'), cancelAuto = () => did.push('cancel-auto');
@@ -885,6 +885,30 @@ test('페이지 버튼: 누르면 할 일을 알려주고 그대로 한다', () 
   assert.strictEqual(tap(false, false, false), '', '페이지가 만든 가짜 클릭');
   assert.strictEqual(tap(false, true, true, 5000), 'cancel-auto', '자동 번역으로 도는 중이면 끈다');
   assert.strictEqual(tap(false, true, true, 300), 'toggle', '화살표를 누르려는 순간 돌기 시작했으면 원문 보기');
+});
+
+test('페이지 버튼: 꾹 누르면 팝업이 열리고, 뗄 때 번역이 시작되거나 취소되지 않는다', () => {
+  const on = {}, did = [], env = {};
+  const el = { classList: { add: () => { env.big = true; }, remove: () => { env.big = false; } }, addEventListener: (type, fn) => { on[type] = fn; } };
+  const page = new Function('el', 'env', 'did', `let pageButtonHeld = false; const HOLD_MS = 400, withoutObserving = (fn) => fn(), askForPopup = () => did.push('popup');
+    const setTimeout = (fn) => { env.fire = fn; return 1; }, clearTimeout = () => { env.fire = null; };
+    ${extract('setupPageButtonHold')}
+    setupPageButtonHold(el);
+    return { held: () => pageButtonHeld };`)(el, env, did);
+  const at = (x, more) => ({ isTrusted: true, isPrimary: true, button: 0, clientX: x, clientY: 0, preventDefault() {}, ...more });
+  on.pointerdown(at(0));
+  assert.ok(env.big, '누르는 동안 커진다');
+  on.pointerup(at(0));
+  assert.ok(!env.big && !env.fire && !page.held(), '짧게 누르기는 그대로');
+  on.pointerdown(at(0)); on.pointermove(at(4)); assert.ok(env.fire, '손끝이 조금 흔들린 것');
+  on.pointermove(at(20)); assert.ok(!env.fire, '스크롤');
+  on.pointerdown(at(0)); env.fire();
+  assert.ok(did.join() === 'popup' && page.held() && !env.big);
+  on.contextmenu(at(0)); assert.strictEqual(did.length, 1, '꾹 누른 뒤 메뉴 이벤트가 또 와도 한 번');
+  on.pointerdown(at(0)); assert.ok(!page.held(), '다음에 누를 때는 다시 평소대로');
+  on.pointerdown(at(0, { button: 2 })); assert.ok(!env.fire);
+  on.contextmenu(at(0)); assert.strictEqual(did.length, 2, '오른쪽 클릭');
+  assert.ok(/if \(pageButtonHeld\) return;/.test(extract('onPageButtonTap')));
 });
 
 test('번역 요청: 확장과 연결이 끊긴 페이지면 새로 고치라고 알린다', () => {

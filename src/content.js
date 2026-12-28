@@ -1544,6 +1544,8 @@ let pageButtonIdleTimer = null;
 let lastScrollY = 0;
 let lastUserScrollAt = 0;
 let lastTapAt = 0;
+const HOLD_MS = 400;
+let pageButtonHeld = false; // 꾹 눌러 팝업을 연 손을 뗄 때 짧게 누른 것으로 보지 않는다
 let pageButtonPending = null; // 눌렀지만 아직 응답이 없는 동안의 타이머 — 쉬던 background가 깨어나는 데 몇 초 걸린다
 
 function shouldShowPageButton(mode, isKoreanPage, translated) {
@@ -1640,6 +1642,7 @@ function renderPageButton() {
       el.setAttribute('translate', 'no');
       el.addEventListener('click', onPageButtonTap);
       el.addEventListener('touchend', onPageButtonTouchEnd, { passive: false });
+      setupPageButtonHold(el);
       el.append(...pageButtonArt());
       document.body.appendChild(el);
     }
@@ -1659,6 +1662,7 @@ function renderPageButton() {
 
 function onPageButtonTap(event) {
   event.stopPropagation();
+  if (pageButtonHeld) return;
   const now = Date.now();
   if (!event.isTrusted || now - lastTapAt < 600) return; // 두 번 톡 쳐서 시작하자마자 취소되는 것 방지
   lastTapAt = now;
@@ -1686,6 +1690,43 @@ function startManual() {
 
 // iOS는 두 번 톡 치면 페이지를 확대하고, 그 판정을 기다리느라 click도 늦게 준다(touch-action으로 안 막힘).
 // 손을 떼는 순간 직접 처리하고 기본 동작을 막으면 click은 오지 않는다
+// 꾹 누르거나 오른쪽 클릭하면 확장의 팝업을 연다 — 주소창 메뉴를 거치지 않는 지름길
+function setupPageButtonHold(el) {
+  let timer = null, from = null;
+  const stop = () => {
+    clearTimeout(timer);
+    from = null;
+    withoutObserving(() => el.classList.remove('lm-holding'));
+  };
+  const open = () => {
+    stop();
+    pageButtonHeld = true;
+    askForPopup();
+  };
+  el.addEventListener('pointerdown', (event) => {
+    stop();
+    pageButtonHeld = false;
+    if (!event.isTrusted || !event.isPrimary || event.button !== 0) return;
+    from = { x: event.clientX, y: event.clientY };
+    withoutObserving(() => el.classList.add('lm-holding'));
+    timer = setTimeout(open, HOLD_MS);
+  });
+  el.addEventListener('pointermove', (event) => {
+    if (from && Math.hypot(event.clientX - from.x, event.clientY - from.y) > 10) stop();
+  });
+  for (const type of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(type, stop);
+  el.addEventListener('contextmenu', (event) => {
+    event.preventDefault();
+    if (event.isTrusted && !pageButtonHeld) open();
+  });
+}
+
+function askForPopup() {
+  sendUntilAnswered({ action: 'open-popup' }, (reply) => {
+    if (!reply || !reply.ok) showPageNotice('팝업을 열지 못했습니다. Safari의 확장 프로그램 메뉴에서 열어 주세요.', true);
+  });
+}
+
 function onPageButtonTouchEnd(event) {
   if (!event.cancelable) return; // 버튼 위에서 시작한 스크롤
   event.preventDefault();

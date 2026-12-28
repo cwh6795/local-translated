@@ -1913,6 +1913,17 @@ test('질문하기: Safari를 껐다 켜면 같은 주소를 연 탭이 대화�
   assert.strictEqual(saves, 2, '바뀐 게 없으면 쓰지 않는다');
 });
 
+test('팝업 열기: 열지 못하면 페이지가 안내하도록 알린다', () => {
+  const run = (openPopup) => {
+    let got = null;
+    load(['openPopup'], { noteEvent: () => {}, Promise: { resolve: (x) => x }, chrome: { browserAction: { openPopup } } }).openPopup((ok) => { got = ok; });
+    return got;
+  };
+  assert.strictEqual(run(() => ({ then: (ok) => ok() })), true);
+  assert.strictEqual(run(() => ({ then: (ok, failed) => failed(new Error('x')) })), false);
+  assert.strictEqual(run(undefined), false, '이 기능이 없는 Safari');
+});
+
 test('질문하기: 페이지 이동은 대화를 지우지 않고, 탭을 닫을 때만 지운다', () => {
   assert.ok(!extract('cleanupTab').includes('Chat'));
   assert.ok(/onRemoved[^\n]*removeTabChats/.test(src));

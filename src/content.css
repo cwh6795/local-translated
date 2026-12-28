@@ -166,6 +166,7 @@
   user-select: none;
   -webkit-user-select: none;
   -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
   touch-action: manipulation;
   transition: transform 0.35s ease, opacity 0.35s ease, bottom 0.35s ease;
 }
@@ -244,6 +245,11 @@
 
 #lm-translate-button:active {
   background: rgba(49, 40, 160, 0.98);
+}
+
+/* 꾹 누르는 동안 커진다. 다 커지면 팝업이 열린다 */
+#lm-translate-button.lm-holding {
+  transform: scale(1.2);
 }
 
 #lm-translate-button.lm-hidden:not(:focus-visible) {

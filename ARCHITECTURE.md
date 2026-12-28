@@ -115,6 +115,7 @@ test-page.html           # 수동 테스트 픽스처 (http로 서빙해서 열 
 | B→C | `hideProgress` | `{}` | 표시기 숨김 + 세션 keepalive 종료 |
 | P→C | `toggle-view`, `get-view-state` | `{}` → `{hasTranslation, showingOriginal}` | 원문 ↔ 번역 전환 / 상태 조회 |
 | B→C | `show-notice` | `{message}` | 단축키·페이지 버튼으로 실행한 번역의 에러·취소 안내 |
+| C→B | `open-popup` | `{}` | 페이지 버튼을 꾹 누름 — 팝업을 열고 `{ok}`로 답함 |
 | C→B | `toggle-translate` | `{}` | 단축키·페이지 버튼 — 진행 중이면 취소, 아니면 시작 |
 | C→B | `translate-text` | `{requestId, text, context}` | 선택 번역 요청. 즉시 응답하고 결과는 아래 메시지로 보냄 |
 | C→B | `cancel-text` | `{requestId}` | 선택 번역 취소(`×`·페이지 이동) |
