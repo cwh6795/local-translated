@@ -744,6 +744,7 @@ function extractUnits(root = document.body, options = {}) {
       const nodes = items.map(itemNode);
       unitMap.set(id, {
         id,
+        page: pageNo,
         nodes,
         markers,
         text: trimmed,
@@ -933,10 +934,12 @@ let manualRunning = false; // 수동 번역 중 (showProgress ~ hideProgress)
 let manualRoute = null; // 수동 번역을 시작한 주소 — 번역하는 사이 다른 페이지로 옮길 수 있다
 let unfinishedRoute = null; // 취소·실패로 끝난 번역이 있으면 그때의 주소
 
-function hasTranslation() {
-  if (unitUndoRecords.some((r) => r.parent.isConnected)) return true;
-  for (const { node } of originalMap.values()) {
-    if (node.isConnected && translatedNodes.has(node)) return true;
+// 화면만 바꾸는 사이트는 앞 화면에서 번역한 메뉴가 새 화면에도 남는다. 그것만으로 번역된 페이지로 보지 않는다
+function hasTranslation(anyPage) {
+  const counts = (unit) => anyPage || !unit || unit.page === pageNo;
+  if (unitUndoRecords.some((r) => r.parent.isConnected && counts(r.unit))) return true;
+  for (const { node, unit } of originalMap.values()) {
+    if (node.isConnected && translatedNodes.has(node) && counts(unit)) return true;
   }
   return false;
 }
@@ -1532,6 +1535,7 @@ let tapWakeTimer = null;
 let movedAt = 0; // 페이지를 옮긴 시각. 그 뒤로 사용자가 만지면 0
 let shownView = null; // 지금 화면의 주소 — 새로 열지 않고 화면만 바꾸는 사이트에서 옮긴 것을 알아챈다
 let moveTimer = null;
+let pageNo = 0; // 화면을 옮길 때마다 는다. 번역이 어느 화면의 것인지 가린다
 let noticeMove = null; // 누른 뒤 5초 동안, 화면이 바뀌었는지 보는 함수
 let lateButtonTimer = null;
 let pressedAt = null; // 손가락이 닿은 자리
@@ -1622,7 +1626,7 @@ function renderPageButton() {
   const translated = hasTranslation();
   const autoBusy = isAutoBusy();
   autoBusySince = autoBusy ? autoBusySince || Date.now() : 0;
-  const show = shouldShowPageButton(settings.pageButton, isKoreanPage(), translated);
+  const show = shouldShowPageButton(settings.pageButton, isKoreanPage(), hasTranslation(true)); // 남은 번역 때문에 한국어 페이지로 보일 수 있다
   withoutObserving(() => {
     let el = pageUi(PAGE_BUTTON_ID);
     if (!show) {
@@ -1804,6 +1808,7 @@ function setupPageButton() {
   window.addEventListener('pageshow', (e) => { if (e.persisted) onPageMoved(); });
   window.addEventListener('popstate', onPopState);
   window.addEventListener('click', watchPageMove, { capture: true, passive: true });
+  setInterval(checkPageMove, 1000);
   onPageMoved();
 }
 
@@ -1811,6 +1816,7 @@ function setupPageButton() {
 // 그 뒤로는 사용자가 스크롤하거나 톡 칠 때(또는 가만히 있을 때)만 바뀐다
 function onPageMoved() {
   movedAt = Date.now();
+  if (shownView && shownView.key !== pageKey()) pageNo += 1; // 멈춰 있던 페이지로 돌아온 것은 같은 화면이다
   lastScrollY = window.scrollY;
   shownView = { key: pageKey(), historyLength: history.length };
   clearInterval(moveTimer);
@@ -1855,6 +1861,15 @@ function watchPageMove(event) {
     clearInterval(moveTimer);
     noticeMove = null;
   }, 250);
+}
+
+// 누르고 한참 뒤에, 또는 누르지 않았는데 화면이 바뀌는 사이트
+function checkPageMove() {
+  if (noticeMove) { noticeMove(); return; }
+  if (shownView.key === pageKey()) return;
+  const now = { key: pageKey(), historyLength: history.length, sinceClick: Infinity };
+  if (isRouteChange(shownView, now)) onPageMoved();
+  else shownView = now; // 스크롤에 맞춰 주소만 고쳐 썼다
 }
 
 function isLinkPress(event) {
@@ -4661,6 +4676,7 @@ function setupMessageHandler() {
         afterSwitch(() => {
           console.log('[LM Translate] extract-units requested');
           withoutObserving(() => paragraphs.slice().forEach((p) => closeParagraph(p)));
+          checkPageMove(); // 옮긴 직후에 번역을 눌러도 새 화면의 번역으로 적는다
           const units = extractUnits();
           if (message.fresh) { // 이미 번역한 글도 다시 보낸다. 화면은 새 번역이 올 때까지 그대로 둔다
             for (const { unit, insertedNodes } of unitUndoRecords) {

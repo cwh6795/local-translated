@@ -1110,10 +1110,10 @@ test('페이지 버튼: 어떻게 옮기든 움직임 없이 바로 보인다', 
     history: { get length() { return env.length; } }, pageKey: () => env.key, renderPageButton: () => {}, onPageScroll: 0, onPagePointer: 0, onPageTouched: 0,
     chatUi: null, forgetPage: () => { env.forgot = (env.forgot || 0) + 1; }, pageButtonIdleSec: () => 0, setTimeout: () => 1, clearTimeout: () => {}, setInterval: (fn) => { env.tick = fn; return 1; }, clearInterval: () => { env.tick = null; },
   };
-  const page = new Function(...Object.keys(deps), `let lastScrollY, movedAt, shownView, moveTimer, noticeMove, lateButtonTimer, tapWakeTimer, pageButtonIdleTimer, pageButtonHidden = true;
-    ${['setupPageButton', 'onPopState', 'onPageMoved', 'showButtonsNow', 'wakePageButton', 'watchPageMove', 'isLinkPress', 'isRouteChange'].map(extract).join('\n')}
+  const page = new Function(...Object.keys(deps), `let lastScrollY, movedAt, shownView, moveTimer, noticeMove, lateButtonTimer, tapWakeTimer, pageButtonIdleTimer, pageButtonHidden = true, pageNo = 0;
+    ${['checkPageMove', 'setupPageButton', 'onPopState', 'onPageMoved', 'showButtonsNow', 'wakePageButton', 'watchPageMove', 'isLinkPress', 'isRouteChange'].map(extract).join('\n')}
     setupPageButton();
-    return { hidden: () => pageButtonHidden, hide: () => { pageButtonHidden = true; } };`)(...Object.values(deps));
+    return { check: checkPageMove, no: () => pageNo, hidden: () => pageButtonHidden, hide: () => { pageButtonHidden = true; } };`)(...Object.values(deps));
   const appears = (fn) => { page.hide(); const before = env.snaps; fn(); return !page.hidden() && env.snaps === before + 1; };
   const click = (link, key, length) => { on.click({ isTrusted: true, composedPath: () => (link ? [{ tagName: 'A', href: 'x' }] : []) }); env.key = key; env.length = length; env.tick(); };
   assert.ok(!page.hidden() && env.snaps === 1, '새로 읽은 페이지');
@@ -1128,6 +1128,24 @@ test('페이지 버튼: 어떻게 옮기든 움직임 없이 바로 보인다', 
   assert.ok(appears(() => click(true, 'c', 2)), '뒤로 갔다가 새 화면으로 — 방문 기록 수가 그대로');
   assert.ok(!appears(() => click(false, 'c2', 2)), '스크롤에 맞춰 주소만 고쳐 쓰는 사이트');
   assert.ok(appears(() => click(false, 'd', 3)), '링크가 아닌 버튼으로 이동');
+  for (let i = 0; i < 20 && env.tick; i++) env.tick();
+  const no = page.no();
+  assert.ok(!appears(() => { env.key = 'd2'; page.check(); }) && page.no() === no, '스크롤에 맞춰 주소만 고쳐 쓴 것');
+  assert.ok(!appears(page.check), '그 주소를 다음 비교의 기준으로 삼는다');
+  assert.ok(appears(() => { env.key = 'e'; env.length = 4; page.check(); }) && page.no() === no + 1, '누르지 않았는데 옮긴 사이트');
+  on.pageshow({ persisted: true });
+  assert.strictEqual(page.no(), no + 1, '멈춰 있던 페이지로 돌아온 것은 같은 화면이다');
+});
+
+test('페이지 버튼: 앞 화면에서 번역한 메뉴가 남아 있어도 번역된 페이지로 보지 않는다', () => {
+  const at = (page) => ({ parent: { isConnected: true }, unit: { page } }), records = [at(0)];
+  const node = { isConnected: true }, originalMap = new Map();
+  const { hasTranslation } = load(['hasTranslation'], { pageNo: 1, unitUndoRecords: records, originalMap, translatedNodes: new Set([node]) });
+  assert.ok(!hasTranslation() && hasTranslation(true));
+  originalMap.set('a', { node, unit: { page: 0 } });
+  assert.ok(!hasTranslation(), '서식 복구로 번역한 글');
+  records.push(at(1));
+  assert.ok(hasTranslation(), '새 화면을 번역하면');
 });
 
 // ── 선택 번역 ───────────────────────────────────────────
