@@ -1544,7 +1544,7 @@ let pageButtonIdleTimer = null;
 let lastScrollY = 0;
 let lastUserScrollAt = 0;
 let lastTapAt = 0;
-const HOLD_MS = 400;
+const HOLD_MS = 500; // iOS의 꾹 누르기 기본값
 let pageButtonHeld = false; // 꾹 눌러 팝업을 연 손을 뗄 때 짧게 누른 것으로 보지 않는다
 let pageButtonPending = null; // 눌렀지만 아직 응답이 없는 동안의 타이머 — 쉬던 background가 깨어나는 데 몇 초 걸린다
 

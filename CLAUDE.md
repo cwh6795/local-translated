@@ -241,7 +241,7 @@ CLAUDE.md  ARCHITECTURE.md  REQUIREMENTS.md  test-page.html
   - 링크를 톡 친 것은 버튼을 부르지 않는다(옮겨 간 페이지에 있다). 밀어서 뒤로 가는 손짓도 `pointerup`으로 끝나므로 톡 치기는 움직인 거리로 가린다
 - **터치는 `touchend`에서 직접 처리하고 `preventDefault`** — `click`만 쓰면 iOS가 두 번 톡 치기를 페이지 확대로 처리하고, 그 판정을 기다리느라 반응도 늦다. `touch-action: manipulation`으로는 안 막혔다(iOS 27.3 시뮬레이터)
 - 누른 직후(`pageButtonPending`)부터 테두리가 돈다 — 쉬던 background가 깨어나는 데 몇 초 걸려 눌렸는지 알 수 없었다. 확장이 받았다고 답한 뒤에도 시작되지 않으면 10초 뒤 멈춘다
-- **꾹 누르기(0.4초)·오른쪽 클릭은 팝업을 연다**(`setupPageButtonHold`, 2026-12-28). background의 `browserAction.openPopup()`이 진짜 팝업을 띄운다(iOS 27.3 시뮬레이터 확인). 번역 중에 꾹 눌러도 취소되지 않는다(`pageButtonHeld`). 10px 넘게 움직이면 스크롤로 본다. 팝업을 띄운 채 앱을 다시 설치하면 Safari가 아직 열린 것으로 알고 거절한다(`Another popup is already open`) — Safari를 껐다 켜면 풀린다
+- **꾹 누르기(0.5초, iOS 기본값)·오른쪽 클릭은 팝업을 연다**(`setupPageButtonHold`, 2026-12-28). background의 `browserAction.openPopup()`이 진짜 팝업을 띄운다(iOS 27.3 시뮬레이터 확인). 번역 중에 꾹 눌러도 취소되지 않는다(`pageButtonHeld`). 10px 넘게 움직이면 스크롤로 본다. 팝업을 띄운 채 앱을 다시 설치하면 Safari가 아직 열린 것으로 알고 거절한다(`Another popup is already open`) — Safari를 껐다 켜면 풀린다
 - 버튼을 바꾸는 코드는 `renderPageButton()` 하나이고 `withoutObserving()` 안에서 돈다
 
 **알려주는 메시지는 모양이 하나다**(2026-12-25): `#lm-translate-notice`, `#lm-selection-toast`, 설정 화면의 `.save-toast` 모두 진한 검정·실패는 빨강(`#a81c1c`)·모서리 22px·14px 굵게·아래 가운데이고, 안내와 선택 번역 알림이 함께 뜨면 위아래로 쌓인다. 버튼(`번역 중… ×`, 사진 고르기, 질문 버튼)과 말풍선은 이 규칙에 들지 않는다.

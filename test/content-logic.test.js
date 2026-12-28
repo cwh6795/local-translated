@@ -890,7 +890,7 @@ test('페이지 버튼: 누르면 할 일을 알려주고 그대로 한다', () 
 test('페이지 버튼: 꾹 누르면 팝업이 열리고, 뗄 때 번역이 시작되거나 취소되지 않는다', () => {
   const on = {}, did = [], env = {};
   const el = { classList: { add: () => { env.big = true; }, remove: () => { env.big = false; } }, addEventListener: (type, fn) => { on[type] = fn; } };
-  const page = new Function('el', 'env', 'did', `let pageButtonHeld = false; const HOLD_MS = 400, withoutObserving = (fn) => fn(), askForPopup = () => did.push('popup');
+  const page = new Function('el', 'env', 'did', `let pageButtonHeld = false; const HOLD_MS = 500, withoutObserving = (fn) => fn(), askForPopup = () => did.push('popup');
     const setTimeout = (fn) => { env.fire = fn; return 1; }, clearTimeout = () => { env.fire = null; };
     ${extract('setupPageButtonHold')}
     setupPageButtonHold(el);
