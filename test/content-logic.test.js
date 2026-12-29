@@ -865,7 +865,7 @@ test('페이지 버튼: 누르면 할 일을 알려주고 그대로 한다', () 
   const tap = (running, translated, isTrusted = true, busyFor = null, pending = null) => {
     const did = [];
     const { tap: go } = new Function('did', `
-      let lastTapAt = 0, pageButtonHeld = false, pageButtonPending = ${pending}; const cancelManual = () => did.push('cancel'); const ANSWER_LIMIT_MS = 1, waitForStart = () => { pageButtonPending = 1; }, renderPageButton = () => {}, settlePageButton = () => {};
+      let lastTapAt = 0, pageButtonHeld = false, pageButtonPending = ${pending}; let manualRoute = null; const pageKey = () => '/a', history = { length: 1 }; const cancelManual = () => did.push('cancel'); const ANSWER_LIMIT_MS = 1, waitForStart = () => { pageButtonPending = 1; }, renderPageButton = () => {}, settlePageButton = () => {};
       const manualRunning = ${running};
       const hasTranslation = () => ${translated}, toggleView = () => did.push('toggle');
       const requestToggle = () => did.push('toggle-translate'), cancelAuto = () => did.push('cancel-auto');
@@ -975,6 +975,47 @@ test('번역 취소: background의 답을 기다리지 않고 바로 멈춘다',
   });
   cancelManual();
   assert.strictEqual(did.join(), 'auto,bar,button,ping,번역이 취소되었습니다.,true');
+});
+
+test('번역하던 중에 화면을 옮기면 앞 화면의 번역만 조용히 멈춘다', () => {
+  const run = (manualRunning, from, pageButtonPending = null) => {
+    const did = [];
+    load(['leaveManual'], { manualRunning, pageButtonPending, manualRoute: from && { key: from }, pageKey: () => '/b',
+      endManual: (keep, unfinished) => did.push(`end ${unfinished}`), requestToggle: (cancel) => did.push(`cancel ${cancel}`) }).leaveManual();
+    return did.join();
+  };
+  assert.strictEqual(run(true, '/a'), 'end true,cancel true');
+  assert.strictEqual(run(true, '/b'), '', '새 화면에서 막 시작한 번역');
+  assert.strictEqual(run(false, null), '');
+  assert.strictEqual(run(false, '/a'), '', '끝난 번역');
+  assert.strictEqual(run(false, '/a', 7), 'end true,cancel true', '누르고 시작되기 전에 옮겼다');
+});
+
+test('링크를 눌러 번역이 끊겼는데 페이지가 그대로면 이어서 번역할 수 있다', () => {
+  const run = (env) => {
+    const did = [];
+    load(['offerContinue'], { manualRunning: false, pageButtonPending: null, unfinishedRoute: { key: '/a' }, pageKey: () => '/a',
+      onContinueTap: null, showPageNotice: (text, failed, action) => did.push(action.label), ...env }).offerContinue();
+    return did.join();
+  };
+  assert.strictEqual(run({}), '이어서 번역');
+  assert.strictEqual(run({ manualRunning: true }) + run({ pageButtonPending: 1 }) + run({ unfinishedRoute: null }) + run({ pageKey: () => '/b' }), '');
+  assert.ok(/case 'hideProgress':[^\n]*\n\s*if \(manualRunning\)/.test(src), '새 페이지가 앞 페이지의 종료 신호를 받아도 아무 일이 없다');
+});
+
+test('번역하던 중에 떠난 페이지로 뒤로 가면 버튼이 끝없이 돌지 않는다', () => {
+  const run = (manualRunning, pageButtonPending, auto) => {
+    const did = [];
+    load(['onPageRevived'], { manualRunning, pageButtonPending, auto, unitMap: new Map([['a', 1]]), clearTimeout() {},
+      endManual: () => did.push('end'), stopSessionKeepalive: () => did.push('ping'), renderAutoProgress: () => did.push('bar'), scheduleAutoFlush: () => did.push('again') }).onPageRevived();
+    return did.join();
+  };
+  assert.strictEqual(run(true, null, null), 'end');
+  assert.strictEqual(run(false, 3, null), 'end', '누르자마자 떠났다');
+  assert.strictEqual(run(false, null, null), '');
+  const auto = { inFlight: { ids: ['a', 'gone'], timer: 1 }, queue: new Set() };
+  assert.strictEqual(run(false, null, auto), 'ping,bar,again', '자동 번역은 보내던 묶음을 다시 보낸다');
+  assert.ok(auto.inFlight === null && Array.from(auto.queue).join() === 'a');
 });
 
 test('원문 ↔ 번역: 어디서 바꾸든 switchView 하나를 거친다 (한 곳에서만 효과가 빠지지 않게)', () => {
@@ -1132,6 +1173,7 @@ test('페이지 버튼: 어떻게 옮기든 움직임 없이 바로 보인다', 
   const deps = {
     window: { scrollY: 0, addEventListener: (name, fn) => { on[name] = fn; } }, pageUi: () => el, PAGE_BUTTON_ID: 'x', AUTO: { NAV_CLICK_MS: 1000 },
     history: { get length() { return env.length; } }, pageKey: () => env.key, renderPageButton: () => {}, onPageScroll: 0, onPagePointer: 0, onPageTouched: 0,
+    leaveManual: () => { env.left = (env.left || 0) + 1; }, onPageRevived: () => { env.revived = true; },
     chatUi: null, forgetPage: () => { env.forgot = (env.forgot || 0) + 1; }, pageButtonIdleSec: () => 0, setTimeout: () => 1, clearTimeout: () => {}, setInterval: (fn) => { env.tick = fn; return 1; }, clearInterval: () => { env.tick = null; },
   };
   const page = new Function(...Object.keys(deps), `let lastScrollY, movedAt, shownView, moveTimer, noticeMove, lateButtonTimer, tapWakeTimer, pageButtonIdleTimer, pageButtonHidden = true, pageNo = 0;
@@ -1159,6 +1201,7 @@ test('페이지 버튼: 어떻게 옮기든 움직임 없이 바로 보인다', 
   assert.ok(appears(() => { env.key = 'e'; env.length = 4; page.check(); }) && page.no() === no + 1, '누르지 않았는데 옮긴 사이트');
   on.pageshow({ persisted: true });
   assert.strictEqual(page.no(), no + 1, '멈춰 있던 페이지로 돌아온 것은 같은 화면이다');
+  assert.ok(env.revived && env.left === page.no(), '화면이 바뀔 때마다 앞 화면의 번역을 멈춘다');
 });
 
 test('페이지 버튼: 앞 화면에서 번역한 메뉴가 남아 있어도 번역된 페이지로 보지 않는다', () => {

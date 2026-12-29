@@ -1683,6 +1683,7 @@ function onContinueTap() {
 
 function startManual() {
   fadeOut(pageUi('lm-translate-notice')); // 앞선 취소 안내
+  manualRoute = { key: pageKey(), historyLength: history.length }; // 확장이 깨어나는 사이에 옮길 수도 있다
   waitForStart(ANSWER_LIMIT_MS * 3); // 답이 오면 짧게 다시 잰다(requestToggle)
   renderPageButton();
   requestToggle();
@@ -1761,6 +1762,12 @@ function cancelManual() {
   endManual(false, true);
   showPageNotice('번역이 취소되었습니다.', false, { label: '이어서 번역', run: onContinueTap });
   requestToggle(true);
+}
+
+// 링크를 눌러 번역이 끊겼는데 페이지가 바뀌지 않았거나(내려받기, 앱 열기) 뒤로 돌아왔다
+function offerContinue() {
+  if (manualRunning || pageButtonPending !== null || !unfinishedRoute || unfinishedRoute.key !== pageKey()) return;
+  showPageNotice('번역이 취소되었습니다.', false, { label: '이어서 번역', run: onContinueTap });
 }
 
 function endManual(keepAuto, unfinished) {
@@ -1846,7 +1853,7 @@ function setupPageButton() {
   for (const type of ['pointerdown', 'wheel', 'keydown']) window.addEventListener(type, onPageTouched, { capture: true, passive: true });
   // 떠난 페이지는 멈춘 채 남아 뒤로 가면 그대로 보이므로 미리 보이게 해 둔다
   window.addEventListener('pagehide', showButtonsNow);
-  window.addEventListener('pageshow', (e) => { if (e.persisted) onPageMoved(); });
+  window.addEventListener('pageshow', (e) => { if (e.persisted) { onPageRevived(); onPageMoved(); } });
   window.addEventListener('popstate', onPopState);
   window.addEventListener('click', watchPageMove, { capture: true, passive: true });
   setInterval(checkPageMove, 1000);
@@ -1857,7 +1864,10 @@ function setupPageButton() {
 // 그 뒤로는 사용자가 스크롤하거나 톡 칠 때(또는 가만히 있을 때)만 바뀐다
 function onPageMoved() {
   movedAt = Date.now();
-  if (shownView && shownView.key !== pageKey()) pageNo += 1; // 멈춰 있던 페이지로 돌아온 것은 같은 화면이다
+  if (shownView && shownView.key !== pageKey()) { // 멈춰 있던 페이지로 돌아온 것은 같은 화면이다
+    pageNo += 1;
+    leaveManual();
+  }
   lastScrollY = window.scrollY;
   shownView = { key: pageKey(), historyLength: history.length };
   clearInterval(moveTimer);
@@ -1871,6 +1881,27 @@ function onPageMoved() {
     renderPageButton();
     if (!had && pageUi(PAGE_BUTTON_ID)) wakePageButton();
   }, 3500);
+}
+
+// 화면만 바꾸는 사이트에서는 문서가 그대로라 앞 화면의 번역이 계속 돈다. 일반 링크처럼 조용히 멈춘다
+function leaveManual() {
+  if (!manualRunning && pageButtonPending === null) return;
+  if (!manualRoute || manualRoute.key === pageKey()) return; // 새 화면에서 이미 시작한 번역은 둔다
+  endManual(false, true);
+  requestToggle(true);
+}
+
+// 번역하던 중에 떠났다가 뒤로 돌아온 페이지. background는 떠날 때 요청을 끊었고 그 소식은 여기에 오지 않았다
+function onPageRevived() {
+  if (manualRunning || pageButtonPending !== null) endManual(false, true);
+  if (!auto || !auto.inFlight) return;
+  const { ids, timer } = auto.inFlight;
+  clearTimeout(timer);
+  auto.inFlight = null;
+  stopSessionKeepalive();
+  ids.forEach((id) => { if (unitMap.has(id)) auto.queue.add(id); });
+  renderAutoProgress();
+  scheduleAutoFlush();
 }
 
 function showButtonsNow() {
@@ -4788,7 +4819,10 @@ function setupMessageHandler() {
         return false;
 
       case 'hideProgress': // background가 finally에서 반드시 보내므로 모든 종료 경로가 여기로 온다
-        endManual(message.keepAuto, message.unfinished);
+        if (manualRunning) { // 새 페이지가 앞 페이지의 것을 받을 수도 있다
+          endManual(message.keepAuto, message.unfinished);
+          if (message.left) setTimeout(offerContinue, 3000);
+        }
         sendResponse({ ok: true });
         return false;
 

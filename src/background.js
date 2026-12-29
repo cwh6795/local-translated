@@ -398,25 +398,13 @@ function updateTranslationState(mutate) {
   return stateWriteChain;
 }
 
-// Safari 구버전 fallback: AbortSignal.any() polyfill
+// AbortSignal.any()를 쓰지 말 것 — Safari는 기다리는 동안 메모리를 정리하면서 묶은 신호를 버려,
+// 취소도 제한 시간도 요청에 닿지 않는다(iOS 27.3 시뮬레이터 실측). 아래처럼 하면 원래 신호가 ac를 붙잡고 있다
 function combineSignals(signals) {
-  if (AbortSignal.any && signals.length > 0) {
-    return AbortSignal.any(signals);
-  }
-  // polyfill: 새 AbortController, 어느 하나 abort 시 self.abort()
-  // AbortSignal.addEventListener 미지원 Safari 대응
   const ac = new AbortController();
-  for (const sig of signals) {
-    if (sig.aborted) { ac.abort(); break; }
-    try {
-      sig.addEventListener('abort', () => ac.abort(), { once: true });
-    } catch {
-      // Safari < 16.4: AbortSignal.addEventListener 없음
-      // setInterval 폴백 — 50ms마다 abort 상태 확인
-      const id = setInterval(() => {
-        if (sig.aborted) { clearInterval(id); ac.abort(); }
-      }, 50);
-    }
+  for (const signal of signals) {
+    if (signal.aborted) { ac.abort(); break; }
+    signal.addEventListener('abort', () => ac.abort(), { once: true });
   }
   return ac.signal;
 }
@@ -879,7 +867,8 @@ async function handleStartTranslate(tabId, incomingSettings, notifyPage, fresh) 
     // content script는 이 신호로 세션 keepalive를 멈추므로, 누락되면 핑이 영원히 돈다.
     // (덤으로 조기 return 시 진행률 바가 안 사라지던 기존 버그도 해소)
     const keepAuto = armAuto && !session.discarded;
-    chrome.tabs.sendMessage(tabId, { action: 'hideProgress', keepAuto, unfinished }).catch(() => {});
+    // left: 링크를 눌러 끊긴 것. 새 페이지가 도착할 때까지는 앞 페이지가 그대로 보이므로 그때도 보낸다
+    chrome.tabs.sendMessage(tabId, { action: 'hideProgress', keepAuto, unfinished, left: session.discarded }).catch(() => {});
     if (keepAuto) {
       chrome.tabs.sendMessage(tabId, { action: 'auto-arm', missed: missedIds }).catch(() => {});
     }
@@ -914,7 +903,7 @@ async function checkServer(settings, session, tabId) {
 
 function reportError(tabId, session, payload) {
   chrome.runtime.sendMessage({ action: 'error', tabId, ...payload });
-  if (session.notifyPage) {
+  if (session.notifyPage && !session.discarded) { // 떠난 페이지의 안내가 새 페이지에 뜨지 않게
     chrome.tabs.sendMessage(tabId, { action: 'show-notice', message: payload.message, failed: !!payload.failed }).catch(() => {});
   }
 }
@@ -1214,7 +1203,7 @@ function formatDoneText(segments, elapsedSec, missed, saved) {
 // done은 percent 100 + 완료 문구를 실어 보내 팝업이 진행률 줄을 그대로 복원함
 // (옛 문자열 엔트리는 소요시간이 없으므로 text: null → 팝업이 진행률 줄을 안 띄움)
 function resolveSessionState(session, storageValue) {
-  if (session && !session.auto) {
+  if (session && !session.auto && !session.cancelled) { // 취소한 것은 정리 중이어도 끝난 것으로 보여준다
     return {
       status: 'inProgress',
       percent: session.progress ? session.progress.percent : 0,

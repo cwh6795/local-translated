@@ -278,11 +278,41 @@ test('resolveSessionState: 세션 우선, 유령이면 null', () => {
   assert.strictEqual(s.text, '번역 중… (3/7)');
   const ghost = resolveSessionState(null, { status: 'inProgress' });
   assert.strictEqual(ghost.status, null, '세션 없는 inProgress는 유령 — 없음으로 응답');
+  const stopped = resolveSessionState({ cancelled: true, progress: { percent: 0, text: '생각 중' } }, { status: 'inProgress' });
+  assert.strictEqual(stopped.status, null, '취소하고 정리하는 중 — 팝업에 취소 버튼을 다시 띄우지 않는다');
   const none = resolveSessionState(null, undefined);
   assert.strictEqual(none.status, null);
 });
 
 // 완료 문구는 팝업이 닫혔다 열려도 복원돼야 함 — storage 엔트리에서 그대로 재조립
+test('취소 신호: 어느 쪽을 끊어도 요청에 닿고, Safari가 버리는 AbortSignal.any는 쓰지 않는다', () => {
+  function AbortController() {
+    const heard = [];
+    this.signal = { aborted: false, addEventListener: (type, fn) => heard.push(fn) };
+    this.abort = () => { if (this.signal.aborted) return; this.signal.aborted = true; heard.forEach((fn) => fn()); };
+  }
+  const { combineSignals } = load(['combineSignals'], { AbortController });
+  for (const which of [0, 1]) {
+    const both = [new AbortController(), new AbortController()];
+    const signal = combineSignals(both.map((c) => c.signal));
+    assert.ok(!signal.aborted);
+    both[which].abort();
+    assert.ok(signal.aborted);
+    assert.ok(combineSignals(both.map((c) => c.signal)).aborted, '이미 취소한 뒤의 요청');
+  }
+  assert.ok(!/AbortSignal\.any\(/.test(src.replace(/^\s*\/\/.*$/gm, '')));
+});
+
+test('떠난 페이지의 안내를 새 페이지에 보내지 않는다', () => {
+  const sent = [];
+  const chrome = { runtime: { sendMessage: () => sent.push('popup') }, tabs: { sendMessage: () => { sent.push('page'); return { catch() {} }; } } };
+  const { reportError } = load(['reportError'], { chrome });
+  reportError(1, { notifyPage: true }, { message: 'x' });
+  reportError(1, { notifyPage: true, discarded: true }, { message: 'x' });
+  assert.strictEqual(sent.join(), 'popup,page,popup');
+  assert.ok(/action: 'hideProgress', keepAuto, unfinished, left: session\.discarded/.test(src), '새 페이지가 도착하기 전까지는 앞 페이지가 보인다');
+});
+
 test('resolveSessionState: done은 percent 100 + 완료 문구, 레거시 문자열은 문구 없음', () => {
   const { resolveSessionState } = load(['resolveSessionState', 'entryStatus', 'formatDoneText']);
   const d = resolveSessionState(null, { status: 'done', segments: 128, elapsedSec: 42 });
@@ -1067,7 +1097,7 @@ test('배선: hideProgress가 finally에 있어 모든 종료 경로를 덮는�
   const count = (src.match(/action: 'hideProgress'/g) || []).length;
   assert.strictEqual(count, 1, 'hideProgress는 finally 한 곳에서만 나가야 함');
   const finallyBlock = src.slice(src.indexOf('  } finally {\n    sessions.delete(tabId);'));
-  assert.ok(finallyBlock.slice(0, 500).includes("action: 'hideProgress'"),
+  assert.ok(finallyBlock.slice(0, 700).includes("action: 'hideProgress'"),
     'finally 밖이면 조기 return 시 진행률 바가 남고 content의 세션 핑도 안 멈춘다');
 });
 
