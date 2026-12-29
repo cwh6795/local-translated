@@ -1809,6 +1809,31 @@ function isPointingAtButtons() {
   return [pageUi(PAGE_BUTTON_ID), chatUi && chatUi.launcher].some((el) => el && el.matches(':hover'));
 }
 
+// 링크로 가득해 톡 칠 곳이 없고 더 스크롤할 수도 없는 페이지 — 위아래로 밀었는데 아무것도 움직이지 않으면 버튼을 부른다.
+// 끝에서 더 당기면 scrollY가 범위를 벗어났다 돌아오므로 범위 안의 값으로 비교한다
+let swipe = null;
+function onPageSwipe(event) {
+  if (event.type === 'scroll') {
+    if (swipe && event.target !== document) swipe = null; // 페이지 안의 상자가 움직였다
+    return;
+  }
+  const { clientX, clientY } = event.changedTouches[0];
+  if (event.type === 'touchstart') {
+    swipe = event.touches.length === 1 ? { x: clientX, y: clientY, at: pageScrollY() } : null; // 두 손가락은 확대
+    return;
+  }
+  const from = swipe;
+  swipe = null;
+  if (!from || Math.abs(pageScrollY() - from.at) > 1) return;
+  const dy = Math.abs(clientY - from.y);
+  if (dy >= 24 && dy > Math.abs(clientX - from.x)) wakePageButton();
+}
+
+function pageScrollY() {
+  const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  return Math.max(0, Math.min(window.scrollY, max));
+}
+
 function onPageTouched(event) {
   if (event.type === 'pointerdown') pressedAt = { x: event.clientX, y: event.clientY };
   // 트랙패드로 밀어서 옮긴 직후에는 남은 관성이 wheel로 온다
@@ -1831,8 +1856,7 @@ function onPagePointer(event) {
 // 아래로 읽어 내려가면 숨기고 위로 올리면 보인다. 범위를 자르는 건 iOS의 고무줄 스크롤 때문
 function onPageScroll() {
   if (noticeMove && noticeMove()) return; // 새 화면을 그리며 맨 위로 옮긴 것을 위로 스크롤한 것으로 보지 않는다
-  const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
-  const y = Math.max(0, Math.min(window.scrollY, max));
+  const y = pageScrollY();
   const moved = y - lastScrollY;
   if (Math.abs(moved) < 8 && y > 0) return;
   lastScrollY = y;
@@ -1851,6 +1875,7 @@ function setupPageButton() {
   window.addEventListener('scroll', onPageScroll, { passive: true });
   for (const type of ['pointermove', 'pointerup']) window.addEventListener(type, onPagePointer, { capture: true, passive: true });
   for (const type of ['pointerdown', 'wheel', 'keydown']) window.addEventListener(type, onPageTouched, { capture: true, passive: true });
+  for (const type of ['touchstart', 'touchend', 'scroll']) window.addEventListener(type, onPageSwipe, { capture: true, passive: true });
   // 떠난 페이지는 멈춘 채 남아 뒤로 가면 그대로 보이므로 미리 보이게 해 둔다
   window.addEventListener('pagehide', showButtonsNow);
   window.addEventListener('pageshow', (e) => { if (e.persisted) { onPageRevived(); onPageMoved(); } });

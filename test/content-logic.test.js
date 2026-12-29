@@ -1102,6 +1102,7 @@ test('페이지 버튼: 아래로 내리면 숨고 올리면 나타난다', () =
     const document = { documentElement: { scrollHeight: 2000 } }, pageUi = () => ({});
     const window = { innerHeight: 800, get scrollY() { return env.y; } };
     const tapWakeTimer = 1, clearTimeout = () => {}, renderPageButton = () => {}, wakePageButton = () => { pageButtonHidden = false; };
+    ${extract('pageScrollY')}
     ${extract('onPageScroll').replace(/movedAt|noticeMove/g, 'env.$&')}
     return (y) => { env.y = y; onPageScroll(); return pageButtonHidden; };`)(env);
   assert.strictEqual(step(100), true);
@@ -1167,12 +1168,35 @@ test('같은 페이지인지: #은 페이지 안의 이동이지만 #/로 화면
   assert.ok(!/location\.pathname \+ location\.search(?!; \/\/ 해시)/.test(src), '주소를 따로 비교하면 판단이 어긋난다');
 });
 
+test('페이지 버튼: 위아래로 밀었는데 페이지가 움직이지 않으면 나온다', () => {
+  const run = ({ from = 0, to = from, x = 0, y = 40, height = 2000, fingers = 1, inner } = {}) => {
+    let woke = 0;
+    const window = { scrollY: from, innerHeight: 800 }, document = { documentElement: { scrollHeight: height } };
+    const { onPageSwipe } = load(['onPageSwipe', 'pageScrollY'], { swipe: null, window, document, wakePageButton: () => { woke++; } });
+    const touch = (type, clientX, clientY) => onPageSwipe({ type, touches: { length: fingers }, changedTouches: [{ clientX, clientY }] });
+    touch('touchstart', 100, 300);
+    window.scrollY = to;
+    onPageSwipe({ type: 'scroll', target: inner ? {} : document });
+    touch('touchend', 100 + x, 300 + y);
+    return woke;
+  };
+  assert.strictEqual(run(), 1, '맨 위에서 아래로');
+  assert.strictEqual(run({ to: -60 }), 1, '맨 위에서 더 당겨 튕긴 것');
+  assert.strictEqual(run({ height: 700, y: -40 }), 1, '스크롤이 없는 페이지에서 위로');
+  assert.strictEqual(run({ from: 1200, to: 1260, y: -40 }), 1, '맨 아래에서 더 민 것');
+  assert.strictEqual(run({ from: 500, to: 540, y: -40 }), 0, '읽어 내려가는 중');
+  assert.strictEqual(run({ y: 10 }), 0, '톡 친 것');
+  assert.strictEqual(run({ x: 80 }), 0, '옆으로 민 것 — 뒤로 가기, 사진 넘기기');
+  assert.strictEqual(run({ fingers: 2 }), 0, '확대');
+  assert.strictEqual(run({ inner: true }), 0, '페이지 안의 상자를 스크롤한 것');
+});
+
 test('페이지 버튼: 어떻게 옮기든 움직임 없이 바로 보인다', () => {
   const on = {}, env = { key: 'a', length: 1, tick: null, snaps: 0 };
   const el = { style: {}, getBoundingClientRect: () => { if (el.style.transition === 'none') env.snaps++; } };
   const deps = {
     window: { scrollY: 0, addEventListener: (name, fn) => { on[name] = fn; } }, pageUi: () => el, PAGE_BUTTON_ID: 'x', AUTO: { NAV_CLICK_MS: 1000 },
-    history: { get length() { return env.length; } }, pageKey: () => env.key, renderPageButton: () => {}, onPageScroll: 0, onPagePointer: 0, onPageTouched: 0,
+    history: { get length() { return env.length; } }, pageKey: () => env.key, renderPageButton: () => {}, onPageSwipe: 0, onPageScroll: 0, onPagePointer: 0, onPageTouched: 0,
     leaveManual: () => { env.left = (env.left || 0) + 1; }, onPageRevived: () => { env.revived = true; },
     chatUi: null, forgetPage: () => { env.forgot = (env.forgot || 0) + 1; }, pageButtonIdleSec: () => 0, setTimeout: () => 1, clearTimeout: () => {}, setInterval: (fn) => { env.tick = fn; return 1; }, clearInterval: () => { env.tick = null; },
   };
