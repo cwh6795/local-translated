@@ -589,6 +589,8 @@ test('샘플링 값: 정한 것만 보내고, 비우면 서버 기본값에 맡�
   const { samplingParams } = load(['samplingParams']);
   assert.strictEqual(JSON.stringify(samplingParams({ temperature: '', topP: '', topK: '' })), '{}');
   assert.strictEqual(JSON.stringify(samplingParams({ temperature: 0, topP: 0.8, topK: 20 })), '{"temperature":0,"top_p":0.8,"top_k":20}');
+  assert.strictEqual(JSON.stringify(samplingParams({ thinkingBudget: '' })), '{}', '생각 토큰 한도도 비우면 보내지 않는다');
+  assert.strictEqual(JSON.stringify(samplingParams({ thinkingBudget: 0 })), '{"thinking_budget_tokens":0,"thinking_token_budget":0}', '0은 정한 값');
   assert.ok(!/temperature: [\d.]/.test(src), '요청에 값을 박아 두지 않는다');
   assert.strictEqual(src.split('...samplingParams(').length - 1, 4, '번역·전처리·문서 분석·질문');
 });
@@ -718,6 +720,37 @@ test('reasoning_effort: none도 보내고, 거절(400)당하면 빼고 다시 �
   assert.strictEqual(run([500], 'none').join(), 'none');
   assert.strictEqual(run([400], 'max', 'context too long').join(), 'max', '다른 이유의 거절은 그대로 알린다');
   assert.strictEqual(src.split("reasoning_effort: settings.reasoningEffort || 'none'").length - 1, 3, '세 요청이 같은 설정을 따른다');
+});
+
+test('생각 토큰 한도: 거절당하면 한도만 빼고, effort 거절과 섞지 않는다', () => {
+  const run = (replies, effort) => {
+    const sent = [];
+    const postChat = new Function('fetch', 'buildApiHeaders', 'otherEfforts', 'console',
+      extract('postChat').replace(/await /g, '') + '\nreturn postChat;')(
+      (u, o) => {
+        const b = JSON.parse(o.body);
+        sent.push(`${b.reasoning_effort || '없음'}${'thinking_budget_tokens' in b || 'thinking_token_budget' in b ? '+한도' : ''}`);
+        const [status, why] = replies[sent.length - 1] || [200, ''];
+        return { status, ok: status === 200, clone: () => ({ text: () => why }) };
+      },
+      () => ({}), load(['otherEfforts'], { EFFORTS: ['low', 'medium', 'high', 'xhigh', 'max'] }).otherEfforts, { warn() {} });
+    postChat('u', { reasoning_effort: effort, thinking_budget_tokens: 0, thinking_token_budget: 0 }, {}, null);
+    return sent.join();
+  };
+  assert.strictEqual(run([], 'low'), 'low+한도');
+  assert.strictEqual(run([[400, 'unknown field thinking_budget_tokens']], 'low'), 'low+한도,low', 'effort는 그대로');
+  assert.strictEqual(run([[500, 'thinking_token_budget needs a reasoning parser']], 'low'), 'low+한도,low');
+  assert.strictEqual(run([[400, 'bad request']], 'none'), 'none+한도,none', '이유를 말하지 않는 서버');
+  assert.strictEqual(run([[400, 'reasoning_effort "medium" is not supported']], 'medium'), 'medium+한도,low+한도', 'effort만 바꾼다');
+  assert.strictEqual(run([[400, 'reasoning_effort unknown'], [400, 'thinking_budget_tokens unknown']], 'none'), 'none+한도,없음+한도,없음', '둘 다 모르는 서버');
+  assert.strictEqual(run([[400, 'context too long']], 'low'), 'low+한도', '글이 긴 것은 한도 탓이 아니다');
+  assert.strictEqual(run([[500, 'boom']], 'low'), 'low+한도');
+});
+
+test('생각 토큰 한도만큼 답할 자리를 더 준다', () => {
+  const { chatThinkTokens, prepReasoningTokens } = load(['chatThinkTokens', 'prepReasoningTokens'], { CHAT_THINK_TOKENS: { low: 4096 } });
+  assert.strictEqual([chatThinkTokens({ reasoningEffort: 'low', thinkingBudget: '' }), chatThinkTokens({ reasoningEffort: 'low', thinkingBudget: 9000 }), chatThinkTokens({ reasoningEffort: 'none', thinkingBudget: 9000 })].join(), '4096,9000,0');
+  assert.strictEqual([prepReasoningTokens({ reasoningEffort: 'low', thinkingBudget: 100 }), prepReasoningTokens({ reasoningEffort: 'low', thinkingBudget: 9000 })].join(), '4096,9000');
 });
 
 test('전처리·문서 분석 제한 시간: 생각을 켜면 늘리고, 사용자 값이 우선', () => {
@@ -1763,7 +1796,7 @@ test('질문하기: 다이얼로 고른 생각 정도가 설정보다 먼저고,
       turnImages: () => [], chrome: {}, console, buildChatRequest: (c, t, p, ctx, tokens) => { seen.tokens = tokens; return { percent: 100 }; },
       streamAnswer: (c, t, config) => { seen.effort = config.reasoningEffort; },
     };
-    const body = extract('answerTurn').replace(/\bawait /g, '').replace(/\basync /g, '');
+    const body = ['chatThinkTokens', 'answerTurn'].map(extract).join('\n').replace(/\bawait /g, '').replace(/\basync /g, '');
     new Function(...Object.keys(deps), `${body}\nreturn answerTurn;`)(...Object.values(deps))({ tabId: 1 }, { state: 'waiting', effort }, {});
     return `${seen.effort} ${seen.tokens}`;
   };

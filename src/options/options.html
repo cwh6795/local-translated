@@ -262,6 +262,14 @@
             <option value="max">max</option>
           </select>
           </div>
+          <div class="row">
+            <div class="name">
+              <label for="thinkingBudget">생각 토큰 한도</label><button type="button" class="info" data-info="thinkingBudgetInfo" aria-haspopup="dialog" aria-label="생각 토큰 한도 설명"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M12 11v5.4"/><path class="dot" d="M12 7.6h.01"/></svg></button>
+              <p class="desc">0이면 생각하지 않습니다.</p>
+              <ul id="thinkingBudgetInfo" hidden><li>모델이 생각에 쓸 수 있는 토큰 수입니다. 다 쓰면 생각을 멈추고 바로 답합니다.</li><li>번역, 문서 분석, 질문에 모두 적용됩니다. 질문 창에서 effort를 높게 골라도 이 한도에서 멈춥니다.</li><li>너무 작으면 생각이 중간에 끊겨 답이 나빠질 수 있습니다.</li><li>이 값을 받지 않는 서버도 있습니다.</li></ul>
+            </div>
+            <input type="number" id="thinkingBudget" inputmode="numeric" min="0" step="any" placeholder="안 보냄">
+          </div>
         </div>
         <div class="group">
           <div class="row">

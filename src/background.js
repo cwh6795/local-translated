@@ -2032,6 +2032,10 @@ const CHAT_PAGE_PREFIX = 'chatPage:';  // 페이지 본문은 커서 대화마�
 const CHAT_MAX = 20;                   // iOS는 닫힌 탭을 알려주지 않을 수 있어 개수로도 제한한다
 const CHAT_REPLY_TOKENS = 4096;
 const CHAT_THINK_TOKENS = { low: 4096, medium: 8192, high: 16384, xhigh: 24576, max: 32768 }; // 생각에 쓰라고 더 주는 몫
+function chatThinkTokens(config) {
+  const room = CHAT_THINK_TOKENS[config.reasoningEffort] || 0;
+  return room && Math.max(room, config.thinkingBudget || 0);
+}
 const CHAT_PAGE_MAX_TOKENS = 60000;    // 모델이 더 읽을 수 있어도 로컬에서는 너무 오래 걸린다
 const CHAT_UNKNOWN_CONTEXT = 64000;    // 서버가 한도를 알려주지 않을 때
 const CHAT_IDLE_MS = 600000;
@@ -2266,7 +2270,7 @@ async function answerTurn(chat, turn, controller) {
     const images = await loadChatImages(chat, turn, controller.signal);
     const lost = turnImages(turn).filter(({ image }) => !images[image]).length;
     for (let attempt = 0; ; attempt++) {
-      const request = buildChatRequest(chat, turn, pageText, context, CHAT_THINK_TOKENS[config.reasoningEffort] || 0, images);
+      const request = buildChatRequest(chat, turn, pageText, context, chatThinkTokens(config), images);
       turn.notice = request.percent < 100 ? `글이 길어 앞부분 ${request.percent}%만 읽고 답해요.` : ''; // 답 위에 처음부터 보인다
       if (lost > 0) turn.notice = `${turn.notice} 사진 ${lost}장은 가져오지 못해 빼고 답해요.`.trim();
       turn.phase = 'reading';
@@ -2610,6 +2614,11 @@ function samplingParams(settings) {
   for (const [key, name] of [['temperature', 'temperature'], ['topP', 'top_p'], ['topK', 'top_k']]) {
     if (typeof settings[key] === 'number') params[name] = settings[key];
   }
+  // 이름이 서버마다 다르다(llama.cpp, vLLM). 모르는 이름은 무시하므로 둘 다 보내고, 거절하면 postChat이 뺀다
+  if (typeof settings.thinkingBudget === 'number') {
+    params.thinking_budget_tokens = settings.thinkingBudget;
+    params.thinking_token_budget = settings.thinkingBudget;
+  }
   return params;
 }
 
@@ -2624,10 +2633,20 @@ async function postChat(apiUrl, body, settings, signal) {
   for (;;) {
     const response = await send();
     if (response.ok) return response;
+    // 생각 토큰 한도를 모르는 서버. effort 거절과 문구가 비슷해 먼저 가린다. 이유 없이 거절해도 한 번은 빼 본다
+    if ('thinking_budget_tokens' in body) {
+      const why = await response.clone().text();
+      if (/budget/i.test(why) || ([400, 422].includes(response.status) && !/effort|reasoning|think|context|too long/i.test(why))) {
+        console.warn('[LM Translate Background] thinking budget rejected, sending without it');
+        delete body.thinking_budget_tokens;
+        delete body.thinking_token_budget;
+        continue;
+      }
+    }
     if (body.reasoning_effort === 'none') {
       if (response.status !== 400) return response;
       delete body.reasoning_effort;
-      return send();
+      continue;
     }
     // 상태 코드는 서버마다 다르다(400, 422, 모델 템플릿이 거절하면 500) — 이유를 읽어 판단한다
     if (others.length === 0 || !/effort|reasoning|think/i.test(await response.clone().text())) return response;
@@ -2643,9 +2662,9 @@ function prepTimeout(settings, chars = 0, moreTerms = 0) {
   return ((settings.reasoningEffort || 'none') === 'none' ? 30000 : 90000) + extra;
 }
 
-// 생각에 쓴 토큰도 max_tokens에 포함되므로 그만큼 더 준다
+// 생각에 쓴 토큰도 max_tokens에 포함되므로 그만큼 더 준다. 직접 정한 한도가 더 크면 그만큼
 function prepReasoningTokens(settings) {
-  return (settings.reasoningEffort || 'none') === 'none' ? 0 : 4096;
+  return (settings.reasoningEffort || 'none') === 'none' ? 0 : Math.max(4096, settings.thinkingBudget || 0);
 }
 
 const WRITE_IDLE_MS = 120000; // 번역을 쓰다가 이만큼 조용하면 멈춘 것으로 본다
@@ -2660,7 +2679,8 @@ async function callChatCompletions(texts, sourceLang, settings, session, context
 
   // reasoning 모델 대응: reasoning 토큰(2-5x) + 번역 토큰 여유 + 대기 시간
   const totalChars = texts.reduce((sum, t) => sum + t.length, 0);
-  const autoMaxTokens = Math.max(2048, 1024 + Math.ceil(totalChars * 20)); // 약 5x
+  const budget = (settings.reasoningEffort || 'none') === 'none' ? 0 : settings.thinkingBudget || 0;
+  const autoMaxTokens = Math.max(2048, 1024 + Math.ceil(totalChars * 20)) + budget; // 약 5x
   // 짧은 글도 2분은 기다린다 — 생각하는 모델은 단어 하나에도 수십 초를 쓴다. 최대 10분
   const autoTimeout = Math.min(600000, 120000 + totalChars * 500);
 

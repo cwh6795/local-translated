@@ -15,6 +15,7 @@ const FIELDS = [
   { id: 'sourceLang', kind: 'select' },
   { id: 'translationMode', kind: 'select' },
   { id: 'reasoningEffort', kind: 'select' },
+  { id: 'thinkingBudget', kind: 'optional', whole: true },
   { id: 'serverUrl', kind: 'url' },
   { id: 'apiToken', kind: 'text' },
   { id: 'model', kind: 'text' },
@@ -1147,7 +1148,7 @@ function requestResult(r) {
 
 function requestRows(r) {
   const v = r.values || {};
-  const rows = [['모델', v.model], ['effort', v.reasoning_effort || '보내지 않음'], ['max_tokens', v.max_tokens],
+  const rows = [['모델', v.model], ['effort', v.reasoning_effort || '보내지 않음'], ['생각 토큰 한도', v.thinking_budget_tokens], ['max_tokens', v.max_tokens],
     ['temperature', v.temperature], ['top_p', v.top_p], ['top_k', v.top_k]]
     .filter(([, value]) => value !== undefined).map(([name, value]) => [name, String(value)]);
   if (typeof r.ms === 'number') rows.push(['걸린 시간', formatDuration(r.ms)]);

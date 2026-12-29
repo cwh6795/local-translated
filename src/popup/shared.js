@@ -15,6 +15,7 @@ const DEFAULT_SETTINGS = {
   sourceLang: 'auto',
   translationMode: 'batch',  // 'batch' | 'full'
   reasoningEffort: 'none',   // 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+  thinkingBudget: '',        // 생각에 쓸 수 있는 토큰. 빈 값 = 보내지 않음, 0 = 정말 0을 보낸다
   maxTokens: 0,              // 0 = 자동. apiTimeout, maxSegmentChars도 같다
   apiTimeout: 0,
   maxSegmentChars: 0,
