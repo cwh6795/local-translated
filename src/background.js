@@ -251,6 +251,16 @@ function pause(ms, signal) {
   });
 }
 
+// 도는 동안 10초마다 페이지에 말을 걸어 핑을 받는다. 탭이 가려지면 페이지의 타이머가 느려지거나 멈춰
+// 스스로는 핑을 보내지 못하지만, 메시지를 받으면 깨어나 답한다. 핑이 없으면 background가 30초 뒤 꺼진다
+const NUDGE_MS = 10000;
+function keepAwake(tabId, isRunning) {
+  const timer = setInterval(() => {
+    if (!isRunning()) { clearInterval(timer); return; }
+    chrome.tabs.sendMessage(tabId, { action: 'nudge' }).catch(() => {});
+  }, NUDGE_MS);
+}
+
 function createSession(tabId) {
   const session = {
     abortController: new AbortController(),
@@ -262,6 +272,7 @@ function createSession(tabId) {
     log: { system: '', requests: [], dropped: 0 }, // 모델과 주고받은 글 (startLog)
   };
   sessions.set(tabId, session);
+  keepAwake(tabId, () => sessions.get(tabId) === session);
   return session;
 }
 
@@ -1974,6 +1985,7 @@ async function handleTranslateText(tabId, { requestId, text, context, previous }
       session.abortController.abort();
     },
   }, Date.now());
+  keepAwake(tabId, () => inFlight.has(requestId));
   const reply = async (result) => {
     textResults.set(requestId, result); // 보내기 전에 넣어야 그 사이 온 핑도 결과를 받는다
     const ack = await chrome.tabs.sendMessage(tabId, { action: 'text-translated', requestId, ...result }).catch(() => null);

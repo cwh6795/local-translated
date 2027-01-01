@@ -1057,6 +1057,22 @@ test('배선: start-translate가 채널을 즉시 닫는다 (5분 규칙 회피)
     '파이프라인을 await하면 응답이 늦어져 채널을 닫는 의미가 사라진다');
 });
 
+test('번역이 도는 동안에만 페이지에 말을 건다', () => {
+  const sent = [];
+  let tick = null, running = true;
+  const { keepAwake } = load(['keepAwake'], { NUDGE_MS: 10000,
+    setInterval: (fn) => { tick = fn; return 1; }, clearInterval: () => { tick = null; },
+    chrome: { tabs: { sendMessage: (tabId, m) => { sent.push(`${tabId} ${m.action}`); return { catch() {} }; } } } });
+  keepAwake(7, () => running);
+  tick(); tick();
+  running = false;
+  tick();
+  assert.strictEqual(sent.join(), '7 nudge,7 nudge');
+  assert.strictEqual(tick, null, '끝났으면 멈춘다');
+  assert.ok(extract('createSession').includes('keepAwake(tabId, () => sessions.get(tabId) === session)'), '수동·자동 번역');
+  assert.ok(extract('handleTranslateText').includes('keepAwake(tabId, () => inFlight.has(requestId))'), '선택 번역');
+});
+
 test('배선: 핑의 답에 이 탭의 번역이 도는지 싣는다', () => {
   assert.ok(/const busy = !!sender\.tab && sessions\.has\(sender\.tab\.id\);[^\n]*\n\s*sendResponse\(\{ ok: true, known, result, busy \}\)/.test(src));
 });
@@ -1120,7 +1136,7 @@ function runSessionWith(duringTranslate, { state = {}, stored = {}, units = [{ i
   const injected = {
     sessions, waitingStarts,
     updateTranslationState,
-    updateContextCache: () => {}, updateReports: () => {}, noteSkipped: () => {},
+    keepAwake: () => {}, updateContextCache: () => {}, updateReports: () => {}, noteSkipped: () => {},
     saveReport: (tabId, session) => { box.report = session.report; },
     AbortController: function () { this.signal = {}; this.abort = () => {}; },
     Promise: Object.assign(function (run) { run(() => {}); }, { resolve: () => syncPromise() }),
@@ -1306,6 +1322,7 @@ function runAutoTranslate(translate, { cancel = false, saved } = {}) {
     readContextCache: () => ({ block: '용어집' }),
     openSaved: () => (saved ? {} : null), readSaved: () => new Map(saved), writeSaved: (store, e) => { box.written = e; },
     updateTranslationState: () => { box.stateWrites++; },
+    keepAwake: () => {},
     chrome: {
       runtime: { sendMessage: (m) => box.runtime.push(m) },
       tabs: { sendMessage: (id, m) => {

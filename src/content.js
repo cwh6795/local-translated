@@ -4764,6 +4764,10 @@ function setupMessageHandler() {
         sendToBackground({ action: 'chat-ping' });
         return false;
 
+      case 'nudge':
+        answerNudge();
+        return false;
+
       case 'open-chat':
         openChat('ask');
         sendResponse({ ok: true });
@@ -4986,6 +4990,14 @@ function pingSession() {
   sessionMisses += 1; // 답이 영영 오지 않는 핑도 있어 보낼 때 센다
   if (sessionMisses > SESSION_MAX_MISSES) { onSessionLost(); return; }
   sendSessionPing().then((reply) => onSessionPing(run, reply));
+}
+
+// background가 말을 걸었다 — 탭이 가려져 타이머가 멈춰 있어도 이때는 핑을 보낼 수 있다
+function answerNudge() {
+  const jobs = textJobs().filter((job) => job.state === 'waiting' && job.ping);
+  jobs.forEach((job) => job.ping());
+  if (sessionKeepalive) pingSession();
+  else if (jobs.length === 0) sendSessionPing(); // 번역이 정리되는 중
 }
 
 function onSessionPing(run, reply) {

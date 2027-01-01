@@ -488,6 +488,18 @@ test('탭이 가려진 동안 끊긴 것을 알았으면 돌아왔을 때 알린
   assert.ok(doc.removed);
 });
 
+test('background가 말을 걸면 기다리는 번역마다 핑을 보낸다', () => {
+  const run = (sessionKeepalive, jobs) => {
+    const did = [];
+    load(['answerNudge'], { sessionKeepalive, pingSession: () => did.push('page'), sendSessionPing: () => did.push('plain'),
+      textJobs: () => jobs.map(([id, state]) => ({ state, ping: () => did.push(id) })) }).answerNudge();
+    return did.join();
+  };
+  assert.strictEqual(run({}, [['a', 'waiting'], ['b', 'done']]), 'a,page');
+  assert.strictEqual(run(null, [['a', 'waiting']]), 'a');
+  assert.strictEqual(run(null, []), 'plain', '늘 답해야 background가 꺼지지 않는다');
+});
+
 test('자동 번역 묶음이 끊기면 실패로 세고, 수동 번역 안내는 띄우지 않는다', () => {
   const env = sessionEnv({ manualRunning: false, auto: { inFlight: {} } });
   env.onSessionLost();
