@@ -528,7 +528,8 @@ function setupMessageListener() {
       const known = touchInFlight(message.requestId, Date.now());
       const result = textResults.get(message.requestId); // 전달하지 못한 선택 번역 결과
       textResults.delete(message.requestId);
-      sendResponse({ ok: true, known, result });
+      const busy = !!sender.tab && sessions.has(sender.tab.id); // 페이지가 번역 중인 줄 아는데 false면 도중에 꺼졌다 켜진 것이다
+      sendResponse({ ok: true, known, result, busy });
       return false;
     }
     if (message.action === 'translate-text' && sender.tab) {

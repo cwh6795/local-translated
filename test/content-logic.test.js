@@ -442,12 +442,56 @@ test('startSessionKeepalive: 중복 시작해도 타이머는 하나', () => {
     '중복 시작 방어가 없으면 재번역 때 핑이 두 벌 돈다');
 });
 
-test('세션 핑에 상한이 있다 (hideProgress 유실 대비)', () => {
-  const m = src.match(/const SESSION_KEEPALIVE_MAX_MS = (\d+)/);
-  assert.ok(m, '상한 상수가 있어야 함');
-  assert.ok(Number(m[1]) >= 600000, `가장 느린 모델의 큰 페이지를 덮어야 함 — 현재 ${m[1]}ms`);
-  assert.ok(src.includes('sessionKeepaliveDeadline'),
-    '상한을 실제로 검사하지 않으면 상수만 있고 무의미하다');
+function sessionEnv(env) {
+  const did = [], later = [], listeners = [];
+  const fns = load(['pingSession', 'onSessionPing', 'onSessionLost'], {
+    SESSION_MAX_MISSES: 6, sessionKeepalive: 'run', sessionMisses: 0, manualRunning: true, auto: null,
+    sendSessionPing: () => ({ then() { did.push('sent'); } }),
+    setTimeout: (fn) => later.push(fn), endManual: (keep, unfinished) => did.push(`end ${unfinished}`),
+    offerContinue: (text) => did.push(text), finishAutoBatch: (batch, r) => did.push(`auto ${r.ok}`), stopSessionKeepalive: () => did.push('stop'),
+    document: { hidden: false, addEventListener: (type, fn) => listeners.push(fn), removeEventListener: () => { listeners.length = 0; } }, ...env,
+  });
+  return { ...fns, did, later, listeners };
+}
+
+test('번역 도중 background가 꺼졌으면 계속 기다리지 않고 이어서 번역을 보여준다', () => {
+  const lost = sessionEnv();
+  lost.onSessionPing('run', { ok: true, busy: false });
+  assert.strictEqual(lost.did.join(), '', '끝났다는 소식이 뒤따라올 수 있어 잠깐 기다린다');
+  lost.later[0]();
+  assert.strictEqual(lost.did.join(), 'end true,번역이 중간에 끊겼습니다.');
+
+  const fine = sessionEnv();
+  fine.onSessionPing('run', { ok: true, busy: true });
+  fine.onSessionPing('run', { ok: true });
+  fine.onSessionPing('run', undefined);
+  fine.onSessionPing('앞의 번역', { busy: false });
+  assert.strictEqual(fine.later.length, 0);
+});
+
+test('background가 계속 답하지 않아도 끝없이 기다리지 않는다', () => {
+  const env = sessionEnv();
+  for (let i = 0; i < 6; i++) env.pingSession();
+  assert.strictEqual(env.did.join(), 'sent,sent,sent,sent,sent,sent');
+  env.pingSession();
+  assert.strictEqual(env.did.slice(6).join(), 'end true,번역이 중간에 끊겼습니다.');
+});
+
+test('탭이 가려진 동안 끊긴 것을 알았으면 돌아왔을 때 알린다', () => {
+  const doc = { hidden: true };
+  const env = sessionEnv({ document: Object.assign(doc, { addEventListener: (t, fn) => { doc.fn = fn; }, removeEventListener: () => { doc.removed = true; } }) });
+  env.onSessionLost();
+  assert.strictEqual(env.did.join(), 'end true');
+  doc.hidden = false;
+  doc.fn();
+  assert.strictEqual(env.did.join(), 'end true,번역이 중간에 끊겼습니다.');
+  assert.ok(doc.removed);
+});
+
+test('자동 번역 묶음이 끊기면 실패로 세고, 수동 번역 안내는 띄우지 않는다', () => {
+  const env = sessionEnv({ manualRunning: false, auto: { inFlight: {} } });
+  env.onSessionLost();
+  assert.strictEqual(env.did.join(), 'auto false');
 });
 
 // ── 진행률 표시기 (하단 막대) ───────────

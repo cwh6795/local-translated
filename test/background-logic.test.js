@@ -1057,6 +1057,10 @@ test('배선: start-translate가 채널을 즉시 닫는다 (5분 규칙 회피)
     '파이프라인을 await하면 응답이 늦어져 채널을 닫는 의미가 사라진다');
 });
 
+test('배선: 핑의 답에 이 탭의 번역이 도는지 싣는다', () => {
+  assert.ok(/const busy = !!sender\.tab && sessions\.has\(sender\.tab\.id\);[^\n]*\n\s*sendResponse\(\{ ok: true, known, result, busy \}\)/.test(src));
+});
+
 test('배선: in-flight 청소기가 기동 시 시작된다', () => {
   assert.ok(src.includes('startInFlightSweeper()'),
     '청소기를 안 돌리면 버려진 요청이 세마포어 슬롯을 계속 쥔다');
@@ -1740,7 +1744,7 @@ test('배선: 선택 번역 결과는 받았다는 답이 올 때까지 보관�
   const fn = extract('handleTranslateText');
   assert.ok(fn.indexOf('textResults.set(') < fn.indexOf('chrome.tabs.sendMessage('), '보내기 전에 보관');
   assert.ok(fn.includes('if (ack && ack.ok) textResults.delete(requestId)'));
-  assert.ok(extract('setupMessageListener').includes('sendResponse({ ok: true, known, result })'));
+  assert.ok(extract('setupMessageListener').includes('sendResponse({ ok: true, known, result, busy })'));
 });
 
 test('배선: 짧은 글도 2분은 기다리고, 시간 초과를 알아볼 수 있게 알린다', () => {

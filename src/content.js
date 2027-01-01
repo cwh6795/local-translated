@@ -1765,9 +1765,9 @@ function cancelManual() {
 }
 
 // 링크를 눌러 번역이 끊겼는데 페이지가 바뀌지 않았거나(내려받기, 앱 열기) 뒤로 돌아왔다
-function offerContinue() {
+function offerContinue(text = '번역이 취소되었습니다.') {
   if (manualRunning || pageButtonPending !== null || !unfinishedRoute || unfinishedRoute.key !== pageKey()) return;
-  showPageNotice('번역이 취소되었습니다.', false, { label: '이어서 번역', run: onContinueTap });
+  showPageNotice(text, false, { label: '이어서 번역', run: onContinueTap });
 }
 
 function endManual(keepAuto, unfinished) {
@@ -4953,27 +4953,68 @@ function createKeepalive(requestId, deps) {
 // background가 hideProgress를 finally에서 보내므로 완료·에러·취소·조기 return이
 // 전부 정지 신호로 이어진다.
 //
-// 안전장치로 최대 지속시간을 둔다. hideProgress가 어떤 이유로든 유실되면
-// (탭이 죽어 메시지가 안 옴 등) 핑이 영원히 도는 것을 막는다.
-const SESSION_KEEPALIVE_MAX_MS = 1800000; // 30분 — 가장 느린 모델의 큰 페이지도 덮는 상한
+// hideProgress는 오지 않을 수도 있다. 탭이 가려지면 Safari가 페이지를 멈춰 핑이 끊기고, background는
+// 30초 뒤 번역 도중에 꺼진다(2027-01-01 macOS 기록 확인). 그래서 핑의 답으로 번역이 아직 도는지 확인한다.
+const SESSION_MAX_MISSES = 6; // 핑에 이만큼 이어서 답이 없으면 끊긴 것으로 본다 (약 1분)
 
 let sessionKeepalive = null;
-let sessionKeepaliveDeadline = 0;
+let sessionMisses = 0;
 
 function startSessionKeepalive() {
-  sessionKeepaliveDeadline = Date.now() + SESSION_KEEPALIVE_MAX_MS;
   if (sessionKeepalive) return; // 중복 시작 방어 (재번역 등)
+  sessionMisses = 0;
   sessionKeepalive = createKeepalive('session', {
-    send: (msg) => { try { chrome.runtime.sendMessage(msg); } catch (err) { /* 무시 */ } },
-    setInterval: (fn, ms) => setInterval(() => {
-      if (Date.now() > sessionKeepaliveDeadline) { stopSessionKeepalive(); return; }
-      fn();
-    }, ms),
+    send: pingSession,
+    setInterval: (fn, ms) => setInterval(fn, ms),
     clearInterval: (h) => clearInterval(h),
     intervalMs: KEEPALIVE_INTERVAL_MS,
   });
   sessionKeepalive.start();
 }
+
+function sendSessionPing() {
+  try {
+    return Promise.resolve(chrome.runtime.sendMessage({ action: 'keepalive', requestId: 'session' })).catch(() => undefined);
+  } catch (err) {
+    return Promise.resolve(undefined); // 확장이 업데이트되어 연결이 끊긴 페이지
+  }
+}
+
+function pingSession() {
+  const run = sessionKeepalive;
+  if (!run) return;
+  sessionMisses += 1; // 답이 영영 오지 않는 핑도 있어 보낼 때 센다
+  if (sessionMisses > SESSION_MAX_MISSES) { onSessionLost(); return; }
+  sendSessionPing().then((reply) => onSessionPing(run, reply));
+}
+
+function onSessionPing(run, reply) {
+  if (run !== sessionKeepalive || !reply) return; // 그사이 끝났거나, 깨어나는 중이라 답이 비었다
+  sessionMisses = 0;
+  if (reply.busy !== false) return;
+  // 막 끝났다는 소식(hideProgress)이 바로 뒤에 오는 중일 수 있다
+  setTimeout(() => { if (run === sessionKeepalive) onSessionLost(); }, 1000);
+}
+
+// background가 번역 도중에 꺼졌다. 끝났다는 소식은 오지 않으므로 여기서 정리한다
+function onSessionLost() {
+  if (!manualRunning) { // 자동 번역 묶음 — 실패로 세고 다시 보낸다
+    if (auto && auto.inFlight) finishAutoBatch(auto.inFlight, { ok: false });
+    else stopSessionKeepalive();
+    return;
+  }
+  endManual(false, true);
+  const tell = () => {
+    if (document.hidden) return; // 안내는 곧 사라진다 — 탭으로 돌아왔을 때 보여준다
+    document.removeEventListener('visibilitychange', tell);
+    offerContinue('번역이 중간에 끊겼습니다.');
+  };
+  document.addEventListener('visibilitychange', tell);
+  tell();
+}
+
+// 다른 탭을 보다가 돌아오면 다음 핑을 기다리지 않고 바로 확인한다
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pingSession(); });
 
 function stopSessionKeepalive() {
   if (!sessionKeepalive) return;
